@@ -57,8 +57,9 @@ the connection to the fastest one.
 | OpenConnect | Cisco AnyConnect and compatible gateways |
 | IKEv2 | the IPsec client built into Android |
 | SSH | on its own, or through any of the above |
+| Aether | MASQUE, WireGuard and WARP-in-WARP over Cloudflare WARP; no server of yours needed (added in this fork) |
 
-Android has all of them. Linux, Windows and macOS carry Xray, sing-box, the DNS tunnels and SSH.
+Android has all of them, including Aether. Linux, Windows and macOS carry Xray, sing-box, the DNS tunnels and SSH.
 
 ## Features
 
