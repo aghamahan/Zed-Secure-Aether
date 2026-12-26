@@ -127,12 +127,23 @@ No claim here is stronger than its evidence.
   MASQUE pinning is enforced inside the Aether core itself
   (`AETHER_TLS_VERIFY=1`, mandatory, no UI off switch). NSC pins
   therefore must not be read as pinning Aether.
-- **Local proxy `127.0.0.1` is unauthenticated (3.4.3)**: local
-  SOCKS/HTTP listeners bind loopback without authentication, so
-  another app on the same phone that can reach the port could use
-  the tunnel. Known limitation; local-proxy authentication is
-  future work. LAN sharing is separate and already requires
-  mandatory >=16-char auth.
+- **Local proxy authentication (3.4.3, Van-confirmed attack
+  surface)**: the xray/sing-box local SOCKS/HTTP inbound now
+  always requires a fresh random token per start
+  (`LocalProxyAuth.begin()`, secure-random user+password), in
+  every mode including proxy-only; the old opt-out toggle no
+  longer disables it. UID control: per-app include/exclude mode
+  (allowed-apps UI, `PerAppProxyScreen`) is enforced by
+  `FlowGuard` via `ConnectivityManager.getConnectionOwnerUid`
+  on the TUN path, and by `addAllowedApplication`/
+  `addDisallowedApplication`; a loopback listener itself cannot
+  see the caller UID, so the token is the control there.
+  Residual: native-core loopback listeners that do not accept
+  SOCKS credentials (Aether/Geph/Psiphon internal socks) remain
+  reachable by a local app that finds the port; ports are
+  loopback-only and not advertised, but this is not claimed
+  closed. LAN sharing separately requires mandatory >=16-char
+  auth.
 - **TLS record padding is not configured (3.4.3)**: traffic
   shaping relies on Aether noize/opener settings, not TLS record
   padding. Padding was not enabled because the prebuilt core does
@@ -148,6 +159,39 @@ No claim here is stronger than its evidence.
   was generated; that requires macrobenchmark on a real device
   and was not faked. AndroidX library profiles still merge.
   Recorded as owner decision / not done, not claimed.
+
+
+## Signing-key residual risk (owner decision, 3.4.3)
+
+Decision (option A): do not rotate the signing key. Evidence:
+the keystore has never been in git history (tree + all commits
+checked 2026-12-26) and no leak is proven; only the passwords
+file was once shared with a trusted peer who reported not
+reading it. Residual risk accepted by this decision: if the
+local keystore or its passwords were ever copied outside the
+owner's control, an attacker could sign a malicious update that
+Android would accept as this app. Mitigations in place:
+keystore and passwords are gitignored, local files mode 600,
+CI reads signing material from GitHub Secrets and shreds it
+after the build, and the purge script is disabled so history
+is not rewritten without cause. If evidence of keystore
+exposure ever appears, rotation becomes mandatory despite
+breaking in-place updates. This section records the owner's
+decision; it is not reopened every release.
+
+## NSC scope for native cores (3.4.3)
+
+Network Security Config, including the SPKI pins for
+`cloudflare-dns.com` and `api.cloudflareclient.com` (the WARP
+API, leaf + intermediate backup pins with expiration), applies
+only to Android Java networking in this app process. Native
+cores (Aether, Psiphon, Geph, xray, sing-box) do not read NSC.
+Their TLS is governed inside each core: Aether MASQUE pinning
+is mandatory in-core (`AETHER_TLS_VERIFY=1`); Psiphon rejects
+`SkipCertVerify`; WARP registration from Java
+(`api.cloudflareclient.com`) is NSC-pinned, while the native
+Aether WARP/MASQUE path relies on the core's own verification.
+No NSC claim is made for native traffic.
 
 ## Artifact hashes
 

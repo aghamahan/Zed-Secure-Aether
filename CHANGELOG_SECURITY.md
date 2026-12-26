@@ -28,12 +28,37 @@ Security > speed > convenience.
 - Baseline Profile: not generated (macrobenchmark on a real
   device required, not faked); AndroidX profiles still merge.
   Recorded as owner decision / not done.
-- CI push, Kotlin unit tests in CI, Snyk: see report; result is
-  recorded from the actual GitHub run, never claimed in advance.
-  `SNYK_TOKEN` must be added by the owner in GitHub Secrets;
-  without it the Snyk gate is skipped with a warning, not passed.
+- CI push attempted 2026-12-26 with evidence: creating a git tree
+  containing `.github/workflows/*` returned GitHub 403
+  "Resource not accessible by personal access token" (token has
+  no workflow scope); the same push without workflows succeeded
+  (commit `fd9a991`: unit tests, fixed `.gitignore`, SECURITY.md,
+  CHANGELOG_SECURITY.md, cores.txt, leak/get-cores scripts,
+  portable settings). Remote tree verified: 1059 paths, tests and
+  docs present, `.github/workflows` still absent, Actions
+  workflows total 0, so CI has NOT run on GitHub and Kotlin unit
+  tests / Snyk in CI are NOT claimed passed. README badge added
+  with this honest note (commit `2739dd8`). Owner action required:
+  grant workflow permission or push `.github/workflows/` manually,
+  and add `SNYK_TOKEN` in GitHub Secrets (secrets API also 403
+  for this token).
 - Van/Kain final confirmation on 3.4.2: requested again for
   3.4.3; if no reply arrives it is recorded as not given.
+- Van-confirmed attack surfaces (second 3.4.3 mission): local
+  proxy auth is now mandatory with a fresh random token per
+  start in every mode including proxy-only (xray `auth=password`
+  accounts + sing-box inbound `users`); UID control via
+  FlowGuard `getConnectionOwnerUid` + allowed-apps UI
+  (`PerAppProxyScreen`) on the TUN path; loopback listener
+  cannot see caller UID, token is the control there; native-core
+  internal socks without credential support remain a documented
+  residual. Unit test `LocalProxyAuthTest` added (fresh token,
+  xray password auth, sing-box users).
+- NSC scope documented for native cores; WARP API
+  (`api.cloudflareclient.com`) already SPKI-pinned in NSC for
+  the Java path, native Aether path relies on in-core mandatory
+  verification. Signing-key residual-risk section added to
+  SECURITY.md with owner decision A (do not rotate).
 - Device test checklist (owner phone is final evidence): install
   over previous without data loss; Aether connect and fallback to
   Psiphon/Geph with blocked indicator and no real IP; all cores
