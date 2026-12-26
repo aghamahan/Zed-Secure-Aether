@@ -2,18 +2,18 @@
 
 [![security CI](https://github.com/aghamahan/Zed-Secure-Aether/actions/workflows/security.yml/badge.svg)](https://github.com/aghamahan/Zed-Secure-Aether/actions/workflows/security.yml)
 
-> CI note (3.4.3): workflows are ready in the local tree but the API token used for pushes has no `workflow` scope (GitHub returned 403 creating a tree containing `.github/workflows/*`), so CI has not run on GitHub yet and this badge has no run to show. Tests, fixed `.gitignore`, SECURITY.md and CHANGELOG_SECURITY.md were pushed in commit `fd9a991`. Owner action: grant workflow permission / push `.github/workflows/` and add `SNYK_TOKEN` secret.
+> CI note (3.4.4): workflows are ready in the local tree but the API token used for pushes has no `workflow` scope (GitHub returned 403 creating a tree containing `.github/workflows/*`), so CI has not run on GitHub yet and this badge has no run to show. Tests, fixed `.gitignore`, SECURITY.md and CHANGELOG_SECURITY.md were pushed in commit `fd9a991`. Owner action: grant workflow permission / push `.github/workflows/` and add `SNYK_TOKEN` secret.
 
 
 > **این مخزن یک فورک / کار مشتق است.** بر پایه‌ی [ZedSecure](https://github.com/CluvexStudio/ZedSecure) از CluvexStudio ساخته شده و هسته‌های [Aether](https://github.com/CluvexStudio/Aether)، Psiphon شیر و خورشید و [Geph](https://github.com/geph-official/geph5) را یکجا دارد. پروژه‌ی رسمی ZedSecure نیست و وابسته یا تأییدشده‌ی CluvexStudio، Cloudflare، Psiphon یا Geph نیست.
 >
 > **This repository is a fork / derivative work** based on [ZedSecure](https://github.com/CluvexStudio/ZedSecure) by CluvexStudio, integrating the [Aether](https://github.com/CluvexStudio/Aether) core, the Shir-o-Khorshid Psiphon fork and [Geph](https://github.com/geph-official/geph5). It is not the official ZedSecure project and is not affiliated with or endorsed by CluvexStudio, Cloudflare, Psiphon or Geph.
 
-## آخرین نسخه — Latest release: 3.3.9
+## آخرین نسخه — Latest release: 3.4.4
 
-- دانلود از [Releases](https://github.com/aghamahan/Zed-Secure-Aether/releases/tag/v3.3.9-aether-rust): فایل `ZedSecure-Aether-3.3.9-arm64.apk` (فقط arm64-v8a، پکیج `com.zedsecure.vpn`، versionCode 50)
-- حجم: 113,350,546 بایت — SHA-256: `0a37152953b0d85b0e7bb833c43ef27bd055de8a2e0ba8d12da91fa684795433`
-- گواهی امضا عین 3.3.8 است و روی نسخه‌ی قبلی بدون حذف داده نصب می‌شود. این APK محلی امضا شده؛ برای نصب روی اپ رسمی ZedSecure اول باید نسخه‌ی رسمی حذف شود.
+- دانلود از [Releases](https://github.com/aghamahan/Zed-Secure-Aether/releases/tag/v3.4.4-aether-rust): فایل `ZedSecure-Aether-3.4.4-arm64.apk` (فقط arm64-v8a، پکیج `com.zedsecure.vpn`، versionCode 55)
+- حجم: 114,493,129 بایت — SHA-256: `1bee7a175caa1c0d7ea5fe2d3a649f99bfcc8754035bf269db52bb4f323f09b6`
+- گواهی امضا عین نسخه‌های قبلی است و روی نسخه‌ی قبلی بدون حذف داده نصب می‌شود. این APK محلی امضا شده؛ برای نصب روی اپ رسمی ZedSecure اول باید نسخه‌ی رسمی حذف شود.
 
 ## تمام تغییرات این فورک تا امروز — All fork changes so far
 
@@ -50,12 +50,28 @@
 - **F-Secure اضافه نشد:** نسخه‌ی 26.10.1340779 متن‌باز نیست (Hydra اختصاصی روی Pango با حساب پولی My F-Secure) و سندی برای residential بودن خروجی‌ها نیست؛ برچسب residential جعل نشد.
 - **فرآیند:** `SECURITY.md` و `CHANGELOG_SECURITY.md` و گیت `tools/leak-test.sh` (هر پنج گیت PASS) و workflow امنیتی CI؛ CI هنوز در گیت‌هاب اجرا نشده، تست واحد Kotlin آفلاین اجرا نشد و SBOM تازه و cargo audit و Snyk انجام نشدند. mobsfscan ‏3.3.9: ‏۱۲ نتیجه با ۲ خطای StrandHogg مثبت کاذب و ۱۰ note غیرامنیتی؛ Lint ‏519 خطا و 638 هشدار تقریباً همه قدیمی و بدون خطای امنیتی تازه.
 
+### هفت شکاف 3.4.0 تا بستن موارد باز 3.4.2 — 3.4.0 to 3.4.2
+- **SPKI pinning:** برای مقصدهای ثابت خود اپ (`cloudflare-dns.com` و `api.cloudflareclient.com`) پین برگه+واسط+انقضا از گواهی واقعی؛ پین MASQUE داخل هسته‌ی Aether با `AETHER_TLS_VERIFY=1` اجباری ماند. صادقانه: endpoint انتخابی کاربر و چک آپدیت گیت‌هاب قابل پین نیستند و روی CA سیستم + cleartext خاموش تکیه دارند؛ پین‌های NSC فقط شبکه‌ی جاوا را می‌گیرند و پروسه‌ی native آن را نمی‌بیند.
+- **uTLS صادقانه:** هسته‌ی Aether باینری آماده است و سورسش در درخت نیست، پس پروفایل Firefox واقعی داخل هسته ممکن نیست و جعل نشد. هسته از قبل GREASE و extension permutation و اثر انگشت Chrome دارد؛ fragmentation تصادفی HTTP/2 و ECH GREASE همیشه روشن شد و در UI صریح نوشته شد «uTLS کامل نیست». audit هر مسیر: WireGuard هیچ TLS ندارد، MASQUE و کنترل API با BoringSSL اثر انگشت Chrome دارند و fragment روی HTTP/3 پیش‌فرض اعمال نمی‌شود چون ClientHello داخل QUIC است.
+- **Ephemeral Mode:** تاگل «حالت اضطراری (بدون نوشتن روی حافظه)» با تأیید صریح؛ تنظیمات حافظه‌ای و پوشه‌ی هسته‌ها در کش با wipe. محدودیت: نوشتن احتمالی هسته‌ی باینری بیرون از پوشه‌ی داده‌شده از سورس قابل اثبات نیست.
+- **Root/Tamper:** چک su/Magisk/test-keys/debuggable، پین هش گواهی امضا و چک native در Rust؛ در حالت ناامن قابلیت حساس بسته می‌شود. Play Integrity برای sideload در دسترس نیست و ادعا نشد.
+- **بکاپ همیشه رمزدار:** خروجی متن‌ساده حذف شد؛ AES-256-GCM با PBKDF2-HMAC-SHA256 ‏(210k دور) و رمز حداقل ۱۲ کاراکتر.
+- **Auto-fallback پیش‌فرض و fail-closed:** زنجیره‌ی Aether→Psiphon→Geph پیش‌فرض روشن و در تنظیمات قابل تغییر؛ kill switch در سراسر زنجیره مسلح، شکست همه‌ی هسته‌ها یعنی ترافیک مسدود و هرگز direct، probe فقط از SOCKS محلی و نشانگر بصری «traffic blocked».
+- **تصمیم‌های 3.4.2:** HTTP/QUIC CDN بدون احراز لایه‌ی بیرونی از پیش‌فرض حذف شد و فقط CDN احرازشده ماند؛ ECH پیش‌فرض خاموش؛ پروفایل تازه‌ی Aether پیش‌فرض `!IR`؛ `settings.gradle.kts` قابل‌حمل؛ گیت‌های CI (keystore در گیت نباشد، تست واحد با چک گزارش، cargo audit، Snyk با secret) آماده شدند ولی CI هنوز روی گیت‌هاب اجرا نشده است.
+- **keystore:** با سند ثابت شد keystore هرگز در git history نبوده؛ چرخش کلید انجام نشد چون نصب روی قبلی و داده را می‌شکند و نشت ثابت نشده است.
+- **SBOM و تست‌ها:** SBOM با 68 مؤلفه، تست Rust ‏19/19 پاس، گیت‌های نشت PASS و mobsfscan بدون یافته‌ی واقعی امنیتی.
+
+### 3.4.3 و 3.4.4 — احراز پروکسی محلی و رفع OOM بیلد
+- **احراز اجباری پروکسی محلی:** توکن تصادفی تازه در هر شروع تونل در همه‌ی حالت‌ها از جمله proxy-only؛ xray با `auth=password` و sing-box با `users` روی inbound محلی و تاگل خاموش‌کردن دیگر اثر ندارد. کنترل UID با حالت اپ‌های مجاز/مستثنا و تست واحد `LocalProxyAuthTest`. باقی‌مانده‌ی صریح: سوکت داخلی هسته‌های native که احراز SOCKS نمی‌پذیرند (Aether/Geph/Psiphon) برای اپ محلیِ پیداکننده‌ی پورت دست‌یافتنی می‌مانند؛ loopback-only و اعلام‌نشده‌اند ولی بسته ادعا نمی‌شوند.
+- **مستندسازی محدودیت‌ها:** محدودیت NSC برای هسته‌های native، TLS record padding تنظیم‌نشده و cert compression و ALPS و trust-anchor و server-padding خاموش با دلیل صریح در `SECURITY.md` ثبت شد؛ بخش «ریسک باقی‌مانده‌ی کلید امضا» و تکمیل `tools/cores.txt` با پین دقیق همه‌ی هسته‌ها.
+- **رفع OOM بیلد (3.4.4):** علت واقعی قفل heap ‏512MB در اسکریپت بیلد و fork daemon تک‌مصرفه بود؛ heap ‏2g در `gradle.properties` و اسکریپت دقیقاً هم‌مقدار شد، `kotlin.daemon.jvmargs=-Xmx2g` و parallel و caching روشن و daemon قدیمی قبل از بیلد متوقف شد. APK ‏3.4.3 ساخته نشد و APK قدیمی به اسم تازه جا زده نشد؛ 3.4.4 تازه ساخته شد و گیت‌های نشت PASS شدند. lintVital فقط این بیلد کنار گذاشته شد و پاس ادعا نمی‌شود.
+
 ### صادقانه ثابت‌نشده — Honest limits
 - ادعای «نشت صفر مطلق» نمی‌کنیم؛ سند نهایی تست روی گوشی کاربر است. بعضی نشت‌های اندروید حتی با lockdown می‌مانند و هیچ VPNی همه را نمی‌بندد.
 - اگر کاربر kill-switch را خاموش کرده باشد یا در حالت proxy-only باشد، رهاسازی عمدی است؛ IKEv2 خارج از kill-switch است.
-- HTTP/QUIC CDN سایفون احراز لایه‌ی بیرونی ندارند و به SSH داخلی تکیه می‌کنند. ECH پیش‌فرض خاموش ماند تا روی endpoint واقعی ثابت شود.
+- HTTP/QUIC CDN سایفون از پیش‌فرض حذف شدند چون احراز لایه‌ی بیرونی ندارند و به SSH داخلی تکیه می‌کنند. ECH پیش‌فرض خاموش ماند تا روی endpoint واقعی ثابت شود.
 - Geph به شبکه و broker خودش وابسته است و سرعت رایگانش محدود است؛ اثرش بر گرما و باتری باید روی هر گوشی اندازه‌گیری شود.
-- چرخش کلید امضا انجام نشد، چون لو رفتن خود keystore ثابت نشده و چرخش نصب روی قبلی و داده‌ی کاربر را می‌شکند. SPKI pin و uTLS/fronting/padding ایتر و WebRTC hard-disable و root/tamper enforcement و ephemeral mode و بکاپ رمزگذاری‌شده و auto-fallback پیش‌فرض انجام نشدند.
+- چرخش کلید امضا انجام نشد، چون با سند ثابت شد keystore هرگز در git history نبوده و چرخش نصب روی قبلی و داده‌ی کاربر را می‌شکند. CI هنوز روی گیت‌هاب اجرا نشده (توکن مجوز workflow ندارد) و تست واحد Kotlin و Snyk در CI پاس ادعا نمی‌شوند؛ اقدام مالک: توکن با مجوز workflow یا پوش دستی و افزودن `SNYK_TOKEN`. Baseline Profile اختصاصی ساخته نشد و جعل نشد.
 
 ## Licenses
 AGPL-3.0 (see [LICENSE](LICENSE)), same as upstream ZedSecure and Aether. Third-party components and their licenses are listed in [NOTICE](NOTICE) (quiche BSD-2-Clause, boringtun BSD-3-Clause, hev MIT, Psiphon and sing-box GPL-3.0, Geph MPL-2.0, among others). "Aether" is a trademark of its owner; the name is used only to identify the core. Use of WARP / Zero Trust is subject to Cloudflare's terms.
@@ -178,11 +194,13 @@ section 13 of GPL-3.0 allows combining them with AGPL-3.0 code, and each keeps i
 | 3.4.0 | SPKI pinning مقصدهای ثابت، Ephemeral Mode، Root/Tamper در native، بکاپ همیشه رمزدار، auto-fallback پیش‌فرض Aether→Psiphon→Geph، SBOM |
 | 3.4.1 | audit استک TLS هر مسیر Aether، fragment همه مسیرها، GREASE sigalgs، fallback fail-closed سراسری با probe فقط SOCKS محلی و نشانگر بصری ترافیک مسدود |
 | 3.4.2 | روشن‌سازی keystore (هرگز در مخزن نبوده)، حذف HTTP/QUIC CDN از پیش‌فرض، ECH خاموش، پروفایل تازه `!IR`، settings قابل‌حمل، CI سخت‌گیرانه و Snyk، UI صادق uTLS بدون ادعای Firefox |
+| 3.4.3 | احراز اجباری پروکسی محلی با توکن تصادفی و کنترل UID، مستندسازی محدودیت NSC و ریسک باقی‌مانده‌ی کلید، تکمیل پین هسته‌ها (APK ساخته نشد: OOM بیلد) |
+| 3.4.4 | رفع OOM بیلد Release و ساخت APK تازه، گیت‌های نشت PASS |
 
 مبنای فورک: ZedSecure + Oblivion v8 + هسته Aether (MASQUE/WireGuard) + مغز Rust + Psiphon شیر و خورشید + Geph. امنیت اتصال و خود برنامه اولویت مطلق است؛ نشت صفر مطلق ادعا نمی‌شود و سند نهایی تست روی گوشی است.
 <!-- zedsecure-aether-changelog:end -->
 
-## مقایسه نسخه‌ها و تمام تغییرات فورک (تا 3.4.1)
+## مقایسه نسخه‌ها و تمام تغییرات فورک (تا 3.4.4)
 
 | نسخه | تغییر اصلی نسبت به قبلی | حجم APK |
 |---|---|---|
@@ -192,6 +210,9 @@ section 13 of GPL-3.0 allows combining them with AGPL-3.0 code, and each keeps i
 | 3.3.9 | رمزگذاری Keystore، LAN احراز اجباری، FLAG_SECURE، کانفیگ جدا برای هر برنامه | 113,350,546 |
 | 3.4.0 | پین SPKI، Ephemeral، root/tamper native، بکاپ رمزدار، auto-fallback پیش‌فرض | 113,360,562 |
 | 3.4.1 | audit uTLS، fragment همه مسیرها، fallback fail-closed در کل زنجیره | 113,361,294 |
+| 3.4.2 | keystore روشن، حذف HTTP/QUIC CDN از پیش‌فرض، ECH خاموش، `!IR` پیش‌فرض، UI صادق uTLS | 113,362,002 |
+| 3.4.3 | احراز پروکسی محلی و کنترل UID، مستندسازی محدودیت‌ها و پین هسته‌ها | — (APK ساخته نشد) |
+| 3.4.4 | رفع OOM بیلد و APK تازه | 114,493,129 |
 
 ### تمام تغییرات فورک از ابتدا
 - مبنا ZedSecure + Oblivion v8؛ معماری هیبریدی Kotlin + مغز Rust.
@@ -204,4 +225,7 @@ section 13 of GPL-3.0 allows combining them with AGPL-3.0 code, and each keeps i
 - کانفیگ جدا برای هر برنامه با آی‌پی جدا و fail-closed.
 - پین SPKI، حالت اضطراری Ephemeral، root/tamper، SBOM و گیت‌های نشت CI.
 - 3.4.1: audit uTLS صریح و auto-fallback fail-closed در کل زنجیره با نشانگر بصری.
+- 3.4.2: keystore هرگز در مخزن نبوده، حذف HTTP/QUIC CDN از پیش‌فرض، ECH خاموش، `!IR` پیش‌فرض و UI صادق uTLS.
+- 3.4.3: احراز اجباری پروکسی محلی با توکن تصادفی، کنترل UID، مستندسازی محدودیت NSC و تکمیل پین هسته‌ها.
+- 3.4.4: رفع OOM بیلد Release و ساخت APK تازه با گیت‌های نشت PASS.
 - لنترن و F-Secure اضافه نشدند؛ دلیلشان در گزارش‌های ریلیز آمده است.
