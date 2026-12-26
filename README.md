@@ -4,11 +4,11 @@
 >
 > **This repository is a fork / derivative work** based on [ZedSecure](https://github.com/CluvexStudio/ZedSecure) by CluvexStudio, integrating the [Aether](https://github.com/CluvexStudio/Aether) core, the Shir-o-Khorshid Psiphon fork and [Geph](https://github.com/geph-official/geph5). It is not the official ZedSecure project and is not affiliated with or endorsed by CluvexStudio, Cloudflare, Psiphon or Geph.
 
-## آخرین نسخه — Latest release: 3.3.8
+## آخرین نسخه — Latest release: 3.3.9
 
-- دانلود از [Releases](https://github.com/aghamahan/Zed-Secure-Aether/releases/tag/v3.3.8-aether-rust): فایل `ZedSecure-Aether-3.3.8-arm64.apk` (فقط arm64-v8a، پکیج `com.zedsecure.vpn`، versionCode 49)
-- حجم: 113,342,690 بایت — SHA-256: `24c057561aad018c681901e3fd4f742f69a6ac7b32b0b9a72f1a2ae4999984d4`
-- گواهی امضا عین 3.3.7 است و روی نسخه‌ی قبلی بدون حذف داده نصب می‌شود. این APK محلی امضا شده؛ برای نصب روی اپ رسمی ZedSecure اول باید نسخه‌ی رسمی حذف شود.
+- دانلود از [Releases](https://github.com/aghamahan/Zed-Secure-Aether/releases/tag/v3.3.9-aether-rust): فایل `ZedSecure-Aether-3.3.9-arm64.apk` (فقط arm64-v8a، پکیج `com.zedsecure.vpn`، versionCode 50)
+- حجم: 113,350,546 بایت — SHA-256: `0a37152953b0d85b0e7bb833c43ef27bd055de8a2e0ba8d12da91fa684795433`
+- گواهی امضا عین 3.3.8 است و روی نسخه‌ی قبلی بدون حذف داده نصب می‌شود. این APK محلی امضا شده؛ برای نصب روی اپ رسمی ZedSecure اول باید نسخه‌ی رسمی حذف شود.
 
 ## تمام تغییرات این فورک تا امروز — All fork changes so far
 
@@ -27,7 +27,7 @@
 ### امنیت اتصال و شبکه — Connection and network security
 - **TLS pinning اجباری** برای Aether: تاگل خاموش‌کردن حذف شد، Rust و fallback کاتلین همیشه `AETHER_TLS_VERIFY=1` می‌فرستند و پروفایل قدیمی false با مهاجرت به true برمی‌گردد؛ سقوط خاموش به حالت ناامن نیست.
 - **پاک‌سازی لاگ:** در خود `AppLog` و `LogBus.clean` سفت شد؛ Bearer کامل، نام‌های env، فرم JSON توکن، کل URL خط Homepage، throwable و لاگ خام هسته‌ها پاک‌سازی می‌شوند. هیچ secret یا لاگ خامی در این مخزن و ریلیزها منتشر نمی‌شود.
-- **kill-switch و fail-closed:** از لحظه‌ی قصد اتصال (قبل از planning) مسلح می‌شود؛ شکست در فاز Connecting و مرگ پروسه‌ی هر هسته (Aether/Psiphon/Geph) ترافیک را نگه می‌دارد، نه رهاسازی مستقیم. fail-open هنگام شکست TUN نگه‌دارنده بسته شد و حالت hold صریح با retry آمد. strict-route و بستن نشت IPv6 روشن است و LAN دست نخورده ماند. در تنظیمات صریح نوشته شده kill-switch شامل IKEv2 ‏(VPN سیستمی) نمی‌شود.
+- **kill-switch و fail-closed:** از لحظه‌ی قصد اتصال (قبل از planning) مسلح می‌شود؛ شکست در فاز Connecting و مرگ پروسه‌ی هر هسته (Aether/Psiphon/Geph) ترافیک را نگه می‌دارد، نه رهاسازی مستقیم. fail-open هنگام شکست TUN نگه‌دارنده بسته شد و حالت hold صریح با retry آمد. strict-route و بستن نشت IPv6 روشن است. در تنظیمات صریح نوشته شده kill-switch شامل IKEv2 ‏(VPN سیستمی) نمی‌شود.
 - **سقف Psiphon ‏12/8:** ‏`ConnectionWorkerPoolSize=12` برای Psiphon اصلی و 8 برای helper دست‌دادن Aether، با `TunnelPoolSize=1`؛ helper اگر در 40 ثانیه تونل نسازد، Aether یک بار مستقیم launch می‌شود و fallback در لاگ صریح ثبت می‌شود.
 - **بنر و دوبار استارت:** علت ریشه‌ای (جست‌وجوی ایالت آمریکا و ری‌استارت تونل) اصلاح شد؛ شمارنده‌ی خطا و health حین Connecting دیگر بنر الکی «اتصال ناموفق» نمی‌سازند و awaitReady گارد نسل session دارد.
 - **NSC و cleartext:** ‏Network Security Config اضافه شد؛ `usesCleartextTraffic=false`، فقط trust-anchor سیستمی و استثنا فقط localhost/127.0.0.1. اشتراک `http://` در دیپ‌لینک رد می‌شود (فقط https) و WebView SSO فقط https با file/content access خاموش و mixed content ممنوع است.
@@ -35,11 +35,22 @@
 - **Private DNS:** هشدار مسدودکننده قبل از اتصال وقتی Private DNS دستی فعال است، به‌علاوه‌ی بلاک پورت 853 در روتینگ Xray؛ راهنمای داخل اپ می‌گوید Private DNS روی Automatic یا Off بماند.
 - **تست نشت و ممیزی:** راهنمای تست نشت DNS/IPv6/WebRTC داخل اپ هست. **mobsfscan** روی سورس اجرا شد و یافته‌ی واقعی امنیتی صفر بود (همه‌ی موارد مثبت کاذب با سند) و سکرت هاردکد پیدا نشد. **Lint** کامل روی هر ریلیز اجرا می‌شود؛ خطاهای باقی‌مانده تقریباً همه ترجمه‌ی ناقص و NewApi قدیمی و منبع استفاده‌نشده‌اند و خطای امنیتی تازه‌ای نیست. تست Rust ‏(zedbrain) ‏19/19 پاس است و SBOM برای ریلیز ساخته می‌شود.
 
+### سخت‌سازی حداکثری 3.3.9 — Maximum hardening (3.3.9)
+- **رمزگذاری داده‌ی حساس:** پروفایل‌ها و سابسکریپشن‌ها (از جمله کلید WireGuard)، سکرت‌های محلی، رمز LAN، بریج Tor و تنظیمات AI با AES-256-GCM و کلید غیرقابل‌استخراج Android Keystore (درخواست StrongBox) رمز می‌شوند؛ مهاجرت داده‌ی قدیمی و fail-closed در خطای seal و فایل کانفیگ تحویل به سرویس رمز شده و بعد از خواندن حذف می‌شود. خروجی بکاپ دیگر رمز LAN و اعتبارنامه‌ی AI را ندارد.
+- **LAN fail-closed:** احراز هویت LAN اجباری و رمز حداقل ۱۶ کاراکتر در رابط، تنظیمات و هر دو سازنده‌ی کانفیگ؛ رمز ضعیف یا خالی یعنی اشتراک LAN ساخته نمی‌شود و پیش‌فرض خاموش است. صادقانه: rate limiting پیاده نشد و bind هنوز `0.0.0.0` است.
+- **بستن نشت IPv6:** TUN ‏sing-box همیشه آدرس IPv6 و strict_route اجباری دارد؛ TUN نگه‌دارنده‌ی kill switch و OpenConnect در full-tunnel همیشه آدرس IPv6 و روت `::/0` دارند. kill switch پیش‌فرض روشن است و خاموش‌کردنش تأیید صریح می‌خواهد.
+- **سخت‌سازی اپ:** `FLAG_SECURE` روی صفحه‌ی اصلی و اسکن QR، فیلتر tapjacking، singleTask و taskAffinity خالی ضد StrandHogg، کلیپ‌بورد حساس با پاک‌شدن ۶۰ ثانیه‌ای و WebView ورود OpenConnect سفت‌شده. لاگ release فقط هشدار/خطای پاک‌سازی‌شده، پاک‌سازی LogBus گسترده‌تر (wg/ssh/socks و psk/passphrase) و zeroize در Rust برای mapهای env ایتر.
+- **لینک‌های داخل اپ:** همه به همین مخزن (`aghamahan/Zed-Secure-Aether`) رفتند؛ تلگرام و CluvexStudio فورک اصلی از داخل اپ حذف شد و بررسی آپدیت از همین مخزن می‌خواند.
+- **کانفیگ جدا برای هر برنامه:** هر برنامه‌ی انتخاب‌شده با کانفیگ و آی‌پی خودش و بقیه با کانفیگ فعال، روی sing-box با قانون `package_name` و DNS جدا برای هر خروجی و بدون هیچ خروجی direct؛ کانفیگ خراب یعنی وصل‌نشدن همان برنامه، نه نشت مستقیم. محدودیت صریح: فقط کانفیگ لینکی قابل‌اجرا در sing-box و کانفیگ sing-box؛ Aether/Psiphon/Geph/Tor/SSH/OpenConnect/IKEv2 انتخاب شوند کل اتصال با پیام روشن رد می‌شود (fail-closed).
+- **F-Secure اضافه نشد:** نسخه‌ی 26.10.1340779 متن‌باز نیست (Hydra اختصاصی روی Pango با حساب پولی My F-Secure) و سندی برای residential بودن خروجی‌ها نیست؛ برچسب residential جعل نشد.
+- **فرآیند:** `SECURITY.md` و `CHANGELOG_SECURITY.md` و گیت `tools/leak-test.sh` (هر پنج گیت PASS) و workflow امنیتی CI؛ CI هنوز در گیت‌هاب اجرا نشده، تست واحد Kotlin آفلاین اجرا نشد و SBOM تازه و cargo audit و Snyk انجام نشدند. mobsfscan ‏3.3.9: ‏۱۲ نتیجه با ۲ خطای StrandHogg مثبت کاذب و ۱۰ note غیرامنیتی؛ Lint ‏519 خطا و 638 هشدار تقریباً همه قدیمی و بدون خطای امنیتی تازه.
+
 ### صادقانه ثابت‌نشده — Honest limits
 - ادعای «نشت صفر مطلق» نمی‌کنیم؛ سند نهایی تست روی گوشی کاربر است. بعضی نشت‌های اندروید حتی با lockdown می‌مانند و هیچ VPNی همه را نمی‌بندد.
 - اگر کاربر kill-switch را خاموش کرده باشد یا در حالت proxy-only باشد، رهاسازی عمدی است؛ IKEv2 خارج از kill-switch است.
 - HTTP/QUIC CDN سایفون احراز لایه‌ی بیرونی ندارند و به SSH داخلی تکیه می‌کنند. ECH پیش‌فرض خاموش ماند تا روی endpoint واقعی ثابت شود.
 - Geph به شبکه و broker خودش وابسته است و سرعت رایگانش محدود است؛ اثرش بر گرما و باتری باید روی هر گوشی اندازه‌گیری شود.
+- چرخش کلید امضا انجام نشد، چون لو رفتن خود keystore ثابت نشده و چرخش نصب روی قبلی و داده‌ی کاربر را می‌شکند. SPKI pin و uTLS/fronting/padding ایتر و WebRTC hard-disable و root/tamper enforcement و ephemeral mode و بکاپ رمزگذاری‌شده و auto-fallback پیش‌فرض انجام نشدند.
 
 ## Licenses
 AGPL-3.0 (see [LICENSE](LICENSE)), same as upstream ZedSecure and Aether. Third-party components and their licenses are listed in [NOTICE](NOTICE) (quiche BSD-2-Clause, boringtun BSD-3-Clause, hev MIT, Psiphon and sing-box GPL-3.0, Geph MPL-2.0, among others). "Aether" is a trademark of its owner; the name is used only to identify the core. Use of WARP / Zero Trust is subject to Cloudflare's terms.
