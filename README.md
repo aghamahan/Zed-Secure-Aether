@@ -175,3 +175,27 @@ section 13 of GPL-3.0 allows combining them with AGPL-3.0 code, and each keeps i
 
 مبنای فورک: ZedSecure + Oblivion v8 + هسته Aether (MASQUE/WireGuard) + مغز Rust + Psiphon شیر و خورشید + Geph. امنیت اتصال و خود برنامه اولویت مطلق است؛ نشت صفر مطلق ادعا نمی‌شود و سند نهایی تست روی گوشی است.
 <!-- zedsecure-aether-changelog:end -->
+
+## مقایسه نسخه‌ها و تمام تغییرات فورک (تا 3.4.1)
+
+| نسخه | تغییر اصلی نسبت به قبلی | حجم APK |
+|---|---|---|
+| 3.3.6 | R8/shrink، فقط Noir، کش endpoint | 103,592,648 |
+| 3.3.7 | Psiphon شیر و خورشید روی v2.0.44، CDN fronting، امنیت فوق‌سفت | 103,649,228 |
+| 3.3.8 | Geph 0.5.8، NSC و cleartext=false، kill switch از قصد اتصال | 113,342,690 |
+| 3.3.9 | رمزگذاری Keystore، LAN احراز اجباری، FLAG_SECURE، کانفیگ جدا برای هر برنامه | 113,350,546 |
+| 3.4.0 | پین SPKI، Ephemeral، root/tamper native، بکاپ رمزدار، auto-fallback پیش‌فرض | 113,360,562 |
+| 3.4.1 | audit uTLS، fragment همه مسیرها، fallback fail-closed در کل زنجیره | 113,361,294 |
+
+### تمام تغییرات فورک از ابتدا
+- مبنا ZedSecure + Oblivion v8؛ معماری هیبریدی Kotlin + مغز Rust.
+- هسته Aether با MASQUE/WireGuard، TLS pinning اجباری، ECH اختیاری fail-closed، کش endpoint.
+- Psiphon شیر و خورشید روی رسمی v2.0.44 با CDN fronting و سقف تلاش 12/8.
+- Geph 0.5.8 fallback جدا و direct-only با سکرت sealed.
+- Noir-only و R8/shrink؛ لینک‌های داخل اپ همه به همین ریپو.
+- NSC و cleartext=false، backup بسته و خروجی رمزدار، deep-link باریک، Private DNS مسدودکننده.
+- رمزگذاری داده حساس با Android Keystore، LAN احراز اجباری، FLAG_SECURE، لاگ پاک‌سازی‌شده.
+- کانفیگ جدا برای هر برنامه با آی‌پی جدا و fail-closed.
+- پین SPKI، حالت اضطراری Ephemeral، root/tamper، SBOM و گیت‌های نشت CI.
+- 3.4.1: audit uTLS صریح و auto-fallback fail-closed در کل زنجیره با نشانگر بصری.
+- لنترن و F-Secure اضافه نشدند؛ دلیلشان در گزارش‌های ریلیز آمده است.
