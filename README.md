@@ -160,3 +160,18 @@ ZedSecure also stands on [Xray-core](https://github.com/XTLS/Xray-core), [sing-b
 
 [AGPL-3.0](LICENSE). The core also links sing-box, Psiphon and sing-openvpn, which are GPL-3.0;
 section 13 of GPL-3.0 allows combining them with AGPL-3.0 code, and each keeps its own licence.
+
+<!-- zedsecure-aether-changelog:start -->
+## ZedSecure-Aether fork — تغییرات و مقایسه نسخه‌ها
+
+| نسخه | تغییر اصلی |
+|---|---|
+| 3.3.6 | Noir-only، R8/shrink، کش endpoint، TLS pinning اجباری، پاک‌سازی لاگ، رفع بنر الکی و دوبار استارت، helper fallback |
+| 3.3.7 | Psiphon شیر و خورشید روی رسمی v2.0.44، CDN fronting، حذف نام‌های verify هاردکد، رد SkipCertVerify، سقف تلاش 12/8 |
+| 3.3.8 | Geph 0.5.8 fallback جدا، NSC و cleartext خاموش، backup/device-transfer بسته، kill switch از قصد اتصال، هشدار Private DNS |
+| 3.3.9 | رمزگذاری at-rest با Android Keystore، LAN fail-closed با احراز اجباری، FLAG_SECURE، کانفیگ جدا برای هر برنامه، لینک‌های داخل اپ به همین مخزن |
+| 3.4.0 | SPKI pinning مقصدهای ثابت، Ephemeral Mode، Root/Tamper در native، بکاپ همیشه رمزدار، auto-fallback پیش‌فرض Aether→Psiphon→Geph، SBOM |
+| 3.4.1 | audit استک TLS هر مسیر Aether، fragment همه مسیرها، GREASE sigalgs، fallback fail-closed سراسری با probe فقط SOCKS محلی و نشانگر بصری ترافیک مسدود |
+
+مبنای فورک: ZedSecure + Oblivion v8 + هسته Aether (MASQUE/WireGuard) + مغز Rust + Psiphon شیر و خورشید + Geph. امنیت اتصال و خود برنامه اولویت مطلق است؛ نشت صفر مطلق ادعا نمی‌شود و سند نهایی تست روی گوشی است.
+<!-- zedsecure-aether-changelog:end -->
