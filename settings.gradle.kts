@@ -1,6 +1,12 @@
 pluginManagement {
     repositories {
-        maven { url = uri("file:///home/hatch/workspace/tools/local-maven") }
+        gradlePluginPortal()
+        google()
+        mavenCentral()
+        // Local offline cache on the owner's build machine only;
+        // absent on CI runners, where public repos above are used.
+        val local = file("/home/hatch/workspace/tools/local-maven")
+        if (local.exists()) maven { url = uri(local) }
     }
 }
 plugins {
@@ -9,7 +15,10 @@ plugins {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        maven { url = uri("file:///home/hatch/workspace/tools/local-maven") }
+        google()
+        mavenCentral()
+        val local = file("/home/hatch/workspace/tools/local-maven")
+        if (local.exists()) maven { url = uri(local) }
     }
 }
 
