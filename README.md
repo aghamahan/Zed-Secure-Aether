@@ -1,5 +1,10 @@
 # ZedSecure-Aether (Fork)
 
+[![security CI](https://github.com/aghamahan/Zed-Secure-Aether/actions/workflows/security.yml/badge.svg)](https://github.com/aghamahan/Zed-Secure-Aether/actions/workflows/security.yml)
+
+> CI note (3.4.3): workflows are ready in the local tree but the API token used for pushes has no `workflow` scope (GitHub returned 403 creating a tree containing `.github/workflows/*`), so CI has not run on GitHub yet and this badge has no run to show. Tests, fixed `.gitignore`, SECURITY.md and CHANGELOG_SECURITY.md were pushed in commit `fd9a991`. Owner action: grant workflow permission / push `.github/workflows/` and add `SNYK_TOKEN` secret.
+
+
 > **این مخزن یک فورک / کار مشتق است.** بر پایه‌ی [ZedSecure](https://github.com/CluvexStudio/ZedSecure) از CluvexStudio ساخته شده و هسته‌های [Aether](https://github.com/CluvexStudio/Aether)، Psiphon شیر و خورشید و [Geph](https://github.com/geph-official/geph5) را یکجا دارد. پروژه‌ی رسمی ZedSecure نیست و وابسته یا تأییدشده‌ی CluvexStudio، Cloudflare، Psiphon یا Geph نیست.
 >
 > **This repository is a fork / derivative work** based on [ZedSecure](https://github.com/CluvexStudio/ZedSecure) by CluvexStudio, integrating the [Aether](https://github.com/CluvexStudio/Aether) core, the Shir-o-Khorshid Psiphon fork and [Geph](https://github.com/geph-official/geph5). It is not the official ZedSecure project and is not affiliated with or endorsed by CluvexStudio, Cloudflare, Psiphon or Geph.
