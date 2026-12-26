@@ -172,6 +172,7 @@ section 13 of GPL-3.0 allows combining them with AGPL-3.0 code, and each keeps i
 | 3.3.9 | رمزگذاری at-rest با Android Keystore، LAN fail-closed با احراز اجباری، FLAG_SECURE، کانفیگ جدا برای هر برنامه، لینک‌های داخل اپ به همین مخزن |
 | 3.4.0 | SPKI pinning مقصدهای ثابت، Ephemeral Mode، Root/Tamper در native، بکاپ همیشه رمزدار، auto-fallback پیش‌فرض Aether→Psiphon→Geph، SBOM |
 | 3.4.1 | audit استک TLS هر مسیر Aether، fragment همه مسیرها، GREASE sigalgs، fallback fail-closed سراسری با probe فقط SOCKS محلی و نشانگر بصری ترافیک مسدود |
+| 3.4.2 | روشن‌سازی keystore (هرگز در مخزن نبوده)، حذف HTTP/QUIC CDN از پیش‌فرض، ECH خاموش، پروفایل تازه `!IR`، settings قابل‌حمل، CI سخت‌گیرانه و Snyk، UI صادق uTLS بدون ادعای Firefox |
 
 مبنای فورک: ZedSecure + Oblivion v8 + هسته Aether (MASQUE/WireGuard) + مغز Rust + Psiphon شیر و خورشید + Geph. امنیت اتصال و خود برنامه اولویت مطلق است؛ نشت صفر مطلق ادعا نمی‌شود و سند نهایی تست روی گوشی است.
 <!-- zedsecure-aether-changelog:end -->
