@@ -1,5 +1,15 @@
 # ZedSecure-Aether (Fork)
 
+## تغییرات
+
+### 3.4.14
+- سایفون مستقل با یک تونل پایدار (`TunnelPoolSize=1`) و بدون رقابت dial اضافه.
+- اسکن CDN و `FRONTED-MEEK-CDN-OSSH` فقط در مود صریح CDN؛ auto/direct بدون اسکن پس‌زمینه.
+- پرچم کشور خروج سایفون از خود هسته، بدون وابستگی به geo؛ geo فقط داخل تونل و fail-closed.
+- MTU سقف ۱۴۰۰ برای هر سه هسته، کانفیگ خالی Aether بدون قفل خروج و `!IR` انتخاب صریح، TLS pinning اجباری و گیت‌های نشت PASS.
+- APK: `ZedSecure-Aether-3.4.14-arm64.apk`، SHA-256: `7000d2eab8726ed23681ae47af194c4dc2d9c3777e8886d1941a907c7aa04534`
+
+
 [![security CI](https://github.com/aghamahan/Zed-Secure-Aether/actions/workflows/security.yml/badge.svg)](https://github.com/aghamahan/Zed-Secure-Aether/actions/workflows/security.yml)
 
 > CI note (3.4.4): workflows are ready in the local tree but the API token used for pushes has no `workflow` scope (GitHub returned 403 creating a tree containing `.github/workflows/*`), so CI has not run on GitHub yet and this badge has no run to show. Tests, fixed `.gitignore`, SECURITY.md and CHANGELOG_SECURITY.md were pushed in commit `fd9a991`. Owner action: grant workflow permission / push `.github/workflows/` and add `SNYK_TOKEN` secret.
