@@ -9,10 +9,10 @@
 >
 > **This repository is a fork / derivative work** based on [ZedSecure](https://github.com/CluvexStudio/ZedSecure) by CluvexStudio, integrating the [Aether](https://github.com/CluvexStudio/Aether) core, the Shir-o-Khorshid Psiphon fork and [Geph](https://github.com/geph-official/geph5). It is not the official ZedSecure project and is not affiliated with or endorsed by CluvexStudio, Cloudflare, Psiphon or Geph.
 
-## آخرین نسخه — Latest release: 3.4.4
+## آخرین نسخه — Latest release: 3.4.11
 
-- دانلود از [Releases](https://github.com/aghamahan/Zed-Secure-Aether/releases/tag/v3.4.4-aether-rust): فایل `ZedSecure-Aether-3.4.4-arm64.apk` (فقط arm64-v8a، پکیج `com.zedsecure.vpn`، versionCode 55)
-- حجم: 114,493,129 بایت — SHA-256: `1bee7a175caa1c0d7ea5fe2d3a649f99bfcc8754035bf269db52bb4f323f09b6`
+- دانلود از [Releases](https://github.com/aghamahan/Zed-Secure-Aether/releases/tag/v3.4.11-aether-rust): فایل `ZedSecure-Aether-3.4.11-arm64.apk` (فقط arm64-v8a، پکیج `com.zedsecure.vpn`، versionCode 62)
+- حجم: 114,495,857 بایت — SHA-256: `70aa70390ff434d1b6f41e2a0536ee8f75274f76bca584ad87e14c3d70df1648`
 - گواهی امضا عین نسخه‌های قبلی است و روی نسخه‌ی قبلی بدون حذف داده نصب می‌شود. این APK محلی امضا شده؛ برای نصب روی اپ رسمی ZedSecure اول باید نسخه‌ی رسمی حذف شود.
 
 ## تمام تغییرات این فورک تا امروز — All fork changes so far
@@ -65,6 +65,13 @@
 - **احراز اجباری پروکسی محلی:** توکن تصادفی تازه در هر شروع تونل در همه‌ی حالت‌ها از جمله proxy-only؛ xray با `auth=password` و sing-box با `users` روی inbound محلی و تاگل خاموش‌کردن دیگر اثر ندارد. کنترل UID با حالت اپ‌های مجاز/مستثنا و تست واحد `LocalProxyAuthTest`. باقی‌مانده‌ی صریح: سوکت داخلی هسته‌های native که احراز SOCKS نمی‌پذیرند (Aether/Geph/Psiphon) برای اپ محلیِ پیداکننده‌ی پورت دست‌یافتنی می‌مانند؛ loopback-only و اعلام‌نشده‌اند ولی بسته ادعا نمی‌شوند.
 - **مستندسازی محدودیت‌ها:** محدودیت NSC برای هسته‌های native، TLS record padding تنظیم‌نشده و cert compression و ALPS و trust-anchor و server-padding خاموش با دلیل صریح در `SECURITY.md` ثبت شد؛ بخش «ریسک باقی‌مانده‌ی کلید امضا» و تکمیل `tools/cores.txt` با پین دقیق همه‌ی هسته‌ها.
 - **رفع OOM بیلد (3.4.4):** علت واقعی قفل heap ‏512MB در اسکریپت بیلد و fork daemon تک‌مصرفه بود؛ heap ‏2g در `gradle.properties` و اسکریپت دقیقاً هم‌مقدار شد، `kotlin.daemon.jvmargs=-Xmx2g` و parallel و caching روشن و daemon قدیمی قبل از بیلد متوقف شد. APK ‏3.4.3 ساخته نشد و APK قدیمی به اسم تازه جا زده نشد؛ 3.4.4 تازه ساخته شد و گیت‌های نشت PASS شدند. lintVital فقط این بیلد کنار گذاشته شد و پاس ادعا نمی‌شود.
+
+
+### 3.4.11 — کانفیگ خالی Aether و قفل خروج صریح
+- **پیش‌فرض بدون قفل خروج:** پروفایل تازه‌ی Aether با `EXIT_ANY` ساخته می‌شود و کانفیگ خالی مستقیم با خود هسته‌ی Aether وصل می‌شود.
+- **قفل خروج با انتخاب صریح:** `!IR` و قفل کشور با انتخاب صریح کاربر در صفحه‌ی کانفیگ فعال می‌شوند و steering و اجرای سیاست خروج سر جایشان است.
+- **مهاجرت یک‌باره‌ی پروفایل:** کانفیگ خالی ذخیره‌شده به پیش‌فرض بدون قفل برمی‌گردد؛ قفل کشورهای دیگر دست نمی‌خورد.
+- **تست و امنیت:** تست واحد `AetherEmptyConfigTest` اضافه شد، گیت‌های نشت PASS شدند و TLS pinning اجباری Aether برقرار ماند.
 
 ### صادقانه ثابت‌نشده — Honest limits
 - ادعای «نشت صفر مطلق» نمی‌کنیم؛ سند نهایی تست روی گوشی کاربر است. بعضی نشت‌های اندروید حتی با lockdown می‌مانند و هیچ VPNی همه را نمی‌بندد.
@@ -196,11 +203,12 @@ section 13 of GPL-3.0 allows combining them with AGPL-3.0 code, and each keeps i
 | 3.4.2 | روشن‌سازی keystore (هرگز در مخزن نبوده)، حذف HTTP/QUIC CDN از پیش‌فرض، ECH خاموش، پروفایل تازه `!IR`، settings قابل‌حمل، CI سخت‌گیرانه و Snyk، UI صادق uTLS بدون ادعای Firefox |
 | 3.4.3 | احراز اجباری پروکسی محلی با توکن تصادفی و کنترل UID، مستندسازی محدودیت NSC و ریسک باقی‌مانده‌ی کلید، تکمیل پین هسته‌ها (APK ساخته نشد: OOM بیلد) |
 | 3.4.4 | رفع OOM بیلد Release و ساخت APK تازه، گیت‌های نشت PASS |
+| 3.4.11 | کانفیگ خالی Aether با پیش‌فرض بدون قفل خروج و اتصال مستقیم، قفل `!IR` با انتخاب صریح، مهاجرت یک‌باره‌ی پروفایل، تست واحد تازه |
 
 مبنای فورک: ZedSecure + Oblivion v8 + هسته Aether (MASQUE/WireGuard) + مغز Rust + Psiphon شیر و خورشید + Geph. امنیت اتصال و خود برنامه اولویت مطلق است؛ نشت صفر مطلق ادعا نمی‌شود و سند نهایی تست روی گوشی است.
 <!-- zedsecure-aether-changelog:end -->
 
-## مقایسه نسخه‌ها و تمام تغییرات فورک (تا 3.4.4)
+## مقایسه نسخه‌ها و تمام تغییرات فورک (تا 3.4.11)
 
 | نسخه | تغییر اصلی نسبت به قبلی | حجم APK |
 |---|---|---|
@@ -213,6 +221,7 @@ section 13 of GPL-3.0 allows combining them with AGPL-3.0 code, and each keeps i
 | 3.4.2 | keystore روشن، حذف HTTP/QUIC CDN از پیش‌فرض، ECH خاموش، `!IR` پیش‌فرض، UI صادق uTLS | 113,362,002 |
 | 3.4.3 | احراز پروکسی محلی و کنترل UID، مستندسازی محدودیت‌ها و پین هسته‌ها | — (APK ساخته نشد) |
 | 3.4.4 | رفع OOM بیلد و APK تازه | 114,493,129 |
+| 3.4.11 | کانفیگ خالی Aether مستقیم، قفل خروج صریح، مهاجرت پروفایل | 114,495,857 |
 
 ### تمام تغییرات فورک از ابتدا
 - مبنا ZedSecure + Oblivion v8؛ معماری هیبریدی Kotlin + مغز Rust.
@@ -228,4 +237,5 @@ section 13 of GPL-3.0 allows combining them with AGPL-3.0 code, and each keeps i
 - 3.4.2: keystore هرگز در مخزن نبوده، حذف HTTP/QUIC CDN از پیش‌فرض، ECH خاموش، `!IR` پیش‌فرض و UI صادق uTLS.
 - 3.4.3: احراز اجباری پروکسی محلی با توکن تصادفی، کنترل UID، مستندسازی محدودیت NSC و تکمیل پین هسته‌ها.
 - 3.4.4: رفع OOM بیلد Release و ساخت APK تازه با گیت‌های نشت PASS.
+- 3.4.11: کانفیگ خالی Aether با پیش‌فرض بدون قفل خروج مستقیم وصل می‌شود؛ `!IR` انتخاب صریح کاربر است و مهاجرت یک‌باره‌ی پروفایل اضافه شد.
 - لنترن و F-Secure اضافه نشدند؛ دلیلشان در گزارش‌های ریلیز آمده است.
