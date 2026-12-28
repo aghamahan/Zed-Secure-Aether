@@ -1427,16 +1427,14 @@ object XrayJsonBuilder {
         put("protocol", "socks")
         put("listen", "0.0.0.0")
         putJsonObject("settings") {
-            if (lan.auth) {
-                put("auth", "password")
-                putJsonArray("accounts") {
-                    addJsonObject {
-                        put("user", lan.username)
-                        put("pass", lan.password)
-                    }
+            // SECURITY FIX: LAN inbound is always authenticated;
+            // the noauth branch is gone, not just unreachable.
+            put("auth", "password")
+            putJsonArray("accounts") {
+                addJsonObject {
+                    put("user", lan.username)
+                    put("pass", lan.password)
                 }
-            } else {
-                put("auth", "noauth")
             }
             put("udp", lan.udp)
             put("userLevel", 8)
@@ -1450,12 +1448,10 @@ object XrayJsonBuilder {
         put("protocol", "http")
         put("listen", "0.0.0.0")
         putJsonObject("settings") {
-            if (lan.auth) {
-                putJsonArray("accounts") {
-                    addJsonObject {
-                        put("user", lan.username)
-                        put("pass", lan.password)
-                    }
+            putJsonArray("accounts") {
+                addJsonObject {
+                    put("user", lan.username)
+                    put("pass", lan.password)
                 }
             }
             put("userLevel", 8)

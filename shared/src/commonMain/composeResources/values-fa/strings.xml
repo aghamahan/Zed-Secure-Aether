@@ -250,7 +250,7 @@
     <string name="vault_form_name_en">نام (انگلیسی)</string>
     <string name="vault_form_name_fa">نام (فارسی)</string>
     <string name="vault_form_note">یادداشت برای دریافت‌کننده</string>
-    <string name="vault_form_password_optional">رمز (اختیاری)</string>
+    <string name="vault_form_password_optional">رمز (اختیاری) — بدون رمز، هرکس فایل را داشته باشد می‌خواندش</string>
     <string name="vault_form_expiry_days">انقضا (روز، ۰ = بدون انقضا)</string>
     <string name="vault_create_and_share">ساخت و اشتراک‌گذاری</string>
     <string name="vault_need_config_first">اول یک کانفیگ معمولی اضافه کنید</string>
@@ -575,7 +575,7 @@
     <string name="notif_speeds">↓ %1$s   ↑ %2$s</string>
     <string name="notif_totals">این نشست: %1$s دریافت · %2$s ارسال</string>
     <string name="subs_user_agent">User-Agent (اختیاری)</string>
-    <string name="vault_no_password_needed">این فایل رمز ندارد. وارد شود؟</string>
+    <string name="vault_no_password_needed">این فایل رمز ندارد: هرکس آن را داشته باشد محتوایش را می‌خواند. وارد شود؟</string>
     <string name="zsx_import_action">ورود</string>
     <string name="vault_selected">%1$s انتخاب شد</string>
     <string name="servers_delete_confirm_title">این کانفیگ حذف شود؟</string>

@@ -56,13 +56,25 @@ fun OpenConnectSsoDialog() {
                             settings.savePassword = false
                             android.webkit.WebView.setWebContentsDebuggingEnabled(false)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                            // SECURITY FIX: cookies are reported only for
+                            // the gateway host (or its subdomains), never
+                            // for arbitrary redirect targets.
+                            val gatewayHost = runCatching {
+                                android.net.Uri.parse(loginUri).host?.lowercase()
+                            }.getOrNull()
+                            fun hostAllowed(url: String): Boolean {
+                                val h = runCatching { android.net.Uri.parse(url).host?.lowercase() }.getOrNull()
+                                    ?: return false
+                                val g = gatewayHost ?: return false
+                                return h == g || h.endsWith(".$g") || g.endsWith(".$h")
+                            }
                             webViewClient = object : WebViewClient() {
                                 override fun doUpdateVisitedHistory(v: WebView?, url: String?, reload: Boolean) {
-                                    url?.let { report(it) }
+                                    url?.let { if (hostAllowed(it)) report(it) }
                                 }
 
                                 override fun onPageFinished(v: WebView?, url: String?) {
-                                    url?.let { report(it) }
+                                    url?.let { if (hostAllowed(it)) report(it) }
                                 }
 
                                 override fun shouldOverrideUrlLoading(
@@ -71,7 +83,7 @@ fun OpenConnectSsoDialog() {
                                 ): Boolean {
                                     val target = req?.url?.toString()
                                     if (target != null && !target.startsWith("https://", ignoreCase = true)) return true
-                                    target?.let { report(it) }
+                                    target?.let { if (hostAllowed(it)) report(it) }
                                     return false
                                 }
                             }

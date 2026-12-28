@@ -543,8 +543,14 @@ class OpenConnectController(
         }
 
         private fun File.writeSecret(bytes: ByteArray): String {
+            // SECURITY FIX: owner-only before any secret byte lands.
+            runCatching {
+                if (!exists()) createNewFile()
+                setReadable(false, false); setWritable(false, false)
+                setReadable(true, true); setWritable(true, true)
+            }
             writeBytes(bytes)
-            runCatching { setReadable(false, false); setReadable(true, true); setWritable(false, false) }
+            runCatching { setWritable(false, false) }
             return absolutePath
         }
 

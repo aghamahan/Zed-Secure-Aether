@@ -135,10 +135,15 @@ internal fun rawHttpViaSocks(
 
         val location = responseHeaders["location"]
         if (code in 300..399 && code != 304 && location != null && redirects > 0) {
+            // SECURITY FIX: never follow an https -> http downgrade.
+            val target = uri.resolve(location)
+            if (uri.scheme.equals("https", true) && !target.scheme.equals("https", true)) {
+                throw IOException("redirect downgrade to cleartext refused")
+            }
             val keep = code == 307 || code == 308
             return rawHttpViaSocks(
                 method = if (keep) method else "GET",
-                url = uri.resolve(location).toString(),
+                url = target.toString(),
                 headers = headers,
                 body = if (keep) body else null,
                 socksPort = socksPort,
