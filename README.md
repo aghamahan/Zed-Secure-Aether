@@ -79,14 +79,19 @@ the connection to the fastest one.
 ## Engines
 
 <p align="center">
-  <img src="docs/assets/engines.gif" width="100%" alt="Engines and the fail-closed security layer">
+  <img src="docs/assets/engines.gif" width="100%" alt="ZedSecure-Aether motion graphic: engines, protocols and the fail-closed security layer">
+</p>
+
+<p align="center">
+  <a href="docs/assets/engines.mp4">▶ Watch the full motion graphic (MP4, 18s)</a>
 </p>
 
 | Engine | Carries |
 |---|---|
 | Xray | VLESS with Reality, Vision and XHTTP, VMess, Trojan, Shadowsocks, Hysteria2, WireGuard, AmneziaWG |
 | sing-box | TUIC, Naive, AnyTLS, ShadowTLS, OpenVPN `.ovpn` files, and plain sing-box JSON |
-| Psiphon | Psiphon's own network; no server of yours needed |
+| Psiphon | Psiphon's own network (Shir-o-Khorshid); no server of yours needed |
+| Geph | Geph's own network as a separate fallback path; no server of yours needed |
 | Tor | obfs4, Snowflake and Conjure bridges |
 | DNS tunnels | DNSTT, VayDNS and MasterDNS, over UDP, TCP, DoT or DoH |
 | OpenConnect | Cisco AnyConnect and compatible gateways |
@@ -94,7 +99,7 @@ the connection to the fastest one.
 | SSH | on its own, or through any of the above |
 | Aether | Additional connection core added in this fork; no server of yours needed |
 
-Android has all of them, including Aether. Linux, Windows and macOS carry Xray, sing-box, the DNS tunnels and SSH.
+Android has all of them, including Aether and Geph. Linux, Windows and macOS carry Xray, sing-box, the DNS tunnels and SSH.
 
 ## Features
 
