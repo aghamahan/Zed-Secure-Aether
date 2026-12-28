@@ -79,12 +79,7 @@ the connection to the fastest one.
 ## Engines
 
 <p align="center">
-  <a href="docs/assets/engines.mp4"><img src="docs/assets/engines-poster.png" width="100%" alt="Watch the ZedSecure-Aether film: engines, protocols and the fail-closed security layer (MP4, 1920×1080, 60 fps, 32s)"></a>
-</p>
-
-<p align="center">
-  <a href="docs/assets/engines.mp4"><strong>▶ Watch the film — engines, protocols and the security layer</strong></a><br>
-  MP4 · 1920×1080 · 60 fps · 32 seconds
+  <img src="docs/assets/engines.gif" width="100%" alt="ZedSecure-Aether: engines, protocols and the fail-closed security layer">
 </p>
 
 | Engine | Carries |
