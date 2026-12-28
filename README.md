@@ -49,7 +49,7 @@
 - اسکن امنیتی خودکار روی کد انجام می‌شود.
 - سند نهایی هر نسخه تست روی گوشی واقعی است، نه فقط تست خودکار.
 
-## آخرین نسخه — Latest release: 3.4.18
+## آخرین نسخه — Latest release: 3.4.20
 
 [Releases](https://github.com/aghamahan/Zed-Secure-Aether/releases)
 
