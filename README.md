@@ -17,6 +17,67 @@
 - MTU سقف ۱۴۰۰ برای هر سه هسته، کانفیگ خالی Aether بدون قفل خروج و `!IR` انتخاب صریح، TLS pinning اجباری و گیت‌های نشت PASS.
 - APK: `ZedSecure-Aether-3.4.14-arm64.apk`، SHA-256: `7000d2eab8726ed23681ae47af194c4dc2d9c3777e8886d1941a907c7aa04534`
 
+## امنیت — دقیق و هسته‌به‌هسته — Security, per core
+
+امنیت اتصال و خود برنامه اولویت اول این فورک است، بالاتر از سرعت و راحتی. اصل حاکم در همه‌ی مسیرها **fail-closed** است: هر جا تونل یا سیاست خروج ثابت نشده، ترافیک نگه داشته می‌شود و مستقیم رها نمی‌شود. ادعای «نشت صفر مطلق» نمی‌کنیم؛ محدودیت‌های واقعی در انتهای همین بخش صریح آمده‌اند.
+
+### Aether (هسته‌ی اصلی این فورک، v2.5.0)
+- خروج آمریکا، هلند، بریتانیا و فنلاند با روش خود هسته، `gool + NAT64`، مستقیم و بدون helper و بدون زنجیره‌کردن موتور دیگر.
+- **TLS pinning اجباری** داخل هسته (`AETHER_TLS_VERIFY=1`)؛ تاگل خاموش‌کردن در رابط نیست و پروفایل قدیمیِ خاموش با مهاجرت به روشن برمی‌گردد. سقوط خاموش به حالت ناامن وجود ندارد.
+- **سیاست خروج صریح:** کشور انتخابی کاربر با `verifyExitLoc` از داخل تونل بررسی می‌شود؛ خروجی کشور دیگر (از جمله ایران وقتی آمریکا انتخاب شده) fail-closed رد می‌شود و وضعیت Connected فقط با خروجی ثابت‌شده اعلام می‌شود. ترافیک تا تصمیم خروجی نگه داشته می‌شود.
+- **کانفیگ خالی بدون قفل پنهان:** پروفایل تازه `EXIT_ANY` است و مستقیم وصل می‌شود؛ `!IR` و قفل کشور فقط با انتخاب صریح کاربر فعال می‌شوند.
+- ایالت‌های آمریکا (Atlanta / Dallas / Chicago) ترجیح‌اند، نه قول قطعی؛ هسته فقط کشور می‌شناسد. خروجی واقعی همیشه صریح نمایش داده می‌شود و گزینه‌ی «ایالت سخت‌گیر» برای کسی که فقط همان شهر را می‌خواهد هست.
+- پروب خروجی فقط از داخل تونل انجام می‌شود، هرگز مستقیم؛ geo و IP هم فقط از SOCKS احرازشده‌ی تونل گرفته می‌شوند و بدون آن fail-closed‌اند.
+
+### Psiphon شیر و خورشید (v2.0.44)
+- فورک shirokhorshid با merge واقعی روی ریلیز رسمی v2.0.44؛ CDN fronting کامل ماند.
+- `DisableTactics=true` در هر سه مود، تا تاکتیکس سرور سقف اتصال و فهرست پروتکل ما را override نکند؛ سقف pool صریح (`ConnectionWorkerPoolSize=12`، `TunnelPoolSize=1`).
+- اسکن CDN و `FRONTED-MEEK-CDN-OSSH` فقط در مود صریح CDN؛ در auto/direct اسکن پس‌زمینه‌ای نیست. HTTP/QUIC CDN بدون احراز لایه‌ی بیرونی از پیش‌فرض حذف شده‌اند.
+- شش نام verify هاردکد Akamai حذف شد؛ فقط SNI/IP خود کاندیدا با `x509.Verify` بررسی می‌شود و `SkipCertVerify` همیشه در validation رد می‌شود. IP/SNI از notice اسکن CDN حذف شد و telemetry قدیمی در هسته‌ی ادغام‌شده نیست.
+- پرچم کشور خروج از خود هسته خوانده می‌شود، نه از geo بیرون تونل.
+
+### Geph5 (geph5-client 0.5.8)
+- fallback جدا و اختیاری و فقط direct؛ نه حلقه‌ی زنجیره، نه حامل، نه Over Aether.
+- `allow_direct=false` و `allow_lan=false` اجباری؛ control فقط unix socket و پروکسی فقط loopback؛ شنونده‌ی HTTP داخلی خاموش.
+- سکرت حساب sealed ذخیره می‌شود و اگر seal نشود کل نصب رد می‌شود (بدون fallback متن ساده)؛ کانفیگ runtime owner-only در `noBackupFilesDir` و روی stop حذف می‌شود؛ سکرت از لاگ scrub دقیق می‌شود و در share/export/backup نیست.
+- TUN قبل از استارت هسته برقرار است؛ مرگ پروسه در Connecting و Connected به kill-switch می‌رود، نه ترافیک مستقیم.
+
+### sing-box / Xray و اسپلیت‌تونل هر کانفیگ
+- **اسپلیت‌تونل اختصاصی هر کانفیگ و هر پروتکل:** لیست اپ‌ها به هویت همان کانفیگ گره خورده، نه یک تنظیم کلی؛ هر کانفیگ هسته و SOCKS و پوشه‌ی کاری جدا دارد، پس دو کانفیگ دو خروج و دو IP جدا می‌دهند و ترافیک یک حساب از IP کانفیگ دیگر نمی‌رود.
+- هیچ خروجی direct در اسپلیت‌تونل نیست؛ هسته‌ی مرده یعنی همان اپ وصل نمی‌شود، نه نشت و نه IP کانفیگ دیگر. پروتکلی که تبدیل‌پذیر نیست با پیام روشن رد می‌شود، ساکت مستثنا نمی‌شود.
+- DNS جدا برای هر خروجی؛ strict-route اجباری و capture ‏IPv6 همیشه.
+- **احراز پروکسی محلی:** inbound محلی xray/sing-box در همه‌ی حالت‌ها توکن تصادفی تازه‌ی هر شروع می‌خواهد و کنترل UID اپ‌های مجاز اعمال می‌شود؛ اپ دیگر روی گوشی بدون توکن به پروکسی محلی نمی‌رسد.
+
+### لایه‌ی اپ (همه‌ی هسته‌ها)
+- **Kill-switch از لحظه‌ی قصد اتصال** مسلح می‌شود و در همه‌ی انتقال‌ها (Connecting، fallback بین موتورها، مرگ پروسه‌ی هسته) ترافیک را نگه می‌دارد؛ شکست همه‌ی هسته‌ها یعنی ترافیک مسدود، هرگز direct. خاموش‌کردنش تأیید صریح می‌خواهد. استثنای صریح: IKEv2 ‏(VPN سیستمی) و حالت proxy-only انتخاب خود کاربر است.
+- **Auto-fallback fail-closed:** ‏Aether ← Psiphon ← Geph با kill-switch مسلح در کل زنجیره، probe فقط از SOCKS محلی و نشانگر «traffic blocked»؛ توقف کاربر کل زنجیره را لغو می‌کند.
+- **DNS و IPv6:** DNS روی TUN ست می‌شود و IPv6 حتی با تنظیم خاموش capture می‌شود (`::/0`)؛ Private DNS دستی قبل از اتصال دیالوگ مسدودکننده دارد و پورت 853 در روتینگ بلاک است.
+- **NSC و cleartext:** ‏`usesCleartextTraffic=false` و Network Security Config با trust فقط CA سیستمی و استثنا فقط localhost؛ اشتراک http رد می‌شود و WebView ورود فقط https با file/content access و mixed content و کوکی شخص ثالث خاموش.
+- **SPKI pin** برای مقصدهای ثابت خود اپ (`cloudflare-dns.com` و `api.cloudflareclient.com`) با پین برگه و واسط و انقضا از گواهی واقعی.
+- **رمزگذاری at-rest:** پروفایل‌ها، سابسکریپشن‌ها و کلیدهای WireGuard، سکرت‌های محلی، رمز LAN، بریج Tor و تنظیمات AI با AES-256-GCM و کلید غیرقابل‌استخراج Android Keystore (StrongBox درخواستی)؛ خطای seal یعنی fail-closed، نه ذخیره‌ی متن ساده.
+- **LAN پیش‌فرض خاموش** و با احراز اجباری و رمز حداقل ۱۶ کاراکتر؛ رمز ضعیف یا خالی یعنی اشتراک ساخته نمی‌شود.
+- **اسکرین‌شات انتخابی:** `FLAG_SECURE` پیش‌فرض مسدود است و کاربر در تنظیمات انتخاب می‌کند اجازه بدهد یا نه؛ اعمال فوری و هشدار امنیتی کنار گزینه. کلیپ‌بورد حساس بعد از ۶۰ ثانیه پاک می‌شود.
+- **بکاپ:** بکاپ سیستمی و device-transfer کامل بسته؛ خروجی همیشه رمزدار (AES-256-GCM، ‏PBKDF2-HMAC-SHA256 با 210k دور، رمز حداقل ۱۲) و خروجی متن‌ساده حذف شده است.
+- **Ephemeral:** حالت اضطراری بدون نوشتن روی حافظه، با تأیید صریح؛ تنظیمات حافظه‌ای و پوشه‌ی هسته‌ها در کش با wipe.
+- **SecurityGuard:** چک root/Magisk/test-keys/debuggable، پین هش گواهی امضا و چک native در Rust؛ در حالت ناامن قابلیت حساس بسته می‌شود.
+- **پاک‌سازی لاگ:** توکن، Bearer، سکرت‌های env/JSON، URL و IP قبل از logcat و لاگ داخل اپ redacted می‌شوند؛ لاگ release فقط هشدار/خطای پاک‌سازی‌شده است و هیچ secret یا لاگ خامی منتشر نمی‌شود.
+- **لینک‌های داخل اپ** همه به همین مخزن‌اند؛ آپدیت از همین‌جا خوانده می‌شود. هیچ analytics یا crash reporter یا telemetry SDK باندل نشده است.
+- **زنجیره‌ی تأمین:** هسته‌های native با تگ و هش پین شده‌اند (`tools/cores.txt`)، SBOM با 68 مؤلفه ساخته می‌شود و keystore با سند هرگز در git history نبوده است.
+
+### تست‌ها و گیت‌ها (عدد واقعی)
+- گیت‌های نشت `tools/leak-test.sh` در هر بیلد: همه PASS.
+- تست Rust ‏(zedbrain): ‏20/20 پاس. ماتریس منطق gool: ‏13/13. ماتریس منطق ایالت آمریکا: 12/12.
+- mobsfscan روی سورس: یافته‌ی واقعی امنیتی صفر، سکرت هاردکد پیدا نشد.
+- بیلد release با R8؛ امضا و dex و diff با نسخه‌ی قبل قبل از تحویل چک می‌شود.
+
+### محدودیت‌های واقعی (صادقانه)
+- نشت صفر مطلق ادعا نمی‌شود؛ سند نهایی تست روی گوشی کاربر است.
+- پین‌های NSC فقط شبکه‌ی جاوای اندروید را می‌گیرند و هسته‌های native را نمی‌گیرند؛ TLS هر هسته داخل خودش اداره می‌شود (Aether با pinning اجباری درون‌هسته‌ای، Psiphon با رد `SkipCertVerify`).
+- سوکت داخلی هسته‌های native ‏(Aether/Psiphon/Geph) احراز SOCKS نمی‌پذیرند؛ پورت‌ها loopback-only و ephemeral و اعلام‌نشده‌اند، ولی اپ محلیِ اسکن‌کننده‌ی loopback بسته ادعا نمی‌شود.
+- در مسیر gool، دروازه‌ی NAT64 عمومی متادیتای هاپ را می‌بیند؛ pinning اجباری و بررسی خروجی بعد از آن برقرار است.
+- uTLS واقعی Firefox وجود ندارد؛ هسته‌ی آماده BoringSSL با اثر انگشت Chrome دارد و فقط fragment/GREASE تنظیم می‌شود. در رابط هم همین صریح نوشته شده است.
+- CI هنوز روی گیت‌هاب اجرا نشده (توکن مجوز workflow ندارد)؛ تست واحد Kotlin و Snyk در CI پاس ادعا نمی‌شوند. Baseline Profile اختصاصی ساخته و جعل نشده است.
+
 
 [![security CI](https://github.com/aghamahan/Zed-Secure-Aether/actions/workflows/security.yml/badge.svg)](https://github.com/aghamahan/Zed-Secure-Aether/actions/workflows/security.yml)
 
@@ -27,10 +88,10 @@
 >
 > **This repository is a fork / derivative work** based on [ZedSecure](https://github.com/CluvexStudio/ZedSecure) by CluvexStudio, integrating the [Aether](https://github.com/CluvexStudio/Aether) core, the Shir-o-Khorshid Psiphon fork and [Geph](https://github.com/geph-official/geph5). It is not the official ZedSecure project and is not affiliated with or endorsed by CluvexStudio, Cloudflare, Psiphon or Geph.
 
-## آخرین نسخه — Latest release: 3.4.11
+## آخرین نسخه — Latest release: 3.4.18
 
-- دانلود از [Releases](https://github.com/aghamahan/Zed-Secure-Aether/releases/tag/v3.4.11-aether-rust): فایل `ZedSecure-Aether-3.4.11-arm64.apk` (فقط arm64-v8a، پکیج `com.zedsecure.vpn`، versionCode 62)
-- حجم: 114,495,857 بایت — SHA-256: `70aa70390ff434d1b6f41e2a0536ee8f75274f76bca584ad87e14c3d70df1648`
+- دانلود از [Releases](https://github.com/aghamahan/Zed-Secure-Aether/releases/tag/v3.4.18-aether-rust): فایل `ZedSecure-Aether-3.4.18-arm64.apk` (فقط arm64-v8a، پکیج `com.zedsecure.vpn`، versionCode 69)
+- حجم: 114,508,017 بایت — SHA-256: `000b0e6efded72e7cb223f2019a052f92d526cdf87a2626c79bc4c4e7f677d9f`
 - گواهی امضا عین نسخه‌های قبلی است و روی نسخه‌ی قبلی بدون حذف داده نصب می‌شود. این APK محلی امضا شده؛ برای نصب روی اپ رسمی ZedSecure اول باید نسخه‌ی رسمی حذف شود.
 
 ## تمام تغییرات این فورک تا امروز — All fork changes so far
