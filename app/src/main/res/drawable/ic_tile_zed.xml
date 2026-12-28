@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
-    android:viewportWidth="512" android:viewportHeight="512">
-    <path android:fillColor="#FFFFFFFF" android:pathData="M130,120 L382,120 L250,238 L196,238 L300,168 L130,168 Z" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M316,274 L382,274 L212,392 L382,392 L382,440 L130,440 L130,392 L262,274 Z" />
+    android:viewportWidth="24" android:viewportHeight="24">
+    <!-- Bold Z silhouette centred with safe padding for circular/island masks. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5.5,5.5 L18.5,5.5 L18.5,8.4 L11,15.6 L18.5,15.6 L18.5,18.5 L5.5,18.5 L5.5,15.6 L13,8.4 L5.5,8.4 Z" />
 </vector>

@@ -128,7 +128,6 @@ class VpnNotifications(private val ctx: Context) {
             .setSmallIcon(R.drawable.ic_tile_zed)
             .setLargeIcon(android.graphics.BitmapFactory.decodeResource(ctx.resources, R.drawable.ic_z_security))
             .setContentTitle(title)
-            .setColor(0xFFFFFFFF.toInt())
             .setOngoing(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
