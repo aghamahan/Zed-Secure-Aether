@@ -61,7 +61,13 @@ class DnsTunnelController(
         val dnsAddr = resolveResolverHosts(effective).dnsAddress()
         return try {
             val via = upstreamSocks?.let { DnsTunnelEngineConfig.Via(it, upstreamSocksUser, upstreamSocksPass) }
-            session = zeddns.Zeddns.open(DnsTunnelEngineConfig.build(settings, listenAddr, dnsAddr, via))
+            val auth = dev.cluvex.zedsecure.domain.config.LocalProxyAuth.requireCurrent()
+            session = zeddns.Zeddns.open(
+                DnsTunnelEngineConfig.build(
+                    settings, listenAddr, dnsAddr, via,
+                    listenAuth = DnsTunnelEngineConfig.Via("", auth.user, auth.pass),
+                ),
+            )
             boundPort = port
             Log.i(TAG, "${settings.engine} started on $listenAddr (resolver=$dnsAddr, domain=${settings.domain})")
             port

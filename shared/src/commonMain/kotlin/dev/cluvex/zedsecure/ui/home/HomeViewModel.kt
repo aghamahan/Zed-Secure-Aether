@@ -43,6 +43,11 @@ class HomeViewModel(
     private val _expanded = MutableStateFlow(false)
     val expanded = _expanded.asStateFlow()
 
+    // Health hysteresis: one failed probe right after connect (core
+    // still settling, restart window) must not raise the fault banner;
+    // two consecutive failures do, first success clears.
+    private var consecutiveHealthFailures = 0
+
     private var job: Job? = null
     private var pingJob: Job? = null
     private var placeJob: Job? = null
@@ -68,9 +73,19 @@ class HomeViewModel(
         if (job?.isActive == true) return
         pingJob?.cancel()
         _info.update { it.copy(pingLoading = true) }
+        val key = _info.value.exitKey
         pingJob = viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) { repository.health(preferredDelayUrl) }
-            _info.update { withHealth(it, outcome).copy(pingLoading = false) }
+            // A probe from a previous session must never fault this one.
+            if (_info.value.exitKey == key) {
+                val fault = healthFault(outcome)
+                _info.update {
+                    (if (outcome.ok) it.copy(pingMs = outcome.ms.toInt(), fault = null)
+                    else if (fault != null) it.copy(fault = fault) else it)
+                        .copy(pingLoading = false)
+                }
+                scheduleHealthRetry(key, outcome)
+            }
         }
     }
 
@@ -78,9 +93,12 @@ class HomeViewModel(
         if (job?.isActive == true) return
         placeJob?.cancel()
         _info.update { it.copy(placeLoading = true) }
+        val key = _info.value.exitKey
         placeJob = viewModelScope.launch {
             val fresh = withContext(Dispatchers.IO) { repository.fetchInfo(preferredIpApiUrl, force = true) }
-            _info.update { withPlace(it, fresh).copy(placeLoading = false) }
+            if (_info.value.exitKey == key) {
+                _info.update { withPlace(it, fresh).copy(placeLoading = false) }
+            }
         }
     }
 
@@ -88,6 +106,10 @@ class HomeViewModel(
         job?.cancel()
         pingJob?.cancel()
         placeJob?.cancel()
+        // Every (re)connect refresh starts a fresh grace window: a
+        // failure before a core restart plus one inside the restart
+        // window must not add up to a fault.
+        consecutiveHealthFailures = 0
         val held = _info.value.takeIf { it.exitKey == exitKey } ?: NetworkInfo(exitKey = exitKey)
         _info.value = held.copy(
             loading = true,
@@ -110,25 +132,42 @@ class HomeViewModel(
                 r
             }
 
-            launch {
+            val healthJob = launch {
                 val h = health.await()
-                _info.update { withHealth(it, h).copy(pingLoading = false) }
+                if (_info.value.exitKey == exitKey) {
+                    val fault = healthFault(h)
+                    _info.update {
+                        (if (h.ok) it.copy(pingMs = h.ms.toInt(), fault = null)
+                        else if (fault != null) it.copy(fault = fault) else it)
+                            .copy(pingLoading = false)
+                    }
+                    scheduleHealthRetry(exitKey, h)
+                }
             }
 
             val resolved = info.await()
-            val h = health.await()
+            healthJob.join()
+            // A geo answer that came through the tunnel proves the
+            // exit works even when both generate_204 probes fail
+            // (e.g. the chain exit blocks gstatic/google but passes
+            // ordinary traffic), so it must clear the fault banner
+            // instead of letting the failed probes keep it up.
+            val geoProvesExit = resolved.viaTunnel &&
+                (resolved.ipv4 != null || GeoPreference.hasLocation(resolved))
+            if (geoProvesExit) consecutiveHealthFailures = 0
             _info.value = resolved.copy(
                 loading = false,
                 pingLoading = false,
                 placeLoading = false,
                 pingMs = ping.await() ?: resolved.pingMs,
-                fault = if (h.ok) null else faultOf(h.error),
+                fault = if (geoProvesExit) null else _info.value.fault,
                 exitKey = exitKey,
             )
         }
     }
 
     fun clear() {
+        consecutiveHealthFailures = 0
         job?.cancel()
         pingJob?.cancel()
         placeJob?.cancel()
@@ -136,17 +175,38 @@ class HomeViewModel(
         _expanded.value = false
     }
 
-    private fun withHealth(current: NetworkInfo, outcome: CoreProbe.DelayOutcome): NetworkInfo =
+    /**
+     * Count one health outcome and return the fault to show, if any.
+     * Called outside StateFlow.update: update may re-run its lambda
+     * under contention, which would count one failure twice.
+     */
+    private fun healthFault(outcome: CoreProbe.DelayOutcome): ConnectionFault? =
         if (outcome.ok) {
-            current.copy(pingMs = outcome.ms.toInt(), fault = null)
+            consecutiveHealthFailures = 0
+            null
         } else {
-            current.copy(fault = faultOf(outcome.error))
+            consecutiveHealthFailures += 1
+            if (consecutiveHealthFailures >= HEALTH_FAILURE_THRESHOLD) faultOf(outcome.error)
+            else null
         }
+
+    /** A shown fault re-probes itself so recovery clears the banner. */
+    private fun scheduleHealthRetry(key: String?, outcome: CoreProbe.DelayOutcome) {
+        if (outcome.ok || consecutiveHealthFailures < HEALTH_FAILURE_THRESHOLD) return
+        viewModelScope.launch {
+            delay(HEALTH_RETRY_DELAY_MS)
+            if (_info.value.exitKey == key && _info.value.fault != null) refreshPing()
+        }
+    }
 
     private fun withPlace(current: NetworkInfo, fresh: NetworkInfo): NetworkInfo {
         if (fresh.ipv4 == null && !GeoPreference.hasLocation(fresh)) {
             return current.copy(error = fresh.error ?: current.error)
         }
+        // Same proof as in refresh(): a place answer that came
+        // through the tunnel means the exit works, so a fault raised
+        // only by the generate_204 probes must not stay up.
+        if (fresh.viaTunnel) consecutiveHealthFailures = 0
         return current.copy(
             ipv4 = fresh.ipv4,
             ipv6 = fresh.ipv6,
@@ -155,6 +215,7 @@ class HomeViewModel(
             country = fresh.country,
             countryCode = fresh.countryCode,
             error = null,
+            fault = if (fresh.viaTunnel) null else current.fault,
             viaTunnel = fresh.viaTunnel,
             underVpn = fresh.underVpn,
         )
@@ -165,5 +226,7 @@ class HomeViewModel(
 
     private companion object {
         const val RETRY_DELAY_MS = 1_200L
+        const val HEALTH_FAILURE_THRESHOLD = 2
+        const val HEALTH_RETRY_DELAY_MS = 5_000L
     }
 }

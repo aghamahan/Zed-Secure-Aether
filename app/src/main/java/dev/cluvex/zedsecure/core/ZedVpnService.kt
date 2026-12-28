@@ -37,14 +37,14 @@ import org.json.JSONObject
 
 class ZedVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var tun: ParcelFileDescriptor? = null
+    @Volatile private var tun: ParcelFileDescriptor? = null
     private var statsJob: Job? = null
     private var notifSettingsJob: Job? = null
     private var lastDownBps = 0L
     private var lastUpBps = 0L
     private var lastTotalDown = 0L
     private var lastTotalUp = 0L
-    private var remark: String = ""
+    @Volatile private var remark: String = ""
     private val notifications by lazy { VpnNotifications(this) }
 
     private var stage: VpnNotifications.Stage = VpnNotifications.Stage.Preparing
@@ -56,26 +56,32 @@ class ZedVpnService : VpnService() {
     private var bentoCard: Boolean = false
     private var notifChip: dev.cluvex.zedsecure.domain.model.NotifChip =
         dev.cluvex.zedsecure.domain.model.NotifChip.Speed
-    private var psiphon: PsiphonController? = null
-    private var aether: AetherController? = null
-    private var dnsTunnel: DnsTunnelController? = null
-    private var masterDns: MasterDnsController? = null
-    private var tor: dev.cluvex.zedsecure.core.tor.TorController? = null
-    private var ssh: SshController? = null
-    private var sniSpoof: SniSpoofController? = null
+    @Volatile private var psiphon: PsiphonController? = null
+    @Volatile private var geph: GephController? = null
+    @Volatile private var aether: AetherController? = null
+    @Volatile private var aetherHandshakePsiphon: PsiphonController? = null
+    @Volatile private var aetherHandshakeGeph: GephController? = null
+    @Volatile private var perAppLocalCores: List<StartPlanner.LocalCore> = emptyList()
+    private val perAppCoreStops = java.util.Collections.synchronizedList(mutableListOf<() -> Unit>())
+    @Volatile private var aetherHandshakeJob: Job? = null
+    @Volatile private var dnsTunnel: DnsTunnelController? = null
+    @Volatile private var masterDns: MasterDnsController? = null
+    @Volatile private var tor: dev.cluvex.zedsecure.core.tor.TorController? = null
+    @Volatile private var ssh: SshController? = null
+    @Volatile private var sniSpoof: SniSpoofController? = null
 
     @Volatile
     private var sniSpoofEdge: String? = null
-    private var openConnect: OpenConnectController? = null
-    private var singBox: SingBoxEngine? = null
+    @Volatile private var openConnect: OpenConnectController? = null
+    @Volatile private var singBox: SingBoxEngine? = null
 
     private var singBoxLastUp = 0L
     private var singBoxLastDown = 0L
-    private var kind: String = VpnManager.KIND_XRAY
-    private var engineName: String = dev.cluvex.zedsecure.domain.config.VpnProfile.ENGINE_XRAY
+    @Volatile private var kind: String = VpnManager.KIND_XRAY
+    @Volatile private var engineName: String = dev.cluvex.zedsecure.domain.config.VpnProfile.ENGINE_XRAY
 
-    private var outerPsiphon: PsiphonController? = null
-    private var outerAether: AetherController? = null
+    @Volatile private var outerPsiphon: PsiphonController? = null
+    @Volatile private var outerAether: AetherController? = null
     private var outerTor: dev.cluvex.zedsecure.core.tor.TorController? = null
     private var outerSsh: SshController? = null
     private var outerDnsTunnel: DnsTunnelController? = null
@@ -84,9 +90,13 @@ class ZedVpnService : VpnService() {
     @Volatile private var carrierOnFront = false
 
     @Volatile private var userStop = false
-    private var killSwitchEnabled = false
+    @Volatile private var killSwitchEnabled = false
 
-    private var killSwitchActive = false
+    @Volatile private var killSwitchActive = false
+
+    // True from startTunnel until connected/stopped: a failure in
+    // the Connecting phase must hold traffic too, not leak direct.
+    @Volatile private var connectAttemptActive = false
 
     @Volatile private var reconnecting = false
     private var geoReloadJob: Job? = null
@@ -97,9 +107,9 @@ class ZedVpnService : VpnService() {
     @Volatile private var attemptStartedAt = 0L
     private var retryDelayMs = RETRY_FIRST_MS
 
-    private var connected = false
+    @Volatile private var connected = false
 
-    private var proxyOnly = false
+    @Volatile private var proxyOnly = false
     private var localAuth: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.Credentials? = null
 
     private var autoSelectSession = false
@@ -111,6 +121,17 @@ class ZedVpnService : VpnService() {
     private var networkTypeJob: Job? = null
     @Volatile private var builtNetworkType: String? = null
     @Volatile private var swappingCore = false
+
+    // Item 3 one-shot guards, reset per session.
+    @Volatile private var chainEscalated = false
+    @Volatile private var gephFallbackTried = false
+    @Volatile private var fallbackDescriptor: ParcelFileDescriptor? = null
+    @Volatile private var fallbackTunMtu = 1400
+    @Volatile private var pinRelaunched = false
+    // 3.4.10: terminal exit-policy rejection; hold-retry must go
+    // to Geph, never restart the same Aether loop.
+    @Volatile private var aetherTerminalExitRejected = false
+    @Volatile private var lastAetherExitPolicy = ""
 
     private val startLock = kotlinx.coroutines.sync.Mutex()
 
@@ -138,8 +159,8 @@ class ZedVpnService : VpnService() {
         watchScreen()
 
         XrayController.warmUp(this)
-        XrayController.onCoreShutdown = { onTunnelFailed(null) }
-        FrontCore.onLost = { onTunnelFailed(null) }
+        XrayController.onCoreShutdown = { disconnectLog("XRAY_CORE_SHUTDOWN"); onTunnelFailed(null) }
+        FrontCore.onLost = { disconnectLog("FRONT_CORE_LOST"); onTunnelFailed(null) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -164,7 +185,15 @@ class ZedVpnService : VpnService() {
                 val config = intent.getStringExtra(VpnManager.EXTRA_CONFIG)
                     ?: intent.getStringExtra(VpnManager.EXTRA_CONFIG_PATH)?.let { path ->
 
-                        runCatching { java.io.File(path).let { f -> f.readText().also { f.delete() } } }
+                        runCatching {
+                            java.io.File(path).let { f ->
+                                // FIX: cap the pending-config size before reading.
+                                require(f.length() in 1..4_194_304L) { "pending config too large" }
+                                val stored = f.readText()
+                                f.delete()
+                                SecretBox.open(stored, "pending-config")
+                            }
+                        }
                             .getOrNull()
                     }
                 remark = intent.getStringExtra(VpnManager.EXTRA_REMARK).orEmpty()
@@ -182,13 +211,16 @@ class ZedVpnService : VpnService() {
                 if (Ikev2Controller.isActive) Ikev2Controller.stop(this)
 
                 resetSessionState()
-                stage = VpnNotifications.Stage.Preparing
+                killSwitchEnabled = SettingsRepository(this).settings.value.killSwitch
+                userStop = false
+                connectAttemptActive = !proxyOnly
+        stage = VpnNotifications.Stage.Preparing
                 startMark = stopRequests.get()
                 startInForeground(connectingNotification())
                 scope.launch {
                     startLock.withLock {
                         awaitTeardown()
-                        if (tun != null) stopEngines()
+                        if (tun != null || singBox != null) stopEngines()
                         startTunnel(config, socksPort, kind)
                     }
                 }
@@ -214,6 +246,12 @@ class ZedVpnService : VpnService() {
         }
         if (Ikev2Controller.isActive) Ikev2Controller.stop(this)
         resetSessionState()
+        // Arm kill switch at connect-intent time, before planning, so a
+        // planning failure during switch/reconnect holds traffic instead
+        // of releasing it direct. startTunnel re-arms with real proxyOnly.
+        killSwitchEnabled = SettingsRepository(this).settings.value.killSwitch
+        userStop = false
+        connectAttemptActive = true
         val container = (application as dev.cluvex.zedsecure.ZedSecureApp).container
         val activeProfile = container.configRepository.activeProfile()
         remark = activeProfile?.name.orEmpty()
@@ -240,7 +278,9 @@ class ZedVpnService : VpnService() {
                     kind = plan.kind
                     engineName = plan.engine
                     proxyOnly = plan.proxyOnly
-                    startTunnel(plan.configJson, plan.socksPort, plan.kind)
+                    perAppLocalCores = plan.localCores
+                    // FIX: every start entry shares the same lock.
+                    startLock.withLock { startTunnel(plan.configJson, plan.socksPort, plan.kind) }
                 }
                 is StartPlanner.Plan.Ikev2 -> {
                     VpnManager.onError(getString(R.string.engine_ikev2_needs_app))
@@ -255,17 +295,47 @@ class ZedVpnService : VpnService() {
     }
 
     private fun startTunnel(configJson: String, socksPort: Int, kind: String) {
-        awaitTeardown()
+        if (!awaitTeardown()) {
+            // FIX: never start over a still-closing session; hold
+            // traffic fail-closed instead of "connecting anyway".
+            LogBus.append("E/Disconnect: previous session still closing; start held fail-closed")
+            holdTraffic(null)
+            return
+        }
         if (sealed || stopRequests.get() != startMark) {
             LogBus.append("I/Disconnect came before the tunnel started; not starting it")
             VpnManager.onDisconnected(keepError = true)
             return
         }
         val settings = SettingsRepository(this).settings.value
+        EphemeralMode.enabled = settings.ephemeralMode
+        val guard = SecurityGuard.check(this)
+        if (guard.unsafe) {
+            LogBus.append(
+                "W/Security: unsafe device state (${guard.reasons.joinToString()}); " +
+                    "LAN sharing and sensitive features are disabled",
+            )
+        }
         killSwitchEnabled = settings.killSwitch
         userStop = false
         killSwitchActive = false
         connected = false
+        connectAttemptActive = !proxyOnly
+        if (!proxyOnly && PrivateDns.isActive(this)) {
+            // 3.4.22: manual Private DNS is fail-closed from every entry
+            // (Tile/Widget/Boot/Always-on included) unless the user
+            // acknowledged this exact hostname in the app dialog.
+            val host = PrivateDns.manualHost(this)
+            val ack = getSharedPreferences("security_ack", MODE_PRIVATE)
+                .getString("private_dns_host", null)
+            if (host != null && ack != host) {
+                LogBus.append("E/Private DNS manual host not acknowledged; connection blocked fail-closed. Open the app to review.")
+                VpnManager.onError(getString(R.string.private_dns_warning_title))
+                stopEverything()
+                return
+            }
+            LogBus.append("W/Private DNS is active and acknowledged: DoT port 853 is blocked in tunnel routing where the routing front applies.")
+        }
         showSpeed = settings.speedInNotification
         livePromotion = settings.liveNotification
         notifChip = settings.notifChip
@@ -281,12 +351,10 @@ class ZedVpnService : VpnService() {
         localProxyPort = settings.effectiveLocalProxyPort
         hevLogLevel = settings.hevTunLogLevel.value
         hevRwTimeout = settings.hevTunRwTimeout
-        localAuth = if (!proxyOnly && settings.localProxyAuth) {
-            localAuth ?: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.begin()
-        } else {
-            dev.cluvex.zedsecure.domain.config.LocalProxyAuth.end()
-            null
-        }
+        // 3.4.3: local proxy auth is mandatory in every mode
+        // (including proxy-only) with a fresh random token per
+        // start; the old opt-out toggle no longer disables it.
+        localAuth = dev.cluvex.zedsecure.domain.config.LocalProxyAuth.begin()
 
         if (proxyOnly) {
             if (kind == VpnManager.KIND_XRAY) { startProxyOnly(configJson, socksPort); return }
@@ -294,14 +362,27 @@ class ZedVpnService : VpnService() {
             proxyOnly = false
         }
 
-        if (kind == VpnManager.KIND_OPENCONNECT) { startOpenConnect(configJson, settings); return }
-
-        if (kind == VpnManager.KIND_SINGBOX) { startSingBox(configJson, settings); return }
+        if (kind == VpnManager.KIND_OPENCONNECT || kind == VpnManager.KIND_SINGBOX) {
+            // 3.4.22: holding TUN first, so engine start/swap has no
+            // direct window; the engine TUN replaces it on establish.
+            if (!ensureKillSwitchTun()) {
+                LogBus.append("E/Holding TUN could not be established; not starting engine direct")
+                VpnManager.onError(getString(R.string.engine_no_interface))
+                stopEverything()
+                return
+            }
+            if (kind == VpnManager.KIND_OPENCONNECT) startOpenConnect(configJson, settings)
+            else startSingBox(configJson, settings)
+            return
+        }
 
         val dnsInChain = kind == VpnManager.KIND_DNS_TUNNEL || kind == VpnManager.KIND_MASTERDNS ||
             (kind == VpnManager.KIND_CROSS_CHAIN && crossChainHasDnsTunnel(configJson))
+        // 3.4.13: cap TUN MTU at 1400 for the hev-bridged cores
+        // (Aether/Psiphon/Geph all weak at the 1500 default:
+        // encapsulation overhead fragments/blackholes on mobile).
         val tunMtu = if (dnsInChain) 1280
-        else settings.vpnMtu.coerceIn(1000, 9000)
+        else settings.vpnMtu.coerceIn(1000, 1400)
 
         val bypassLan = shouldBypassLan(settings, configJson, kind)
 
@@ -311,12 +392,17 @@ class ZedVpnService : VpnService() {
         sniSpoofEdge = spoofBypassIp
         val descriptor = try {
             Builder().apply {
-                setSession(remark.ifBlank { "ZedSecure" })
+                setSession(remark.ifBlank { "Z Security" })
                 setMtu(tunMtu)
 
                 addAddress(iface.ipv4Router, 30)
-                if (settings.enableIpv6) addAddress(iface.ipv6Router, 126)
-                addLanAwareRoutes(bypassLan, settings.enableIpv6, excludeIp = spoofBypassIp)
+                // Always capture IPv6, even when the IPv6 setting is
+                // off: without an address+route here, IPv6 traffic
+                // bypasses the TUN entirely on v6 networks (leak).
+                // With the setting off hev has no IPv6 netif and drops
+                // it, so apps fall back to IPv4 inside the tunnel.
+                addAddress(iface.ipv6Router, 126)
+                addLanAwareRoutes(bypassLan, ipv6 = true, excludeIp = spoofBypassIp)
                 applyAppRules(settings)
 
                 if (kind == VpnManager.KIND_XRAY) {
@@ -354,6 +440,7 @@ class ZedVpnService : VpnService() {
 
         when (kind) {
             VpnManager.KIND_PSIPHON -> startPsiphon(configJson, descriptor, tunMtu)
+            VpnManager.KIND_GEPH -> startGeph(configJson, descriptor, tunMtu)
             VpnManager.KIND_AETHER -> startAether(configJson, descriptor, tunMtu)
             VpnManager.KIND_DNS_TUNNEL -> startDnsTunnel(configJson, descriptor, tunMtu, settings)
             VpnManager.KIND_MASTERDNS -> startMasterDns(configJson, descriptor, tunMtu, settings)
@@ -487,7 +574,7 @@ class ZedVpnService : VpnService() {
 
     private fun startTor(settings: AppSettings, descriptor: ParcelFileDescriptor?, tunMtu: Int) {
         val bridged = java.util.concurrent.atomic.AtomicBoolean(false)
-        val torPort = LocalPortPicker.pick(LocalPorts.TOR_SOCKS)
+        val torPort = LocalPortPicker.pickRandom()
         val controller = dev.cluvex.zedsecure.core.tor.TorController(
             context = this,
             settings = settings,
@@ -556,8 +643,10 @@ class ZedVpnService : VpnService() {
                 maxListenPort = LocalPorts.SSH_OVER_DNS_MAX,
                 proxySocksHost = "127.0.0.1",
                 proxySocksPort = port,
-                proxySocksUser = dnsProfile.socksUser,
-                proxySocksPass = dnsProfile.socksPass,
+                // 3.4.23: the DNS-tunnel listener requires the
+                // session token (exit auth stays inside zeddns).
+                proxySocksUser = localAuth?.user.orEmpty(),
+                proxySocksPass = localAuth?.pass.orEmpty(),
                 through = dnsProfile.domain,
             )
             ssh = sshController
@@ -660,7 +749,70 @@ class ZedVpnService : VpnService() {
         if (!controller.start()) stopEverything()
     }
 
+    /**
+     * 3.4.16 per-app config exits: start each assigned managed
+     * core (Aether/Psiphon/Geph) on its own loopback SOCKS port
+     * before sing-box, whose package_name rules route each app
+     * to its own config. Cores that are not up yet fail closed
+     * (no direct outbound in the generated config). Stopped in
+     * stopEngines with the rest of the session.
+     */
+    private fun startPerAppLocalCores() {
+        if (perAppLocalCores.isEmpty()) return
+        synchronized(perAppCoreStops) { if (perAppCoreStops.isNotEmpty()) return }
+        for (core in perAppLocalCores) {
+            runCatching {
+                when (core.kind) {
+                    VpnManager.KIND_AETHER -> {
+                        val profile = kotlinx.serialization.json.Json.decodeFromString(
+                            dev.cluvex.zedsecure.domain.config.AetherProfile.serializer(),
+                            core.configJson,
+                        )
+                        val controller = AetherController(
+                            context = this,
+                            profile = profile,
+                            workDirName = "aether-perapp-" +
+                                core.profileId.hashCode().toUInt().toString(16),
+                            socksPort = core.socksPort,
+                            httpPort = LocalPortPicker.pickRandom(setOf(core.socksPort)),
+                            onEstablished = { Log.i(TAG, "per-app aether exit up on ${core.socksPort}") },
+                            onStopped = { Log.w(TAG, "per-app aether exit stopped: $it") },
+                        )
+                        controller.start()
+                        synchronized(perAppCoreStops) { perAppCoreStops += { controller.stop() } }
+                    }
+                    VpnManager.KIND_PSIPHON -> {
+                        val controller = PsiphonController(
+                            service = this,
+                            configJson = core.configJson,
+                            onSocksPort = {},
+                            onEstablished = { Log.i(TAG, "per-app psiphon exit up on ${core.socksPort}") },
+                            onStopped = { Log.w(TAG, "per-app psiphon exit stopped: $it") },
+                        )
+                        controller.start()
+                        synchronized(perAppCoreStops) { perAppCoreStops += { controller.stop() } }
+                    }
+                    VpnManager.KIND_GEPH -> {
+                        val profile = gephProfileOf(core.configJson)
+                        if (profile != null) {
+                            val controller = GephController(
+                                this, stem = "perapp-" + core.profileId.take(8),
+                            )
+                            synchronized(perAppCoreStops) { perAppCoreStops += { controller.stop() } }
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                if (controller.start(profile, core.socksPort, 0)) {
+                                    controller.awaitReady(40_000L)
+                                }
+                            }
+                        }
+                    }
+                }
+            }.onFailure { Log.e(TAG, "per-app core ${core.kind} failed to start", it) }
+        }
+    }
+
     private fun startSingBox(configJson: String, appSettings: AppSettings) {
+        startPerAppLocalCores()
         VpnManager.setActiveKind(kind)
         advance(VpnNotifications.Stage.Engine)
         val engine = SingBoxEngine(
@@ -709,21 +861,30 @@ class ZedVpnService : VpnService() {
 
     private fun startEngineProxyOnly(configJson: String, settings: AppSettings) {
         killSwitchEnabled = false
+        connectAttemptActive = false
         VpnManager.setActiveKind(kind)
         val dns = kind == VpnManager.KIND_DNS_TUNNEL || kind == VpnManager.KIND_MASTERDNS
         val mtu = if (dns) 1280 else settings.vpnMtu.coerceIn(1000, 9000)
         when (kind) {
             VpnManager.KIND_PSIPHON -> startPsiphon(configJson, null, mtu)
+            VpnManager.KIND_GEPH -> startGeph(configJson, null, mtu)
             VpnManager.KIND_AETHER -> startAether(configJson, null, mtu)
             VpnManager.KIND_DNS_TUNNEL -> startDnsTunnel(configJson, null, mtu, settings)
             VpnManager.KIND_MASTERDNS -> startMasterDns(configJson, null, mtu, settings)
             VpnManager.KIND_TOR -> startTor(settings, null, mtu)
             VpnManager.KIND_SSH -> startSsh(configJson, null, mtu, settings)
+            // Cross-chain needs the TUN bridge; never silently start
+            // nothing in proxy-only mode.
+            else -> {
+                VpnManager.onError(getString(R.string.crosschain_outer_failed))
+                stopEverything()
+            }
         }
     }
 
     private fun startProxyOnly(configJson: String, socksPort: Int) {
         killSwitchEnabled = false
+        connectAttemptActive = false
         VpnManager.setActiveKind(kind)
         advance(VpnNotifications.Stage.Engine)
         if (!XrayController.start(ported(configJson, socksPort))) {
@@ -846,9 +1007,175 @@ class ZedVpnService : VpnService() {
             onStopped = { reason ->
                 onTunnelFailed(reason)
             },
+            onRegion = { region -> VpnManager.onExitCountry(region) },
         )
         psiphon = controller
         if (!controller.start()) stopEverything()
+    }
+
+    /** The Geph profile (with its unsealed secret) from the engine config. */
+    private fun gephProfileOf(configJson: String): dev.cluvex.zedsecure.domain.config.GephProfile? =
+        runCatching {
+            kotlinx.serialization.json.Json.decodeFromString(
+                dev.cluvex.zedsecure.domain.config.GephProfile.serializer(), configJson,
+            )
+        }.getOrNull()?.takeIf { it.isValid }
+
+    private fun startGeph(configJson: String, descriptor: ParcelFileDescriptor?, tunMtu: Int, exitPolicy: String = "") {
+        val profile = gephProfileOf(configJson)
+        if (profile == null) {
+            VpnManager.onError(getString(R.string.config_invalid)); stopEverything(); return
+        }
+        if (!GephController.isSupported(this)) {
+            VpnManager.onError(getString(R.string.geph_missing)); stopEverything(); return
+        }
+        val controller = GephController(this)
+        geph = controller
+        val port = LocalPortPicker.pickRandom()
+        val httpPort = 0 // no unauthenticated HTTP listener; TUN bridge uses SOCKS only
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            if (!controller.start(profile, port, httpPort) || !controller.awaitReady()) {
+                if (geph !== controller) return@launch
+                // Same failure path as Psiphon: onTunnelFailed routes
+                // through the kill-switch hold when it is armed.
+                onTunnelFailed(controller.failureMessage())
+                return@launch
+            }
+            if (geph !== controller) return@launch
+            // 3.4.24: Geph fallback carrying an explicit Aether
+            // policy must prove its exit before bridging; unknown
+            // or IR exit for "!IR" is fail-closed, never bridged.
+            if (exitPolicy.isNotBlank()) {
+                var loc: String? = null
+                repeat(3) { if (loc == null) { loc = TunnelReadiness.exitLoc(port); if (loc == null) Thread.sleep(1_000) } }
+                val ok = if (exitPolicy == "!IR") loc != null && loc != "IR"
+                    else loc == exitPolicy
+                if (!ok) {
+                    LogBus.append("E/Geph fallback exit loc ${loc ?: "?"} does not honor policy $exitPolicy; fail-closed")
+                    controller.stop(); if (geph === controller) geph = null
+                    onTunnelFailed("Geph exit does not honor exit policy")
+                    return@launch
+                }
+            }
+            bridgeEngine(descriptor, port, tunMtu)
+        }
+    }
+
+    /**
+     * Geph handshake-steering stage (3.4.16): Geph pinned to the
+     * explicit exit country carries only Aether's handshake, like
+     * the Psiphon helper. Returns false when no usable Geph
+     * profile exists so the caller falls through to Psiphon.
+     * Failure/timeout advances to the Psiphon stage; it never
+     * launches Aether direct itself.
+     */
+    private fun startGephSteering(
+        profile: dev.cluvex.zedsecure.domain.config.AetherProfile,
+        configJson: String,
+        descriptor: ParcelFileDescriptor?,
+        tunMtu: Int,
+        suppressPin: Boolean,
+        exitCountry: String,
+        exitPolicy: String = exitCountry,
+    ): Boolean {
+        if (!GephController.isSupported(this)) {
+            Log.w(TAG, "geph steering unavailable: core not supported")
+            return false
+        }
+        val container = (application as dev.cluvex.zedsecure.ZedSecureApp).container
+        val gephVpnProfile = container.configRepository.profiles.value
+            .firstOrNull { it.gephSettings() != null }
+        if (gephVpnProfile == null) {
+            Log.w(TAG, "geph steering unavailable: no geph profile")
+            return false
+        }
+        // The stored profile carries no secret; it is sealed
+        // separately and unsealed only here (same as StartPlanner).
+        val secret = container.configRepository
+            .storedGephSecret(gephVpnProfile.subscriptionId)
+        if (secret == null) {
+            Log.w(TAG, "geph steering unavailable: no stored geph secret")
+            return false
+        }
+        val pinned = gephVpnProfile.gephSettings()!!.copy(
+            secret = secret, allowDirect = false,
+            exitCountry = exitCountry, exitCity = "", exitHostname = "",
+        )
+        if (!pinned.isValid) {
+            Log.w(TAG, "geph steering unavailable: pinned profile invalid")
+            return false
+        }
+        val controller = GephController(this, stem = "helper")
+        aetherHandshakeGeph = controller
+        val stopMark = stopRequests.get()
+        val port = LocalPortPicker.pickRandom()
+        Log.i(TAG, "aether exit $exitCountry: geph handshake helper pinned to $exitCountry")
+        LogBus.append("I/Aether: geph handshake helper for exit $exitCountry")
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val ready = controller.start(pinned, port, 0) &&
+                controller.awaitReady(40_000L)
+            val current = aetherHandshakeGeph === controller &&
+                stopRequests.get() == stopMark && !userStop && !sealed
+            if (!current) {
+                if (aetherHandshakeGeph === controller) aetherHandshakeGeph = null
+                controller.stop()
+                return@launch
+            }
+            // awaitReady proves traffic, not the exit country:
+            // verify it through the helper SOCKS before steering.
+            var loc: String? = null
+            if (ready) repeat(3) { if (loc == null) { loc = TunnelReadiness.exitLoc(port); if (loc == null) Thread.sleep(1_000) } }
+            val locOk = ready && if (exitPolicy == "!IR") loc != null && loc != "IR"
+                else loc == exitCountry
+            if (ready && !locOk) {
+                Log.w(TAG, "geph helper exit country is not $exitCountry; not steering")
+            }
+            if (locOk && aetherHandshakeGeph === controller &&
+                stopRequests.get() == stopMark && !userStop && !sealed
+            ) {
+                Log.i(TAG, "geph handshake helper ready; launching Aether steered")
+                launchAether(
+                    profile, descriptor, tunMtu, null,
+                    handshakeSocksPort = port, verifyExitLoc = true, suppressPin = suppressPin,
+                )
+            } else {
+                if (aetherHandshakeGeph === controller) aetherHandshakeGeph = null
+                controller.stop()
+                // 3.4.24: "!IR" next stage is the core-native
+                // gool+nat64 NL exit (stricter than !IR), not the
+                // weak Psiphon helper gate (device log 16:11: two
+                // 40s helper attempts, zero tunnels). Explicit
+                // MASQUE keeps steering and falls to Psiphon.
+                val nat64 = dev.cluvex.zedsecure.domain.config.AetherProfile
+                    .notIrNat64Country(profile)
+                if (exitPolicy == "!IR" && nat64 != null) {
+                    Log.w(TAG, "geph handshake helper failed; gool+nat64 $nat64 native for !IR, no psiphon gate")
+                    LogBus.append("W/Aether: geph helper failed; gool+nat64 $nat64 for !IR")
+                    launchAether(
+                        profile.copy(exitCountry = nat64), descriptor, tunMtu, null,
+                        handshakeSocksPort = null, verifyExitLoc = true,
+                        suppressPin = true,
+                    )
+                } else if (tryGephFallback(descriptor, tunMtu, force = true)) {
+                    // 3.4.24: explicit MASQUE (device config) is
+                    // never overridden to gool, for ANY foreign
+                    // exit (US/NL/GB/FI/!IR/other). If Geph
+                    // steering fails, healthy Geph full tunnel
+                    // pinned to the policy country (NL for !IR)
+                    // with loc proof is next, not the weak
+                    // Psiphon helper gate.
+                    Log.w(TAG, "geph steering failed; geph fallback for exit $exitPolicy")
+                } else {
+                    // 3.4.24 (Van/kain): no Geph profile / fallback
+                    // disabled must not fall onto the weak Psiphon
+                    // helper or release traffic; hold fail-closed.
+                    Log.w(TAG, "geph steering/fallback unavailable; holding fail-closed, no psiphon gate")
+                    LogBus.append("E/Aether: foreign exit unavailable without Geph; fail-closed hold")
+                    onTunnelFailed("Foreign exit unavailable without Geph fallback")
+                }
+            }
+        }
+        return true
     }
 
     private fun startAether(
@@ -856,6 +1183,8 @@ class ZedVpnService : VpnService() {
         descriptor: ParcelFileDescriptor?,
         tunMtu: Int,
         upstreamSocksPort: Int? = null,
+        suppressPin: Boolean = false,
+        steeringAttempt: Int = 0,
     ) {
         val profile = runCatching {
             kotlinx.serialization.json.Json.decodeFromString(
@@ -865,18 +1194,605 @@ class ZedVpnService : VpnService() {
         if (profile == null) {
             VpnManager.onError(getString(R.string.config_invalid)); stopEverything(); return
         }
-        val bridged = java.util.concurrent.atomic.AtomicBoolean(false)
-        val controller = AetherController(
-            context = this,
-            profile = profile,
-            upstreamSocksPort = upstreamSocksPort,
-            onEstablished = { port ->
-                if (bridged.compareAndSet(false, true)) bridgeEngine(descriptor, port, tunMtu)
+        lastAetherExitPolicy = when {
+            profile.usStateStrict && profile.exitCountry.trim().uppercase() == "US" -> "US-STRICT"
+            else -> profile.exitCountry.trim().uppercase()
+        }
+        // Exit-country steering: with an exit policy and MASQUE/HTTP3,
+        // first bring Psiphon up abroad (in the chosen country, or
+        // anywhere for "!IR") and let Aether do only its handshake
+        // through it, so Cloudflare hands out that exit while traffic
+        // itself stays direct. The core then enforces AETHER_EXIT_LOC.
+        // Skipped with a carrier upstream (the core rejects the
+        // combination) and for Zero Trust profiles.
+        // Single-flight: a previous steering helper/job must not be
+        // overwritten and left running by a second start.
+        aetherHandshakeJob?.cancel(); aetherHandshakeJob = null
+        aetherHandshakePsiphon?.stop(); aetherHandshakePsiphon = null
+        aetherHandshakeGeph?.stop(); aetherHandshakeGeph = null
+        val exitCountry = profile.exitCountry.trim().uppercase()
+        // 3.4.17: explicit exit in a NAT64 country (US/NL/GB/FI)
+        // runs the core's own gool+nat64 method
+        // (`aether --gool --nat64 US`, core help v2.5.0): the core
+        // registers its WireGuard identity from inside WARP
+        // through a public NAT64 there, so the exit lands in that
+        // country with NO helper tunnel. This replaces the dead
+        // Psiphon-helper gate for these countries (device log
+        // 01:24: helper forced, zero tunnels, never connected).
+        // verifyExitLoc ties Connected to the proven exit: if
+        // NAT64 does not answer and the core dials direct, an IR
+        // exit is rejected fail-closed, never silently accepted.
+        // Endpoint-cache pin is suppressed: a MASQUE endpoint pin
+        // must not steer the gool hops. TLS pinning untouched.
+        val nat64Country = dev.cluvex.zedsecure.domain.config.AetherProfile
+            .goolNat64Country(profile)
+            ?.takeIf { upstreamSocksPort == null }
+        if (nat64Country != null) {
+            Log.i(TAG, "aether exit $nat64Country: gool+nat64 native, no helper")
+            LogBus.append("I/Aether: gool+nat64 exit $nat64Country (no helper)")
+            launchAether(
+                profile, descriptor, tunMtu, null,
+                handshakeSocksPort = null, verifyExitLoc = true,
+                suppressPin = true,
+            )
+            return
+        }
+        // 3.4.25: "!IR" goes core-native gool+nat64 NL FIRST,
+        // no Geph/Psiphon helper gate (3.4.24 log: helper
+        // pinned NL, only then Aether). NL exit is stricter
+        // than !IR and verifyExitLoc keeps it fail-closed.
+        val notIrNat64 = dev.cluvex.zedsecure.domain.config.AetherProfile
+            .notIrNat64Country(profile)?.takeIf { upstreamSocksPort == null }
+        if (notIrNat64 != null) {
+            Log.i(TAG, "aether exit !IR: gool+nat64 $notIrNat64 native, no helper")
+            LogBus.append("I/Aether: gool+nat64 $notIrNat64 exit for !IR (no helper)")
+            launchAether(
+                profile.copy(exitCountry = notIrNat64), descriptor, tunMtu, null,
+                handshakeSocksPort = null, verifyExitLoc = true,
+                suppressPin = true,
+            )
+            return
+        }
+        val steer = upstreamSocksPort == null &&
+            exitCountry.isNotBlank() && exitCountry != "IR" &&
+            profile.team.isBlank() &&
+            dev.cluvex.zedsecure.domain.config.AetherProfile
+                .handshakeSteerable(profile.protocol, profile.transport)
+        if (!steer) {
+            launchAether(profile, descriptor, tunMtu, upstreamSocksPort, handshakeSocksPort = null, suppressPin = suppressPin)
+            return
+        }
+        // 3.4.16: Geph steering first. The upstream Aether core
+        // starts its own psiphon console binary for
+        // --handshake-via <region>; this app ships no such binary
+        // (zedcore is a library), so steering used our own Psiphon
+        // helper with DisableTactics -- and on this network its
+        // data plane dies (connected, then failed to activate,
+        // zero bytes; 3.4.15 log, retry included). Geph carries
+        // data on the same network and pins an exit country, so
+        // it carries the handshake first; Psiphon helper is the
+        // next stage, direct fail-closed launch the last. Exit
+        // policy and TLS pinning are untouched.
+        // 3.4.24 root cause (device log 16:11): "!IR" is 3 chars,
+        // so the length==2 gate skipped healthy Geph steering and
+        // fell into the weak Psiphon helper (2x40s, zero tunnels),
+        // then direct IR rejection. "!IR" now steers via Geph
+        // pinned to NL with loc != IR proof; without a Geph
+        // profile it uses core-native gool+nat64 NL directly.
+        // Psiphon is no longer the gate for "!IR".
+        if (steeringAttempt == 0 && (exitCountry.length == 2 || exitCountry == "!IR")) {
+            val pin = if (exitCountry == "!IR")
+                dev.cluvex.zedsecure.domain.config.AetherProfile.NOT_IR_NAT64_COUNTRY
+            else exitCountry
+            if (startGephSteering(
+                    profile, configJson, descriptor, tunMtu, suppressPin, pin,
+                    exitPolicy = exitCountry,
+                )
+            ) return
+            val nat64 = dev.cluvex.zedsecure.domain.config.AetherProfile
+                .notIrNat64Country(profile)
+            if (exitCountry == "!IR" && nat64 != null) {
+                Log.i(TAG, "aether exit !IR: gool+nat64 $nat64 native, no helper")
+                LogBus.append("I/Aether: gool+nat64 $nat64 exit for !IR (no helper)")
+                launchAether(
+                    profile.copy(exitCountry = nat64), descriptor, tunMtu, null,
+                    handshakeSocksPort = null, verifyExitLoc = true,
+                    suppressPin = true,
+                )
+                return
+            }
+        }
+        // 3.4.24 (Van/kain): without a Geph profile, explicit
+        // foreign MASQUE must not fall onto the Psiphon helper
+        // gate (2x40s zero tunnels on device) nor launch direct
+        // into a certain IR rejection. Hold fail-closed.
+        if (steeringAttempt == 0 && (exitCountry == "!IR" ||
+                (exitCountry.length == 2 && exitCountry != "IR"))
+        ) {
+            Log.w(TAG, "no geph steering for foreign exit $exitCountry; holding fail-closed, no psiphon gate")
+            LogBus.append("E/Aether: foreign exit $exitCountry unavailable without Geph; fail-closed hold")
+            onTunnelFailed("Foreign exit unavailable without Geph steering")
+            return
+        }
+        val region = exitCountry.takeIf {
+            it in dev.cluvex.zedsecure.domain.config.PsiphonRegions.CODES
+        } ?: ""
+        val socksPort = LocalPortPicker.pickRandom()
+        val httpPort = LocalPortPicker.pickRandom(setOf(socksPort))
+        val socks = java.util.concurrent.atomic.AtomicInteger(socksPort)
+        val gate = AetherHandshakeGate()
+        val stopMark = stopRequests.get()
+        Log.i(TAG, "aether exit $exitCountry: psiphon handshake helper region '${region.ifBlank { "any" }}'")
+        lateinit var helper: PsiphonController
+        // Exactly one launch wins: steered (helper established) or
+        // fallback (deadline / helper stopped). The fallback keeps the
+        // profile untouched, so AETHER_EXIT_LOC and TLS pinning still
+        // apply in the core; only the steering is skipped.
+        fun launchFallback(why: String) {
+            val current = aetherHandshakePsiphon === helper &&
+                stopRequests.get() == stopMark && !userStop && !sealed
+            if (!gate.tryLaunchFallback(current)) return
+            val job = aetherHandshakeJob
+            // Do not cancel ourselves when called from the 40s
+            // timeout job; cancellation must not abort fallback.
+            // Never cancel here: fallback may be running inside
+            // that very timeout job. Gate prevents double launch.
+            if (aetherHandshakeJob === job) aetherHandshakeJob = null
+            if (aetherHandshakePsiphon === helper) aetherHandshakePsiphon = null
+            Thread({ helper.stop() }, "psiphon-helper-stop").apply { isDaemon = true }.start()
+            // Recheck after stop(): a stop landing in between must
+            // not launch into a dead/newer session.
+            if (stopRequests.get() != stopMark || userStop || sealed) return
+            Log.w(TAG, "aether handshake helper $why; launching Aether directly without steering (TLS pinning enforced)")
+            launchAether(
+                profile, descriptor, tunMtu, null,
+                handshakeSocksPort = null, verifyExitLoc = true, suppressPin = suppressPin,
+            )
+        }
+        // 3.4.15: one fresh helper retry before the direct
+        // fallback. With an explicit non-IR exit policy the direct
+        // launch is deterministically rejected (direct exit lands
+        // in IR; device log exit US -> IR rejected -> Geph), so a
+        // single helper death must not end steering. The retry
+        // re-enters startAether (fresh gate/ports/helper); the old
+        // helper's callbacks fail their currency check against the
+        // new helper and cannot launch. Exit policy and TLS
+        // pinning are untouched; final fallback is unchanged.
+        val retried = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun retryOrFallback(why: String) {
+            val current = aetherHandshakePsiphon === helper &&
+                stopRequests.get() == stopMark && !userStop && !sealed
+            if (steeringAttempt == 0 && current && !gate.isLaunched &&
+                retried.compareAndSet(false, true)
+            ) {
+                Log.w(TAG, "aether handshake helper $why; retrying steering helper once (attempt 2)")
+                // Detach before stopping so the old helper's
+                // onStopped cannot pass the currency check and
+                // launch the direct fallback during the retry.
+                if (aetherHandshakePsiphon === helper) aetherHandshakePsiphon = null
+                Thread({ helper.stop() }, "psiphon-helper-stop").apply { isDaemon = true }.start()
+                startAether(
+                    configJson, descriptor, tunMtu,
+                    suppressPin = suppressPin, steeringAttempt = 1,
+                )
+                return
+            }
+            launchFallback(why)
+        }
+        helper = PsiphonController(
+            service = this,
+            configJson = dev.cluvex.zedsecure.domain.config.PsiphonConfigBuilder.build(
+                // MODE_DIRECT disables tactics: server tactics forced
+                // in-proxy dial parameters that fail VerifySignature
+                // (missing public key) for most candidates on a direct
+                // connection, while the same Psiphon inside Aether
+                // connects in seconds. Pool capped: one tunnel needed.
+                profile = dev.cluvex.zedsecure.domain.config.PsiphonProfile(
+                    country = region,
+                    mode = dev.cluvex.zedsecure.domain.config.PsiphonConfigBuilder.MODE_DIRECT,
+                ),
+                dataDirPath = java.io.File(filesDir, "psiphon").apply { mkdirs() }.absolutePath,
+                socksPort = socksPort,
+                httpPort = httpPort,
+                connectionWorkerPoolSize = 8,
+                tunnelPoolSize = 1,
+                // 3.4.15: helper carries only the handshake; plain
+                // SSH connected then failed activation on device
+                // (exit US log), so helper uses obfuscated/fronted
+                // protocols only. See HELPER_PROTOCOLS.
+                limitProtocols = dev.cluvex.zedsecure.domain.config.PsiphonConfigBuilder.HELPER_PROTOCOLS,
+            ),
+            onSocksPort = { port -> socks.set(port) },
+            onEstablished = {
+                // Same currency check as the fallback: a user stop or
+                // a newer session during the helper must not launch
+                // Aether into a stopped session.
+                val current = aetherHandshakePsiphon === helper &&
+                    stopRequests.get() == stopMark && !userStop && !sealed
+                if (!current) {
+                    if (aetherHandshakePsiphon === helper) aetherHandshakePsiphon = null
+                    helper.stop()
+                } else if (gate.tryLaunchSteered(current)) {
+                    val job = aetherHandshakeJob
+                    job?.cancel()
+                    if (aetherHandshakeJob === job) aetherHandshakeJob = null
+                    if (stopRequests.get() == stopMark && !userStop && !sealed) {
+                        launchAether(profile, descriptor, tunMtu, null, handshakeSocksPort = socks.get(), verifyExitLoc = true, suppressPin = suppressPin)
+                    }
+                }
             },
-            onStopped = { reason -> onTunnelFailed(reason) },
+            onStopped = { reason ->
+                if (!gate.isLaunched) retryOrFallback("stopped: $reason")
+            },
         )
+        aetherHandshakePsiphon = helper
+        if (!helper.start()) {
+            retryOrFallback("failed to start")
+            return
+        }
+        if (!gate.isLaunched) {
+            aetherHandshakeJob = scope.launch {
+                delay(AETHER_HANDSHAKE_TIMEOUT_MS)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    retryOrFallback("timed out after ${AETHER_HANDSHAKE_TIMEOUT_MS / 1000}s")
+                }
+            }
+        }
+    }
+
+    private fun launchAether(
+        profile: dev.cluvex.zedsecure.domain.config.AetherProfile,
+        descriptor: ParcelFileDescriptor?,
+        tunMtu: Int,
+        upstreamSocksPort: Int?,
+        handshakeSocksPort: Int?,
+        verifyExitLoc: Boolean = false,
+        suppressPin: Boolean = false,
+    ) {
+        // Item 3 applies to the single tunnel only: an explicit
+        // cross-chain (upstream set) is never pinned, measured into
+        // the single-tunnel cache, or escalated.
+        val singleTunnel = upstreamSocksPort == null
+        val networkKind = if (singleTunnel) NetworkKind.current(this) else null
+        val pinnedEntry = if (singleTunnel && !suppressPin && networkKind != null &&
+            profile.endpoint.isBlank() && profile.team.isBlank()
+        ) {
+            EndpointCacheStore.get(this, networkKind)?.takeIf { entry ->
+                EndpointCache.isFresh(entry, System.currentTimeMillis()) &&
+                    entry.protocol == profile.protocol && entry.transport == profile.transport
+            }
+        } else {
+            null
+        }
+        if (singleTunnel && networkKind != null && profile.endpoint.isBlank()) {
+            Log.i(TAG, "endpoint cache ${if (pinnedEntry != null) "hit" else "miss"} kind=$networkKind")
+        }
+        // User pin always wins: pinnedEntry only exists when the
+        // profile endpoint is blank.
+        val effectiveProfile = pinnedEntry?.let { profile.copy(endpoint = it.endpoint) } ?: profile
+        val bridged = java.util.concurrent.atomic.AtomicBoolean(false)
+        lateinit var controller: AetherController
+        val aetherSocks = LocalPortPicker.pickRandom()
+        controller = AetherController(
+            context = this,
+            profile = effectiveProfile,
+            socksPort = aetherSocks,
+            httpPort = LocalPortPicker.pickRandom(setOf(aetherSocks)),
+            upstreamSocksPort = upstreamSocksPort,
+            handshakeSocksPort = handshakeSocksPort,
+            verifyExitLoc = verifyExitLoc,
+            onSteeringDead = if (handshakeSocksPort != null) {
+                { scope.launch { relaunchAetherDirectly(profile, descriptor, tunMtu, suppressPin, bridged, controller) } }
+            } else {
+                null
+            },
+            onQuality = if (singleTunnel && networkKind != null && profile.team.isBlank()) {
+                { endpoint, loss, ping ->
+                    val measured = EndpointEntry(
+                        endpoint = endpoint,
+                        protocol = profile.protocol,
+                        transport = profile.transport,
+                        lossRatio = loss,
+                        medianPingMs = ping,
+                        measuredAtMs = System.currentTimeMillis(),
+                    )
+                    EndpointCacheStore.mergeMeasured(this, networkKind, measured)
+                    Log.i(TAG, "endpoint quality kind=$networkKind loss=$loss pingMs=$ping")
+                }
+            } else {
+                null
+            },
+            onEstablished = { port ->
+                if (bridged.compareAndSet(false, true)) {
+                    // A pinned endpoint that connected clears its
+                    // failure count even if quality probing fails.
+                    if (pinnedEntry != null && networkKind != null && pinnedEntry.pinFailures > 0) {
+                        EndpointCacheStore.put(this, networkKind, pinnedEntry.copy(pinFailures = 0))
+                    }
+                    bridgeEngine(descriptor, port, tunMtu)
+                }
+            },
+            // A superseded controller must not fail the live session.
+            onStopped = { reason ->
+                if (aether === controller) {
+                    onAetherStopped(
+                        reason, profile, descriptor, tunMtu, upstreamSocksPort,
+                        networkKind, pinnedEntry, bridged.get(),
+                    )
+                }
+            },
+        )
+        aether?.stop()
         aether = controller
-        if (!controller.start()) stopEverything()
+        val chainBefore = chainEscalated || gephFallbackTried
+        if (!controller.start() &&
+            chainBefore == (chainEscalated || gephFallbackTried)
+        ) stopEverything()
+        // 3.4.7: a steered launch can still die after the helper
+        // established (device log: Psiphon tunnel up, then EOF /
+        // keepalive timeout ~26s later, Aether bootstrap through
+        // the dead handshake SOCKS refused, core reconnecting
+        // forever, probe budget minutes long). Steering must never
+        // gate the connection: if the steered core has not bridged
+        // within the watchdog, drop it and the helper and relaunch
+        // Aether directly once, exit-loc verified fail-closed and
+        // TLS pinning enforced, exactly like the helper-timeout
+        // fallback. The holding TUN stays up throughout, so no
+        // direct-traffic window opens.
+        if (handshakeSocksPort != null) {
+            val mark = startMark
+            scope.launch {
+                delay(AETHER_STEERED_WATCHDOG_MS)
+                if (bridged.get() || connected || aether !== controller) return@launch
+                if (sealed || userStop || swappingCore || reconnecting) return@launch
+                if (stopRequests.get() != mark) return@launch
+                Log.w(
+                    TAG,
+                    "steered Aether did not establish within " +
+                        "${AETHER_STEERED_WATCHDOG_MS / 1000}s (helper tunnel lost or " +
+                        "bootstrap refused); relaunching Aether directly " +
+                        "(exit-loc verified, TLS pinning enforced)",
+                )
+                relaunchAetherDirectly(profile, descriptor, tunMtu, suppressPin, bridged, controller)
+            }
+        }
+    }
+
+    /**
+     * 3.4.7 watchdog and 3.4.9 bootstrap-refused signal share this:
+     * drop the steered core and helper, relaunch Aether directly
+     * once, exit-loc verified fail-closed, TLS pinning enforced,
+     * holding TUN up throughout (no direct-traffic window).
+     * Exactly one relaunch wins via [directRelaunched].
+     */
+    private val directRelaunched = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun relaunchAetherDirectly(
+        profile: dev.cluvex.zedsecure.domain.config.AetherProfile,
+        descriptor: ParcelFileDescriptor?,
+        tunMtu: Int,
+        suppressPin: Boolean,
+        bridged: java.util.concurrent.atomic.AtomicBoolean,
+        controller: AetherController,
+    ) {
+        if (bridged.get() || connected || aether !== controller) return
+        if (sealed || userStop || swappingCore || reconnecting) return
+        if (!directRelaunched.compareAndSet(false, true)) return
+        LogBus.append("W/Aether: steered handshake failed; direct relaunch")
+        // Detach first so the deliberate stop cannot escalate
+        // into chain fallback via onAetherStopped.
+        aether = null
+        controller.stop()
+        aetherHandshakeJob?.cancel(); aetherHandshakeJob = null
+        val helper = aetherHandshakePsiphon
+        aetherHandshakePsiphon = null
+        aetherHandshakeGeph?.stop(); aetherHandshakeGeph = null
+        if (helper != null) {
+            Thread({ helper.stop() }, "psiphon-helper-stop")
+                .apply { isDaemon = true }.start()
+        }
+        if (sealed || userStop) return
+        // 3.4.24 (Van/kain): explicit foreign MASQUE relaunch
+        // direct is a certain IR rejection; go Geph fallback
+        // (policy-pinned, loc-proven) directly.
+        val pol = profile.exitCountry.trim().uppercase()
+        if ((pol == "!IR" || (pol.length == 2 && pol != "IR")) &&
+            dev.cluvex.zedsecure.domain.config.AetherProfile.notIrNat64Country(profile) == null &&
+            descriptor != null && tryGephFallback(descriptor, tunMtu, force = true)
+        ) return
+        // 3.4.24 (kain): direct relaunch of "!IR" is a certain
+        // IR rejection; go core-native gool+nat64 NL instead.
+        val nat64 = dev.cluvex.zedsecure.domain.config.AetherProfile
+            .notIrNat64Country(profile)
+        // 3.4.24 (Van/kain): explicit foreign relaunch direct is
+        // a certain IR rejection; if Geph fallback was refused
+        // (disabled/no profile/policy), hold fail-closed instead
+        // of launching direct or releasing traffic.
+        if (nat64 == null && (pol == "!IR" || (pol.length == 2 && pol != "IR"))) {
+            LogBus.append("E/Aether: foreign relaunch held fail-closed; no direct launch")
+            onTunnelFailed("Foreign exit relaunch held fail-closed")
+            return
+        }
+        launchAether(
+            if (nat64 != null) profile.copy(exitCountry = nat64) else profile,
+            descriptor, tunMtu, null,
+            handshakeSocksPort = null, verifyExitLoc = true,
+            suppressPin = if (nat64 != null) true else suppressPin,
+        )
+    }
+
+    /** Geph stage from any chain failure; stops the Psiphon carrier
+     * first so it cannot tear down a healthy Geph session later. */
+    private fun tryGephFallback(descriptor: ParcelFileDescriptor?, tunMtu: Int, force: Boolean = false): Boolean {
+        if (descriptor == null || gephFallbackTried || userStop || connected) return false
+        val container = (application as dev.cluvex.zedsecure.ZedSecureApp).container
+        // 3.4.24 (Van/kain): force must not bypass the user's
+        // chainFallbackEnabled gate; disabled means fail-closed
+        // hold at the caller, never silent engine switch.
+        if (!container.settingsRepository.settings.value.chainFallbackEnabled) {
+            LogBus.append("W/Geph fallback blocked: chain fallback disabled by user; fail-closed")
+            return false
+        }
+        val gephVpnProfile = container.configRepository.profiles.value
+            .firstOrNull { it.gephSettings() != null } ?: return false
+        // Stored profile carries no secret (sealed separately);
+        // without unsealing here the fallback died config_invalid.
+        val secret = container.configRepository
+            .storedGephSecret(gephVpnProfile.subscriptionId) ?: return false
+        // 3.4.22: fallback must not silently bypass explicit Aether exit policy.
+        val aetherPolicy = lastAetherExitPolicy
+        if (aetherPolicy.startsWith("US-STRICT")) {
+            LogBus.append("E/Geph fallback blocked: explicit Aether exit policy $aetherPolicy cannot be honored by Geph; fail-closed")
+            return false
+        }
+        val gephProfile = gephVpnProfile.gephSettings()!!.copy(
+            secret = secret, allowDirect = false,
+            // 3.4.24: "!IR" is honored by pinning Geph to NL and
+            // proving loc != IR in startGeph before bridging.
+            exitCountry = when {
+                aetherPolicy.length == 2 -> aetherPolicy
+                aetherPolicy == "!IR" ->
+                    dev.cluvex.zedsecure.domain.config.AetherProfile.NOT_IR_NAT64_COUNTRY
+                else -> gephVpnProfile.gephSettings()!!.exitCountry
+            },
+            exitCity = if (aetherPolicy.length == 2 || aetherPolicy == "!IR") "" else gephVpnProfile.gephSettings()!!.exitCity,
+            exitHostname = if (aetherPolicy.length == 2 || aetherPolicy == "!IR") "" else gephVpnProfile.gephSettings()!!.exitHostname,
+        )
+        gephFallbackTried = true
+        killSwitchEnabled = true
+        outerPsiphon?.stop(); outerPsiphon = null
+        // One account, one core: stop the steering helper before
+        // the fallback tunnel starts on the same account.
+        aetherHandshakeGeph?.stop(); aetherHandshakeGeph = null
+        kind = VpnManager.KIND_GEPH
+        VpnManager.onFallback("Geph")
+        LogBus.append("W/Aether: auto-fallback to Geph")
+        val gephJson = kotlinx.serialization.json.Json.encodeToString(
+            dev.cluvex.zedsecure.domain.config.GephProfile.serializer(), gephProfile,
+        )
+        startGeph(gephJson, descriptor, tunMtu, exitPolicy = aetherPolicy)
+        return true
+    }
+
+    /**
+     * Item 3 failure path for single-tunnel Aether: pin failure
+     * relaunch (once, unpinned, through startAether so steering and
+     * exit-loc verification still apply), then chain fallback
+     * escalation (once, only if the user enabled it), else the
+     * original error. Kill-switch/swap/reconnect guards mirror
+     * onTunnelFailed so escalation never fights its retry.
+     */
+    private fun onAetherStopped(
+        reason: String?,
+        profile: dev.cluvex.zedsecure.domain.config.AetherProfile,
+        descriptor: ParcelFileDescriptor?,
+        tunMtu: Int,
+        upstreamSocksPort: Int?,
+        networkKind: String?,
+        pinnedEntry: EndpointEntry?,
+        establishedOnce: Boolean,
+    ) {
+        val sessionCurrent = stopRequests.get() == startMark && !sealed
+        val terminalExit = reason?.contains("excluded country") == true
+        if (terminalExit) aetherTerminalExitRejected = true
+        if (!establishedOnce && pinnedEntry != null && networkKind != null &&
+            !pinRelaunched && sessionCurrent && !userStop &&
+            !swappingCore
+        ) {
+            pinRelaunched = true
+            val updated = EndpointCache.onPinFailure(pinnedEntry)
+            EndpointCacheStore.put(this, networkKind, updated)
+            Log.w(
+                TAG,
+                "pinned endpoint failed (failures=${pinnedEntry.pinFailures + 1}); " +
+                    "relaunching unpinned once",
+            )
+            val configJson = kotlinx.serialization.json.Json.encodeToString(
+                dev.cluvex.zedsecure.domain.config.AetherProfile.serializer(),
+                profile.copy(endpoint = ""),
+            )
+            startAether(configJson, descriptor, tunMtu, suppressPin = true)
+            return
+        }
+        if (!establishedOnce && descriptor != null) {
+            val container = (application as dev.cluvex.zedsecure.ZedSecureApp).container
+            val settings = container.settingsRepository.settings.value
+            val psiphonProfiles = container.configRepository.profiles.value
+                .filter { it.psiphonSettings() != null }
+            val wrapper = if (psiphonProfiles.size == 1) {
+                runCatching {
+                    StartPlanner(this).chainFallbackWrapper(psiphonProfiles.single(), profile)
+                }.getOrNull()
+            } else {
+                null
+            }
+            LogBus.append(
+                "I/Aether: fallback check chainEnabled=" + settings.chainFallbackEnabled +
+                    " psiphonProfiles=" + psiphonProfiles.size +
+                    " wrapper=" + (wrapper != null) +
+                    " gephProfile=" + (container.configRepository.profiles.value.any { it.gephSettings() != null }) +
+                    " terminalExit=" + terminalExit +
+                    " reconnecting=" + reconnecting +
+                    " killSwitchActive=" + killSwitchActive,
+            )
+            // 3.4.10: Psiphon steering already proved unstable and
+            // direct exit is deterministically IR; a Psiphon-carrier
+            // chain would repeat the same loop. Go straight to Geph.
+            // 3.4.24 (Van): any foreign-exit failure goes to
+            // healthy Geph (policy-pinned, loc-proven) before the
+            // weak Psiphon chain, not only terminal IR rejection.
+            val foreignPolicy = lastAetherExitPolicy == "!IR" ||
+                (lastAetherExitPolicy.length == 2 && lastAetherExitPolicy != "IR")
+            if ((terminalExit || foreignPolicy) && !userStop && !swappingCore) {
+                if (tryGephFallback(descriptor, tunMtu, force = true)) return
+                // 3.4.24 (Van/kain): no Geph profile / fallback
+                // disabled must not fall onto the Psiphon chain
+                // or release traffic; hold fail-closed.
+                LogBus.append("E/Aether: foreign exit held fail-closed; no psiphon chain")
+                onTunnelFailed(reason ?: "Foreign exit held fail-closed")
+                return
+            }
+            val decision = ChainFallback.decide(
+                userEnabledChainFallback = settings.chainFallbackEnabled,
+                explicitCrossChainProfile = upstreamSocksPort != null,
+                alreadyEscalated = chainEscalated,
+                userStopped = userStop || swappingCore,
+                sessionCurrent = sessionCurrent,
+                establishedOnce = establishedOnce,
+                pairingAvailable = wrapper != null,
+            )
+            if (decision == ChainFallbackDecision.ESCALATE && wrapper != null) {
+                chainEscalated = true
+                fallbackDescriptor = descriptor
+                fallbackTunMtu = tunMtu
+                // Fail-closed chain: kill switch stays armed for the
+                // whole Aether -> Psiphon -> Geph sequence even if the
+                // user had turned it off; no direct window on switch.
+                killSwitchEnabled = true
+                VpnManager.onFallback("Psiphon")
+                kind = VpnManager.KIND_CROSS_CHAIN
+                Log.w(TAG, "chain fallback after direct failure")
+                LogBus.append("W/Aether: direct connection failed; chain fallback via Psiphon carrier")
+                startCrossChain(wrapper, descriptor, tunMtu, settings)
+                return
+            }
+            // Auto-fallback stage 2: Geph, only with a Geph profile,
+            // the holding TUN up (descriptor != null) and no user
+            // stop. Never direct, never while established.
+            val gephProfile = container.configRepository.profiles.value
+                .firstNotNullOfOrNull { it.gephSettings() }
+            val stage = AutoFallback.next(
+                current = if (chainEscalated) FallbackStage.PSIPHON_CHAIN else FallbackStage.AETHER,
+                autoFallbackEnabled = settings.chainFallbackEnabled,
+                userStopped = userStop || swappingCore,
+                establishedOnce = establishedOnce,
+                psiphonPairingAvailable = wrapper != null,
+                gephProfileAvailable = gephProfile != null,
+                killSwitchHolding = descriptor != null,
+            )
+            if (stage == FallbackStage.GEPH && tryGephFallback(descriptor, tunMtu)) return
+        }
+        onTunnelFailed(reason)
     }
 
     private fun bridgeEngine(
@@ -908,6 +1824,9 @@ class ZedVpnService : VpnService() {
             stopEverything(); return
         }
         VpnManager.activeSocksPort = port
+        // 3.4.20: back to the 3.4.17 data plane; the 3.4.19
+        // front-probe thread is removed (it only observed the
+        // dead user traffic, never proved the TUN path).
         finishConnected()
     }
 
@@ -1006,6 +1925,7 @@ class ZedVpnService : VpnService() {
     private fun protocolLabel(): String {
         val label = when (kind) {
             VpnManager.KIND_PSIPHON -> "Psiphon"
+            VpnManager.KIND_GEPH -> "Geph"
             VpnManager.KIND_AETHER -> "Aether"
             VpnManager.KIND_DNS_TUNNEL -> "DNS"
             VpnManager.KIND_MASTERDNS -> "MasterDNS"
@@ -1025,6 +1945,7 @@ class ZedVpnService : VpnService() {
 
     private fun engineLabel(k: String?): String = when (k) {
         VpnManager.KIND_PSIPHON -> "Psiphon"
+        VpnManager.KIND_GEPH -> "Geph"
         VpnManager.KIND_AETHER -> "Aether"
         VpnManager.KIND_DNS_TUNNEL -> "DNS"
         VpnManager.KIND_MASTERDNS -> "MasterDNS"
@@ -1268,6 +2189,7 @@ class ZedVpnService : VpnService() {
                 kotlinx.coroutines.withTimeoutOrNull(waitMs) { statsWake.receive() }
                 val running = when (kind) {
                     VpnManager.KIND_PSIPHON -> psiphon?.isRunning == true
+                    VpnManager.KIND_GEPH -> geph?.isRunning == true
                     VpnManager.KIND_AETHER -> aether?.isRunning == true
                     VpnManager.KIND_DNS_TUNNEL -> dnsTunnel?.isRunning == true
                     VpnManager.KIND_MASTERDNS -> masterDns?.isRunning == true
@@ -1280,7 +2202,7 @@ class ZedVpnService : VpnService() {
                         engineAlive(crossInnerKind, outer = false) && engineAlive(crossOuterKind, outer = true)
                     else -> swappingCore || XrayController.isRunning
                 }
-                if (!running) { onTunnelFailed(null); break }
+                if (!running) { disconnectLog("STATS_CORE_NOT_RUNNING"); onTunnelFailed(null); break }
                 val now = android.os.SystemClock.elapsedRealtime()
                 val spanMs = (now - lastTickAt).coerceAtLeast(1L)
                 lastTickAt = now
@@ -1298,7 +2220,7 @@ class ZedVpnService : VpnService() {
                 val (down, up) = if (FrontCore.isRunning && !carrierOnFront) FrontCore.readTrafficDelta() else when (kind) {
                     VpnManager.KIND_XRAY, VpnManager.KIND_SNISPOOF -> XrayController.readTrafficDelta()
 
-                    VpnManager.KIND_PSIPHON, VpnManager.KIND_AETHER -> uidTrafficDelta()
+                    VpnManager.KIND_PSIPHON, VpnManager.KIND_AETHER, VpnManager.KIND_GEPH -> uidTrafficDelta()
                     VpnManager.KIND_OPENCONNECT -> { openConnect?.pokeStats(); openConnect?.trafficDelta() ?: (0L to 0L) }
 
                     VpnManager.KIND_SINGBOX -> singBox?.let { engine ->
@@ -1564,7 +2486,12 @@ class ZedVpnService : VpnService() {
         stopUnderlyingWatch()
         stopAutoSelectSession()
         psiphon?.stop(); psiphon = null
+        geph?.stop(); geph = null
         aether?.stop(); aether = null
+        aetherHandshakeJob?.cancel(); aetherHandshakeJob = null
+        aetherHandshakePsiphon?.stop(); aetherHandshakePsiphon = null
+        aetherHandshakeGeph?.stop(); aetherHandshakeGeph = null
+        synchronized(perAppCoreStops) { perAppCoreStops.forEach { runCatching { it() } }; perAppCoreStops.clear() }
         dnsTunnel?.stop(); dnsTunnel = null
         masterDns?.stop(); masterDns = null
         tor?.stop(); tor = null
@@ -1587,9 +2514,15 @@ class ZedVpnService : VpnService() {
         statsJob?.cancel()
         statsJob = null
         connected = false
+        connectAttemptActive = false
         connectWhen = 0L
         crossInnerKind = null
         carrierOnFront = false
+        chainEscalated = false
+        gephFallbackTried = false
+        pinRelaunched = false
+        aetherTerminalExitRejected = false
+        directRelaunched.set(false)
 
         lastUidRx = -1L
         lastUidTx = -1L
@@ -1609,7 +2542,7 @@ class ZedVpnService : VpnService() {
 
     private val teardownDone = teardownLock.newCondition()
 
-    private var teardownsPending = 0
+    @Volatile private var teardownsPending = 0
 
     private val teardownRunner = java.util.concurrent.ThreadPoolExecutor(
         0, 1, 5L, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.LinkedBlockingQueue<Runnable>(),
@@ -1618,15 +2551,34 @@ class ZedVpnService : VpnService() {
     private val ownsEngines: Boolean
         get() = current.let { it == null || it === this }
 
+    // 3.4.19 diagnostic: every teardown path names itself with a
+    // stable code, session mark and seconds since Connected, so a
+    // device log identifies the kill sender. No ports/secrets.
+    private fun disconnectLog(code: String, reason: String? = null) {
+        val secs = if (connectWhen > 0) (System.currentTimeMillis() - connectWhen) / 1000 else -1
+        LogBus.append(
+            "W/disconnect code=$code session=$startMark connected=$connected " +
+                "afterConnectedSec=$secs kind=$kind reason=${reason?.take(120) ?: "-"}",
+        )
+    }
+
     private fun stopEverything() {
+        disconnectLog("STOP_EVERYTHING")
         if (!ownsEngines) {
             LogBus.append("I/A newer session owns the tunnel; the old one is not stopping it")
             return
         }
-        if (reconnecting && !userStop && killSwitchEnabled && ensureKillSwitchTun()) {
+        if (chainEscalated || gephFallbackTried) killSwitchEnabled = true
+        if (!userStop && !proxyOnly && killSwitchEnabled &&
+            (connected || reconnecting || connectAttemptActive)
+        ) {
+            if (!ensureKillSwitchTun()) {
+                LogBus.append("E/Kill switch holding TUN FAILED; traffic is NOT held until retry succeeds. Enable Always-on VPN lockdown in Android settings.")
+            }
             holdTraffic(null)
             return
         }
+        connectAttemptActive = false
         stopRequests.incrementAndGet()
         latestStopId = lastCommandId
         stopHoldWatch()
@@ -1706,23 +2658,21 @@ class ZedVpnService : VpnService() {
         if (stopId == 0) stopSelf() else stopSelfResult(stopId)
     }
 
-    private fun awaitTeardown() {
-        if (Looper.myLooper() == Looper.getMainLooper()) return
+    private fun awaitTeardown(): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) return teardownsPending == 0
         val deadline = android.os.SystemClock.elapsedRealtime() + TEARDOWN_WAIT_MS
         teardownLock.lock()
         try {
             while (teardownsPending > 0) {
                 val left = deadline - android.os.SystemClock.elapsedRealtime()
-                if (left <= 0) {
-                    LogBus.append("W/Disconnect: the last session is still closing after ${TEARDOWN_WAIT_MS / 1000}s; connecting anyway")
-                    return
-                }
+                if (left <= 0) return false
                 runCatching { teardownDone.await(left, java.util.concurrent.TimeUnit.MILLISECONDS) }
-                    .onFailure { return }
+                    .onFailure { return false }
             }
         } finally {
             teardownLock.unlock()
         }
+        return true
     }
 
     private fun armTorBootstrapDeadline(bridged: java.util.concurrent.atomic.AtomicBoolean) {
@@ -1742,6 +2692,9 @@ class ZedVpnService : VpnService() {
                 .setSession(getString(R.string.kill_switch))
                 .setMtu(1400)
                 .addAddress("10.111.222.1", 32)
+                // A v6 address on the holding TUN, or the ::/0
+                // route may not capture IPv6 on every device.
+                .addAddress("fdfe:dcba:9876::2", 126)
                 .addRoute("0.0.0.0", 0)
                 .addRoute("::", 0)
 
@@ -1755,8 +2708,24 @@ class ZedVpnService : VpnService() {
     }
 
     private fun onTunnelFailed(reason: String?) {
+        disconnectLog("TUNNEL_FAILED", reason)
         if (userStop || killSwitchActive || swappingCore) return
-        if (killSwitchEnabled && (connected || reconnecting) && ensureKillSwitchTun()) {
+        // Whole fallback chain failed: stay blocked, never direct.
+        // 3.4.2 P1: also when auto-fallback was enabled but no
+        // pairing/Geph existed (GIVE_UP): a connect attempt that
+        // never established must not release traffic direct just
+        // because the user kill switch was off.
+        val foreignPolicy = lastAetherExitPolicy == "!IR" ||
+            (lastAetherExitPolicy.length == 2 && lastAetherExitPolicy != "IR")
+        if (foreignPolicy || chainEscalated || gephFallbackTried ||
+            (!connected && connectAttemptActive &&
+                (application as dev.cluvex.zedsecure.ZedSecureApp).container
+                    .settingsRepository.settings.value.chainFallbackEnabled)
+        ) killSwitchEnabled = true
+        if (!proxyOnly && killSwitchEnabled && (connected || reconnecting || connectAttemptActive)) {
+            if (!ensureKillSwitchTun()) {
+                LogBus.append("E/Kill switch could not establish holding TUN; staying in failed hold state and retrying instead of silently releasing traffic")
+            }
             holdTraffic(reason)
         } else {
             if (reason != null) VpnManager.onError(reason)
@@ -1765,6 +2734,7 @@ class ZedVpnService : VpnService() {
     }
 
     private fun holdTraffic(reason: String?) {
+        disconnectLog("HOLD_TRAFFIC", reason)
         killSwitchActive = true
         reconnecting = false
         connected = false
@@ -1859,6 +2829,10 @@ class ZedVpnService : VpnService() {
             return
         }
         LogBus.append("I/Kill switch: reconnecting")
+        chainEscalated = false
+        gephFallbackTried = false
+        pinRelaunched = false
+        directRelaunched.set(false)
         reconnecting = true
         startMark = stopRequests.get()
         attemptStartedAt = android.os.SystemClock.elapsedRealtime()
@@ -1870,6 +2844,9 @@ class ZedVpnService : VpnService() {
                 onTunnelFailed(null)
             }
         }
+        if (aetherTerminalExitRejected && tun != null &&
+            tryGephFallback(tun, fallbackTunMtu, force = true)
+        ) return
         stage = VpnNotifications.Stage.Preparing
         runCatching { notify(connectingNotification()) }
         when (val plan = StartPlanner(this).planActive(allowProxyOnly = false)) {
@@ -1879,7 +2856,9 @@ class ZedVpnService : VpnService() {
                 kind = plan.kind
                 engineName = plan.engine
                 proxyOnly = plan.proxyOnly
-                startTunnel(plan.configJson, plan.socksPort, plan.kind)
+                val cfg = plan.configJson; val sp = plan.socksPort; val kd = plan.kind
+                // FIX: retry starts under the same lock as manual start.
+                scope.launch { startLock.withLock { startTunnel(cfg, sp, kd) } }
             }
             is StartPlanner.Plan.Ikev2 -> holdTraffic(getString(R.string.engine_ikev2_needs_app))
             is StartPlanner.Plan.Failure -> holdTraffic(plan.message)
@@ -1898,14 +2877,19 @@ class ZedVpnService : VpnService() {
         }
         if (current === this) current = null
         runCatching { getSystemService(NotificationManager::class.java)?.cancel(VpnNotifications.NOTIFICATION_ID) }
+        // FIX: teardown is unconditional and idempotent, including
+        // proxy-only / pre-TUN states; no engine, callback or watch
+        // survives service destruction.
         val leftover = tun
-        if (leftover != null) {
-            tun = null
-            connected = false
-            VpnManager.onDisconnected(keepError = true)
-            beginTeardown()
-            runTeardown { teardown(leftover) }
-        }
+        tun = null
+        connected = false
+        VpnManager.onDisconnected(keepError = true)
+        FrontCore.onLost = null
+        stopHoldWatch()
+        retryJob?.cancel(); attemptJob?.cancel(); statsJob?.cancel()
+        beginTeardown()
+        runTeardown { teardown(leftover) }
+        teardownRunner.shutdown()
         if (VpnSocketGuard.service === this) VpnSocketGuard.service = null
         unwatchScreen()
         XrayController.onCoreShutdown = null
@@ -1939,6 +2923,8 @@ class ZedVpnService : VpnService() {
 
     private fun engineAlive(k: String?, outer: Boolean): Boolean = when (k) {
         VpnManager.KIND_PSIPHON -> (if (outer) outerPsiphon else psiphon)?.isRunning == true
+        // Geph is never a carrier here, so outer Geph is never alive.
+        VpnManager.KIND_GEPH -> !outer && geph?.isRunning == true
         VpnManager.KIND_AETHER -> (if (outer) outerAether else aether)?.isRunning == true
         VpnManager.KIND_DNS_TUNNEL -> (if (outer) outerDnsTunnel else dnsTunnel)?.isRunning == true
         VpnManager.KIND_MASTERDNS -> masterDns?.isRunning == true
@@ -1967,6 +2953,7 @@ class ZedVpnService : VpnService() {
 
         startCrossOuter(outerKind, outerConfig, settings) { carrierPort ->
             if (carrierPort <= 0) {
+                if (chainEscalated && tryGephFallback(descriptor, tunMtu)) return@startCrossOuter
                 VpnManager.onError(getString(R.string.crosschain_outer_failed))
                 stopEverything()
             } else {
@@ -1983,10 +2970,13 @@ class ZedVpnService : VpnService() {
         onReady: (Int) -> Unit,
     ) {
         when (outerKind) {
+            // Geph is direct only in this app, never a carrier.
+            VpnManager.KIND_GEPH -> onReady(-1)
             VpnManager.KIND_PSIPHON -> {
                 val bridged = java.util.concurrent.atomic.AtomicBoolean(false)
                 val socks = java.util.concurrent.atomic.AtomicInteger(LocalPorts.PSIPHON_SOCKS)
-                val c = PsiphonController(
+                lateinit var c: PsiphonController
+                c = PsiphonController(
                     service = this,
                     configJson = config,
                     onSocksPort = { port -> socks.set(port) },
@@ -1994,7 +2984,12 @@ class ZedVpnService : VpnService() {
                     onEstablished = {
                         if (bridged.compareAndSet(false, true)) onReady(socks.get())
                     },
-                    onStopped = { reason -> onTunnelFailed(reason) },
+                    onStopped = { reason ->
+                        if (outerPsiphon === c &&
+                            !(chainEscalated && !connected &&
+                                tryGephFallback(fallbackDescriptor, fallbackTunMtu))
+                        ) onTunnelFailed(reason)
+                    },
                 )
                 outerPsiphon = c
                 if (!c.start()) { onReady(-1) }
@@ -2009,21 +3004,30 @@ class ZedVpnService : VpnService() {
                     onReady(-1)
                 } else {
                     val bridged = java.util.concurrent.atomic.AtomicBoolean(false)
-                    val c = AetherController(
+                    // Carrier only: the inner engine is the exit, so a
+                    // US-state preference on the Aether profile must not
+                    // restart-hunt colos here (that was the double start
+                    // in the 2026-12-25 log: tunnel up, killed, restarted).
+                    lateinit var c: AetherController
+                    val outerSocks = LocalPortPicker.pickRandom()
+                    c = AetherController(
                         context = this,
-                        profile = profile,
+                        profile = profile.copy(usState = ""),
+                        socksPort = outerSocks,
+                        httpPort = LocalPortPicker.pickRandom(setOf(outerSocks)),
                         onEstablished = { port ->
                             if (bridged.compareAndSet(false, true)) onReady(port)
                         },
-                        onStopped = { reason -> onTunnelFailed(reason) },
+                        onStopped = { reason -> if (outerAether === c) onTunnelFailed(reason) },
                     )
+                    outerAether?.stop()
                     outerAether = c
                     if (!c.start()) onReady(-1)
                 }
             }
             VpnManager.KIND_TOR -> {
                 val bridged = java.util.concurrent.atomic.AtomicBoolean(false)
-                val torPort = LocalPortPicker.pick(LocalPorts.TOR_SOCKS)
+                val torPort = LocalPortPicker.pickRandom()
                 val c = dev.cluvex.zedsecure.core.tor.TorController(
                     context = this,
                     settings = settings,
@@ -2081,8 +3085,19 @@ class ZedVpnService : VpnService() {
             }
 
             else -> {
-                val carrierPort = LocalPortPicker.pick(LocalPorts.CHAIN_CARRIER)
-                val carrier = XrayJsonBuilder.withSocksPort(config, LocalPorts.XRAY_SOCKS, carrierPort)
+                val carrierPort = LocalPortPicker.pickRandom() // 3.4.22: no predictable carrier port
+                // 3.4.23: carrier inbound requires the session
+                // token too; inner engines present it. Fail
+                // closed if the generated config cannot be secured.
+                val carrier = runCatching {
+                    val moved = XrayJsonBuilder.withSocksPort(config, LocalPorts.XRAY_SOCKS, carrierPort)
+                    val auth = dev.cluvex.zedsecure.domain.config.LocalProxyAuth.requireCurrent()
+                    dev.cluvex.zedsecure.domain.config.LocalProxyAuth.secureXray(moved, auth, carrierPort)
+                }.getOrElse {
+                    Log.e(TAG, "carrier config could not be secured; not starting it unauthenticated", it)
+                    onReady(-1)
+                    return
+                }
                 val onFront = crossInnerKind !in ENGINE_INNERS
                 carrierOnFront = onFront
                 val started = if (onFront) FrontCore.start(this, carrier) else XrayController.start(carrier)
@@ -2105,6 +3120,11 @@ class ZedVpnService : VpnService() {
         settings: AppSettings,
     ) {
         when (innerKind) {
+            // Geph has no upstream-proxy setting: never an inner
+            // (that includes Over Aether).
+            VpnManager.KIND_GEPH -> {
+                VpnManager.onError(getString(R.string.crosschain_inner_failed)); stopEverything()
+            }
             VpnManager.KIND_DNS_TUNNEL -> {
                 val p = runCatching {
                     kotlinx.serialization.json.Json.decodeFromString(
@@ -2120,8 +3140,8 @@ class ZedVpnService : VpnService() {
                         pool = dnsPoolOf(settings),
                         poolFullVerification = settings.dnsPoolFullVerification,
                         upstreamSocks = "127.0.0.1:$carrierPort",
-                        upstreamSocksUser = "",
-                        upstreamSocksPass = "",
+                        upstreamSocksUser = localAuth?.user.orEmpty(),
+                        upstreamSocksPass = localAuth?.pass.orEmpty(),
                     )
                     dnsTunnel = c
                     bridgeEngine(descriptor, c.start(), tunMtu)
@@ -2143,6 +3163,8 @@ class ZedVpnService : VpnService() {
                         maxListenPort = LocalPorts.SSH_OVER_DNS_MAX,
                         proxySocksHost = "127.0.0.1",
                         proxySocksPort = carrierPort,
+                        proxySocksUser = localAuth?.user.orEmpty(),
+                        proxySocksPass = localAuth?.pass.orEmpty(),
                     )
                     ssh = c
                     val port = c.start()
@@ -2156,7 +3178,7 @@ class ZedVpnService : VpnService() {
             }
             VpnManager.KIND_TOR -> {
                 val bridged = java.util.concurrent.atomic.AtomicBoolean(false)
-                val torPort = LocalPortPicker.pick(LocalPorts.TOR_SOCKS, setOf(carrierPort))
+                val torPort = LocalPortPicker.pickRandom(setOf(carrierPort))
                 val c = dev.cluvex.zedsecure.core.tor.TorController(
                     context = this,
                     settings = settings,
@@ -2179,15 +3201,17 @@ class ZedVpnService : VpnService() {
                 if (patched == null) { VpnManager.onError(getString(R.string.config_invalid)); stopEverything(); return }
                 val bridged = java.util.concurrent.atomic.AtomicBoolean(false)
                 val socks = java.util.concurrent.atomic.AtomicInteger(LocalPorts.PSIPHON_SOCKS)
-                val c = PsiphonController(
+                lateinit var c: PsiphonController
+                c = PsiphonController(
                     service = this,
                     configJson = patched,
                     onSocksPort = { port -> socks.set(port) },
                     onEstablished = {
                         if (bridged.compareAndSet(false, true)) bridgeEngine(descriptor, socks.get(), tunMtu)
                     },
-                    onStopped = { reason -> onTunnelFailed(reason) },
+                    onStopped = { reason -> if (psiphon === c) onTunnelFailed(reason) },
                 )
+                psiphon?.stop()
                 psiphon = c
                 if (!c.start()) stopEverything()
             }
@@ -2256,6 +3280,17 @@ class ZedVpnService : VpnService() {
         private const val MASTERDNS_MAX_WAIT_MS = 300_000L
 
         private const val TOR_BOOTSTRAP_TIMEOUT_MS = 120_000L
+
+        // Steering is an optimisation, never a hard gate: if the
+        // Psiphon handshake helper has not established by then (its
+        // direct handshakes can all EOF/timeout on a filtered mobile
+        // network), Aether launches without it instead of never.
+        private const val AETHER_HANDSHAKE_TIMEOUT_MS = 40_000L
+
+        // Same bound after a steered launch: helper established is
+        // not proof the bootstrap through it works (tunnel can drop
+        // seconds later). Unbridged by then = direct relaunch.
+        private const val AETHER_STEERED_WATCHDOG_MS = 40_000L
 
         private const val SNISPOOF_PORT = LocalPorts.SNI_SPOOF
         private const val MTU = 1500

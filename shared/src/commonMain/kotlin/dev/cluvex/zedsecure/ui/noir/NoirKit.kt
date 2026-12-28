@@ -128,9 +128,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.action_back
-import dev.cluvex.zedsecure.ui.bento.BentoFlag
 import dev.cluvex.zedsecure.ui.components.LocalPageBack
-import dev.cluvex.zedsecure.ui.glass.GlassIcons
 import dev.cluvex.zedsecure.ui.home.ServerFlag
 import dev.cluvex.zedsecure.ui.platform.appVerticalScroll
 import kotlinx.coroutines.launch
@@ -816,7 +814,7 @@ fun NoirTopBar(
         ) {
             if (back != null) {
                 NoirIconButton(
-                    icon = GlassIcons.ChevronLeft,
+                    icon = NoirIcons.ChevronLeft,
                     label = org.jetbrains.compose.resources.stringResource(Res.string.action_back),
                     onClick = back,
                     modifier = Modifier.offset(x = (-6).dp),
@@ -902,7 +900,7 @@ fun NoirSearchField(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(GlassIcons.Search, contentDescription = null, tint = c.text3, modifier = Modifier.size(17.dp))
+                Icon(NoirIcons.Search, contentDescription = null, tint = c.text3, modifier = Modifier.size(17.dp))
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) {
                         Text(placeholder, style = NoirType.body(15.sp), color = c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -911,7 +909,7 @@ fun NoirSearchField(
                 }
                 if (value.isNotEmpty()) {
                     NoirIconButton(
-                        icon = GlassIcons.ClearFill,
+                        icon = NoirIcons.ClearFill,
                         label = clearLabel,
                         onClick = { onValueChange("") },
                         size = 36.dp,
@@ -1010,7 +1008,7 @@ fun NoirMenuItem(
         }
         Text(text, style = NoirType.body(15.sp, FontWeight.Medium), color = tone, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (checked) {
-            Icon(GlassIcons.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+            Icon(NoirIcons.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -1152,7 +1150,7 @@ fun NoirFlag(
     size: Dp = 36.dp,
     fallback: String? = null,
 ) {
-    BentoFlag(
+    NoirFlagBase(
         countryCode = countryCode,
         modifier = modifier,
         size = size,

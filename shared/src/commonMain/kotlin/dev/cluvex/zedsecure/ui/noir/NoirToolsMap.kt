@@ -41,7 +41,6 @@ import dev.cluvex.zedsecure.data.net.NetworkInfo
 import dev.cluvex.zedsecure.platform.currentTimeMillis
 import dev.cluvex.zedsecure.shared.resources.*
 import dev.cluvex.zedsecure.ui.format.ltrIsolate
-import dev.cluvex.zedsecure.ui.glass.GlassIcons
 import dev.cluvex.zedsecure.ui.map.MapLabel
 import dev.cluvex.zedsecure.ui.map.MapPoint
 import dev.cluvex.zedsecure.ui.map.WorldMapCanvas
@@ -106,14 +105,14 @@ internal fun NoirToolsMapLayout(
             onClick = onRefresh,
             modifier = Modifier.fillMaxWidth(),
             kind = NoirButtonKind.Accent,
-            icon = GlassIcons.Refresh,
+            icon = NoirIcons.Refresh,
         )
     }
 }
 
 @Composable
 private fun mapForwardIcon(): ImageVector =
-    GlassIcons.ChevronRight
+    NoirIcons.ChevronRight
 
 @Composable
 private fun MapStageCard(
@@ -276,7 +275,7 @@ private fun MapDetailsLink(onClick: () -> Unit) {
                 Modifier.size(40.dp).clip(NoirShapes.pill).background(c.raised2),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(GlassIcons.Globe, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
+                Icon(NoirIcons.Globe, contentDescription = null, tint = c.accent, modifier = Modifier.size(20.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -349,7 +348,7 @@ internal fun NoirToolsIpDetails(
             onClick = onRefresh,
             modifier = Modifier.fillMaxWidth(),
             kind = NoirButtonKind.Accent,
-            icon = GlassIcons.Refresh,
+            icon = NoirIcons.Refresh,
             busy = details.loading,
         )
     }
@@ -460,7 +459,7 @@ private fun IpTimezoneNote(timezone: String?) {
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(GlassIcons.Timer, contentDescription = null, tint = c.warn, modifier = Modifier.size(18.dp))
+            Icon(NoirIcons.Timer, contentDescription = null, tint = c.warn, modifier = Modifier.size(18.dp))
             Text(
                 stringResource(Res.string.ipd_tz_mismatch, ltrIsolate(device.id)),
                 style = NoirType.body(14.sp),

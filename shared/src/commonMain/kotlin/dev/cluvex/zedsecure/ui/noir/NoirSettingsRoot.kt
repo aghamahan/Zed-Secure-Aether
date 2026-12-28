@@ -39,7 +39,6 @@ import dev.cluvex.zedsecure.domain.model.RunMode
 import dev.cluvex.zedsecure.platform.AppInfo
 import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.*
-import dev.cluvex.zedsecure.ui.glass.GlassZMark
 import dev.cluvex.zedsecure.ui.onboarding.TourTargets
 import dev.cluvex.zedsecure.ui.onboarding.tourTargetInPage
 import dev.cluvex.zedsecure.ui.platform.LocalPlatform
@@ -495,12 +494,7 @@ private fun NoirSettingsAppCard(onClick: () -> Unit, modifier: Modifier) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Box(
-            Modifier.size(52.dp).clip(NoirShapes.small()).background(c.accent),
-            contentAlignment = Alignment.Center,
-        ) {
-            GlassZMark(c.onAccent, Modifier.size(30.dp))
-        }
+        NoirZMark(c.onAccent, Modifier.size(52.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 stringResource(Res.string.app_name),

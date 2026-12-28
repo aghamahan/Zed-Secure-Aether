@@ -36,13 +36,22 @@ object TorConfigBuilder {
         transports: Transports = Transports.android(nativeLibDir),
         dnsPort: Int? = null,
         socksPort: Int = SOCKS_PORT,
+        socksUnixPath: String? = null,
+        upstreamUser: String = "",
+        upstreamPass: String = "",
     ): String =
         buildString {
             val isolation = buildString {
                 if (settings.torIsolateDestAddr) append(" IsolateDestAddr")
                 if (settings.torIsolateDestPort) append(" IsolateDestPort")
             }
-            appendLine("SocksPort 127.0.0.1:$socksPort$isolation")
+            // 3.4.23: unix socket in the app-private directory;
+            // no TCP SOCKS listener for another app to dial.
+            if (socksUnixPath != null) {
+                appendLine("SocksPort unix:$socksUnixPath$isolation")
+            } else {
+                appendLine("SocksPort 127.0.0.1:$socksPort$isolation")
+            }
             appendLine("DNSPort ${dnsPort?.let { "127.0.0.1:$it" } ?: "0"}")
             appendLine("RunAsDaemon 0")
             appendLine("ClientOnly 1")
@@ -57,6 +66,10 @@ object TorConfigBuilder {
 
             if (upstreamSocksPort != null && upstreamSocksPort > 0 && supportsUpstreamProxy(settings)) {
                 appendLine("Socks5Proxy 127.0.0.1:$upstreamSocksPort")
+                if (upstreamUser.isNotEmpty()) {
+                    appendLine("Socks5ProxyUsername $upstreamUser")
+                    appendLine("Socks5ProxyPassword $upstreamPass")
+                }
             }
 
             appendLine("VirtualAddrNetwork ${settings.torVirtualAddrNetwork}")

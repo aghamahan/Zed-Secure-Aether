@@ -97,7 +97,7 @@ private fun overStream(
         if (tls) {
             socket = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                 .createSocket(socket, sni ?: server, port, true)
-                .also { (it as SSLSocket).soTimeout = timeoutMs; it.startHandshake() }
+                .also { val ssl = it as SSLSocket; ssl.soTimeout = timeoutMs; ssl.sslParameters = ssl.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS"; serverNames = listOf(javax.net.ssl.SNIHostName(sni ?: server)) }; ssl.startHandshake() }
         }
         val out = DataOutputStream(socket.getOutputStream())
         out.writeShort(query.size)

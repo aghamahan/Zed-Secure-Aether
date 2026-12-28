@@ -46,9 +46,6 @@ import dev.cluvex.zedsecure.shared.resources.conn_route_proxy
 import dev.cluvex.zedsecure.shared.resources.copied
 import dev.cluvex.zedsecure.shared.resources.logs_no_match
 import dev.cluvex.zedsecure.shared.resources.logs_sites_empty
-import dev.cluvex.zedsecure.ui.glass.Glass
-import dev.cluvex.zedsecure.ui.glass.GlassShapes
-import dev.cluvex.zedsecure.ui.glass.glassModule
 import dev.cluvex.zedsecure.ui.noir.Noir
 import dev.cluvex.zedsecure.ui.noir.NoirShapes
 import dev.cluvex.zedsecure.ui.noir.NoirType
@@ -89,98 +86,6 @@ fun connMatches(site: ConnSite, query: String): Boolean {
     return site.host.contains(needle, ignoreCase = true) ||
         site.app.contains(needle, ignoreCase = true) ||
         site.outbound.contains(needle, ignoreCase = true)
-}
-
-@Composable
-fun SitesBody(sites: List<ConnSite>, anySites: Boolean, glass: Boolean, modifier: Modifier) {
-    val platform = LocalPlatform.current
-    val copiedText = stringResource(Res.string.copied)
-    val label = if (glass) Glass.colors.label else MaterialTheme.colorScheme.onSurface
-    val muted = if (glass) Glass.colors.label2 else MaterialTheme.colorScheme.onSurfaceVariant
-    val proxyTone = if (glass) Glass.colors.tint else MaterialTheme.colorScheme.primary
-    val blockTone = if (glass) Glass.colors.red else MaterialTheme.colorScheme.error
-    val container = Modifier
-        .fillMaxSize()
-        .then(
-            if (glass) {
-                Modifier.glassModule(Glass.colors, GlassShapes.cell)
-            } else {
-                Modifier.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerLowest)
-            },
-        )
-    Box(modifier.then(container)) {
-        if (sites.isEmpty()) {
-            Text(
-                stringResource(if (anySites) Res.string.logs_no_match else Res.string.logs_sites_empty),
-                style = MaterialTheme.typography.bodyMedium,
-                color = muted,
-                modifier = Modifier.padding(16.dp),
-            )
-            return@Box
-        }
-        val listState = rememberLazyListState()
-        val mono = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp)
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().mouseDragScrollVertical(listState).padding(horizontal = 6.dp, vertical = 6.dp),
-        ) {
-            items(sites, key = { it.host }) { site ->
-                val tone = when (site.route) {
-                    ConnRoute.Proxy -> proxyTone
-                    ConnRoute.Direct -> muted
-                    ConnRoute.Block -> blockTone
-                    ConnRoute.Dns -> ConnDnsBlue
-                }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(role = Role.Button) {
-                            platform.copyToClipboard(site.host)
-                            platform.toast(copiedText)
-                        }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(tone))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            Text(
-                                site.host,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = label,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Text(
-                                LogBus.clock(site.last).substring(0, 8) + "  " + connSiteMeta(site),
-                                style = mono,
-                                color = muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                    Text(
-                        connRouteLabel(site.route),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = tone,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(tone.copy(alpha = 0.12f))
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                    )
-                }
-            }
-        }
-    }
 }
 
 @Composable

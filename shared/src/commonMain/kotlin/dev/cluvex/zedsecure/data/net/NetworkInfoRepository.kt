@@ -55,16 +55,24 @@ class NetworkInfoRepository(
         val found = preferredLocation(urls)
         if (found == null) {
             own4.cancel()
+            // 3.4.13: geo through a weak tunnel can time out while
+            // the core already reported its exit country (Psiphon
+            // region). Use it for the flag; never query direct.
             return@coroutineScope NetworkInfo(
                 ipv6 = v6.await(), error = "unreachable", viaTunnel = tunnelActive,
                 underVpn = vpnAtStart || anyVpnNow(),
+                countryCode = VpnManager.status.value.exitCountry
+                    .takeIf { tunnelActive },
             )
         }
         val base = answerAboutUs(found, own4, v6)
 
         val v4 = base.ipv4 ?: own4.await()
+        val baseWithCountry = if (base.countryCode == null && tunnelActive) {
+            base.copy(countryCode = VpnManager.status.value.exitCountry)
+        } else base
         val vpnAtEnd = anyVpnNow()
-        base.copy(
+        baseWithCountry.copy(
             ipv4 = v4,
             ipv6 = base.ipv6 ?: v6.await(),
             viaTunnel = tunnelActive,
@@ -198,18 +206,28 @@ class NetworkInfoRepository(
 
         fun exitCountry(): String? =
             lastInfo?.takeIf { it.underVpn && lastExit == currentExitKey() }?.countryCode
+                ?: VpnManager.status.value.exitCountry
 
         private const val CACHE_TTL_MS = 45_000L
         private const val GEO_TIMEOUT_MS = 5_000
 
-        private suspend fun tunnelGet(url: String): String = httpGetViaSocks(
+        private suspend fun tunnelGet(url: String): String {
+            // Own app is excluded from TUN; if a VPN is active but no
+            // authenticated SOCKS is available, a direct geo/IP query
+            // would correlate real IP with exit IP. Fail closed.
+            val socks = VpnManager.activeSocksPort
+            if (socks == null && (VpnManager.status.value.state == ConnectionState.Connected || VpnManager.deviceVpnActive())) {
+                throw IllegalStateException("geo lookup blocked: VPN active without tunnel SOCKS")
+            }
+            return httpGetViaSocks(
             url,
-            socksPort = VpnManager.activeSocksPort,
+            socksPort = socks,
             userAgent = "ZedSecure",
             connectTimeoutMs = GEO_TIMEOUT_MS,
             readTimeoutMs = GEO_TIMEOUT_MS,
             closeConnection = true,
-        )
+            )
+        }
 
         private const val COMPLETE_GRACE_MS = 1_200L
 

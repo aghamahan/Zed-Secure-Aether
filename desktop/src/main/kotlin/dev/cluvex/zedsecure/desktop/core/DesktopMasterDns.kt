@@ -38,7 +38,15 @@ class DesktopMasterDns(
         val port = (firstPort..lastPort).firstOrNull { !inUse(it) } ?: return fail("no free local port near $firstPort")
         return try {
             val dir = File(workDir, CLIENT_DIR).apply { mkdirs() }
-            val config = File(dir, CLIENT_CONFIG).apply { writeText(profile.copy(listenPort = port).toToml(LISTEN_HOST)) }
+            // 3.4.23: local SOCKS requires the session token.
+            val auth = dev.cluvex.zedsecure.domain.config.LocalProxyAuth.current
+                ?: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.begin()
+            val config = File(dir, CLIENT_CONFIG).apply {
+                delete(); createNewFile()
+                setReadable(false, false); setReadable(true, true)
+                setWritable(false, false); setWritable(true, true)
+                writeText(profile.copy(listenPort = port).toToml(LISTEN_HOST, auth.user, auth.pass))
+            }
             val resolvers = File(dir, "client_resolvers.txt").apply { writeText(profile.resolversText()) }
             val proc = ProcessBuilder(bin.absolutePath, "-config", config.absolutePath, "-resolvers", resolvers.absolutePath)
                 .directory(dir)

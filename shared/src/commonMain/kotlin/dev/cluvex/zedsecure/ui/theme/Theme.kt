@@ -19,16 +19,6 @@ import com.materialkolor.dynamicColorScheme
 import com.materialkolor.dynamiccolor.ColorSpec
 import com.materialkolor.ktx.animateColorScheme
 import dev.cluvex.zedsecure.domain.model.AppDesign
-import dev.cluvex.zedsecure.domain.model.BentoPrefs
-import dev.cluvex.zedsecure.domain.model.GlassPrefs
-import dev.cluvex.zedsecure.ui.glass.GlassLook
-import dev.cluvex.zedsecure.ui.glass.GlassPalette
-import dev.cluvex.zedsecure.ui.glass.LocalGlassLook
-import dev.cluvex.zedsecure.ui.glass.glassColorScheme
-import dev.cluvex.zedsecure.ui.bento.BentoPalettes
-import dev.cluvex.zedsecure.ui.bento.BentoStyle
-import dev.cluvex.zedsecure.ui.bento.LocalBentoStyle
-import dev.cluvex.zedsecure.ui.bento.bentoColorScheme
 import dev.cluvex.zedsecure.domain.model.ColorContrast
 import dev.cluvex.zedsecure.domain.model.ColorStyle
 
@@ -45,11 +35,7 @@ fun ZedSecureTheme(
     colorContrast: ColorContrast = ColorContrast.Standard,
     animateColors: Boolean = true,
 
-    design: AppDesign = AppDesign.Bento,
-
-    bento: BentoPrefs = BentoPrefs(),
-
-    glass: GlassPrefs = GlassPrefs(),
+    design: AppDesign = AppDesign.Noir,
 
     noir: dev.cluvex.zedsecure.domain.model.NoirPrefs = dev.cluvex.zedsecure.domain.model.NoirPrefs(),
 
@@ -65,27 +51,9 @@ fun ZedSecureTheme(
     content: @Composable () -> Unit,
 ) {
     dev.cluvex.zedsecure.ui.format.isolateForRightToLeft(languageTag == "fa")
-    val system = if (dynamicColor) dynamicColorSchemeOrNull(darkTheme) else null
-    val bentoSeed = system?.primary ?: accentSeed(accentColor)
-    val bentoColors = remember(bento.palette, darkTheme, bentoSeed, amoledBlack) {
-        BentoPalettes.of(bento.palette, darkTheme, bentoSeed, amoledBlack)
-    }
-    val glassColors = remember(glass, darkTheme) { GlassPalette.of(darkTheme, glass) }
     val noirColors = remember(noir) { dev.cluvex.zedsecure.ui.noir.NoirPalette.of(noir) }
-    val scheme = when (design) {
-        AppDesign.Bento -> remember(bentoColors) { bentoColorScheme(bentoColors) }
-        AppDesign.Glass -> remember(glassColors) { glassColorScheme(glassColors) }
-        AppDesign.Noir -> remember(noirColors) { dev.cluvex.zedsecure.ui.noir.noirColorScheme(noirColors) }
-        else -> (system ?: rememberZedColorScheme(darkTheme, accentColor, colorStyle, colorContrast))
-            .let { if (amoledBlack) it.amoled(darkTheme) else it }
-    }
-    val bentoStyle = remember(bentoColors, bento, languageTag) { BentoStyle(bentoColors, bento, latin = languageTag != "fa") }
-    val glassLook = remember(glassColors, glass, languageTag) { GlassLook(glassColors, glass, latin = languageTag != "fa") }
-    val noirFonts = if (design == AppDesign.Noir) {
-        dev.cluvex.zedsecure.ui.noir.rememberNoirFonts(noir.font, noir.numbers, languageTag)
-    } else {
-        dev.cluvex.zedsecure.ui.noir.NoirFonts.Fallback
-    }
+    val scheme = remember(noirColors) { dev.cluvex.zedsecure.ui.noir.noirColorScheme(noirColors) }
+    val noirFonts = dev.cluvex.zedsecure.ui.noir.rememberNoirFonts(noir.font, noir.numbers, languageTag)
     val noirLook = remember(noirColors, noir, languageTag, noirFonts, reduceMotion) {
         dev.cluvex.zedsecure.ui.noir.NoirLook(
             colors = noirColors,
@@ -115,8 +83,6 @@ fun ZedSecureTheme(
         CompositionLocalProvider(
             LocalDensity provides scaled,
             LocalAppDesign provides design,
-            LocalBentoStyle provides bentoStyle,
-            LocalGlassLook provides glassLook,
             dev.cluvex.zedsecure.ui.noir.LocalNoirLook provides noirLook,
             content = content,
         )
@@ -169,7 +135,7 @@ val ColorStyle.palette: PaletteStyle
         ColorStyle.Monochrome -> PaletteStyle.Monochrome
     }
 
-val LocalAppDesign = staticCompositionLocalOf { AppDesign.Bento }
+val LocalAppDesign = staticCompositionLocalOf { AppDesign.Noir }
 
 @Composable
 expect fun dynamicColorSchemeOrNull(darkTheme: Boolean): ColorScheme?

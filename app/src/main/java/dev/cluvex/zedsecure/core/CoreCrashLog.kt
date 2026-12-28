@@ -12,7 +12,7 @@ internal object CoreCrashLog {
     private const val SHOWN = 8 * 1024
 
     fun install(context: Context) {
-        val dir = context.filesDir
+        val dir = context.noBackupFilesDir
         val problem = runCatching { Libv2ray.setCrashFile(File(dir, FILE).absolutePath) }
             .getOrElse { it.message ?: it.javaClass.simpleName }
         if (problem.isNotEmpty()) Log.w(TAG, "crash file unavailable: $problem")
@@ -20,9 +20,14 @@ internal object CoreCrashLog {
         val previous = File(dir, "$FILE.prev")
         if (!previous.isFile || previous.length() == 0L) return
         val text = runCatching { previous.readText() }.getOrNull().orEmpty()
+        // Crash text can carry core metadata: show it once through
+        // the redacting logger, then delete every retained copy.
         runCatching {
-            previous.copyTo(File(dir, LAST), overwrite = true)
             previous.delete()
+            File(dir, LAST).delete()
+            File(context.filesDir, LAST).delete()
+            File(context.filesDir, FILE).delete()
+            File(context.filesDir, "$FILE.prev").delete()
         }
         if (text.isNotBlank()) Log.e(TAG, "the core failed during the last run:\n" + text.take(SHOWN))
     }

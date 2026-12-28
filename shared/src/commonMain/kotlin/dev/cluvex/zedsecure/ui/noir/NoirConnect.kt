@@ -95,7 +95,6 @@ import dev.cluvex.zedsecure.shared.resources.state_disconnecting
 import dev.cluvex.zedsecure.shared.resources.state_error
 import dev.cluvex.zedsecure.shared.resources.state_idle
 import dev.cluvex.zedsecure.shared.resources.state_reconnecting
-import dev.cluvex.zedsecure.ui.glass.GlassIcons
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
@@ -260,7 +259,7 @@ private fun PillControl(
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(GlassIcons.Power, contentDescription = null, tint = fg, modifier = Modifier.size(22.dp))
+                Icon(NoirIcons.Power, contentDescription = null, tint = fg, modifier = Modifier.size(22.dp))
                 Text(idleLabel, style = NoirType.headline(17.sp), color = fg, maxLines = 1)
             }
             Row(
@@ -385,7 +384,7 @@ private fun RingControl(
                 Modifier.size(RingInner).clip(CircleShape).background(fill),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(GlassIcons.Power, contentDescription = null, tint = tint, modifier = Modifier.size(38.dp))
+                Icon(NoirIcons.Power, contentDescription = null, tint = tint, modifier = Modifier.size(38.dp))
             }
         }
         Row(
@@ -642,7 +641,7 @@ private fun SlideControl(
                     if (phase.busy) {
                         BusyMark(animate, c.onChalk, 26.dp, 2.4.dp)
                     } else {
-                        Icon(GlassIcons.Power, contentDescription = null, tint = c.onChalk, modifier = Modifier.size(22.dp))
+                        Icon(NoirIcons.Power, contentDescription = null, tint = c.onChalk, modifier = Modifier.size(22.dp))
                     }
                 }
             }

@@ -72,7 +72,16 @@ data class Ikev2Profile(
 
         fun sealUserKey(plain: String): String = sealSecret(plain)
 
-        private fun sealSecret(plain: String): String {
+        /**
+         * Seal/open a secret for app-private storage (the Geph account
+         * secret), the same mechanism profile passwords use. Note
+         * [sealSecret] fails closed on failure, so
+         * callers that must never store plaintext (Geph) have to
+         * check the [SEALED_PREFIX] on the result. [openSecret]
+         * returns "" for a sealed value it cannot read, and the input
+         * unchanged when it was never sealed.
+         */
+        fun sealSecret(plain: String): String {
             if (plain.isBlank()) return ""
             if (plain.startsWith(SEALED_PREFIX)) return plain
             return runCatching {
@@ -83,10 +92,10 @@ data class Ikev2Profile(
                     ),
                 )
                 SEALED_PREFIX + Base64.encode(sealed)
-            }.getOrDefault(plain)
+            }.getOrDefault("")
         }
 
-        private fun openSecret(stored: String): String {
+        fun openSecret(stored: String): String {
             if (!stored.startsWith(SEALED_PREFIX)) return stored
             val b64 = stored.removePrefix(SEALED_PREFIX)
             return runCatching { ZsxCrypto.open(Base64.decode(b64), password = null) }.getOrDefault("")

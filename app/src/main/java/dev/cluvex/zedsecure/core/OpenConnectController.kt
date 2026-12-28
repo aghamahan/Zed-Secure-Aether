@@ -381,7 +381,11 @@ class OpenConnectController(
             setSession(profile.server.ifBlank { "OpenConnect" })
             setMtu(if (ip.MTU in 576..9000) ip.MTU else 1400)
             ip.addr?.takeIf { it.isNotBlank() }?.let { addAddress(it, netmaskToPrefix(ip.netmask)) }
-            ip.addr6?.takeIf { it.isNotBlank() }?.let { addAddress(it, prefix6(ip.netmask6)) }
+            // Always a v6 address: without one, full-tunnel mode
+            // cannot capture IPv6 and it bypasses the tunnel.
+            val addr6 = ip.addr6?.takeIf { it.isNotBlank() }
+            if (addr6 != null) addAddress(addr6, prefix6(ip.netmask6))
+            else if (ip.splitIncludes.isEmpty()) addAddress("fdfe:dcba:9876::3", 126)
             val gatewayDns = ip.DNS.orEmpty().filter { it.isNotBlank() }
             val dns = gatewayDns.ifEmpty { fallbackDns.filter { it.isNotBlank() } }
             dns.forEach { d -> runCatching { addDnsServer(d) } }
@@ -401,7 +405,7 @@ class OpenConnectController(
 
             if (ip.splitIncludes.isEmpty()) {
                 addRoute("0.0.0.0", 0)
-                if (ip.addr6 != null) addRoute("::", 0)
+                addRoute("::", 0)
             } else {
                 ip.splitIncludes.forEach { r -> addCidrRoute(r) }
             }
@@ -624,15 +628,21 @@ object AuthFormBus {
 
     fun request(form: LibOpenConnect.AuthForm): Map<String, String>? {
         val future = CompletableFuture<Map<String, String>?>()
-        inflight = future
-        _pending.value = Prompt(form)
+        // FIX: claim the slot atomically; a second request is
+        // refused instead of overwriting the first.
+        synchronized(this) {
+            if (inflight != null) return null
+            inflight = future
+        }
+        val prompt = Prompt(form)
+        _pending.value = prompt
         return try {
             future.get(TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (_: Throwable) {
             null
         } finally {
-            _pending.value = null
-            inflight = null
+            _pending.compareAndSet(prompt, null)
+            synchronized(this) { if (inflight === future) inflight = null }
         }
     }
 
@@ -670,7 +680,10 @@ object SsoBus {
 
     fun open(uri: String): Navigation? {
         val n = Navigation()
-        nav = n
+        synchronized(this) {
+            if (nav != null) return null
+            nav = n
+        }
         _pending.value = uri
         return n
     }
@@ -704,15 +717,19 @@ object CertTrustBus {
 
     fun request(hash: String, reason: String): Boolean {
         val future = CompletableFuture<Boolean>()
-        inflight = future
-        _pending.value = Prompt(hash, reason)
+        synchronized(this) {
+            if (inflight != null) return false
+            inflight = future
+        }
+        val prompt = Prompt(hash, reason)
+        _pending.value = prompt
         return try {
             future.get(TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (_: Throwable) {
             false
         } finally {
-            _pending.value = null
-            inflight = null
+            _pending.compareAndSet(prompt, null)
+            synchronized(this) { if (inflight === future) inflight = null }
         }
     }
 

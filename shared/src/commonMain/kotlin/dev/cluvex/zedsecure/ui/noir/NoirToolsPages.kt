@@ -23,8 +23,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cluvex.zedsecure.shared.resources.Res
-import dev.cluvex.zedsecure.shared.resources.ic_zed_mark
-import dev.cluvex.zedsecure.ui.glass.GlassIcons
+import dev.cluvex.zedsecure.shared.resources.ic_z_security
 import org.jetbrains.compose.resources.painterResource
 
 @Composable
@@ -43,7 +42,7 @@ internal fun NoirToolsVaultActions(
             onClick = onCreate,
             modifier = Modifier.fillMaxWidth(),
             kind = NoirButtonKind.Accent,
-            icon = GlassIcons.Lock,
+            icon = NoirIcons.Lock,
             height = 54.dp,
         )
         NoirButton(
@@ -51,7 +50,7 @@ internal fun NoirToolsVaultActions(
             onClick = onImport,
             modifier = Modifier.fillMaxWidth(),
             kind = NoirButtonKind.Secondary,
-            icon = GlassIcons.Download,
+            icon = NoirIcons.Download,
             height = 54.dp,
         )
     }
@@ -74,7 +73,7 @@ internal fun NoirToolsVaultEmpty(title: String, body: String) {
                 .border(1.dp, c.line2, NoirShapes.pill),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(GlassIcons.LockShield, contentDescription = null, tint = c.accent, modifier = Modifier.size(28.dp))
+            Icon(NoirIcons.LockShield, contentDescription = null, tint = c.accent, modifier = Modifier.size(28.dp))
         }
         Spacer(Modifier.height(4.dp))
         Text(title, style = NoirType.title(22.sp), color = c.text, textAlign = TextAlign.Center)
@@ -101,7 +100,7 @@ internal fun NoirToolsAboutHero(name: String, version: String, builtOn: String) 
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Image(
-            painterResource(Res.drawable.ic_zed_mark),
+            painterResource(Res.drawable.ic_z_security),
             contentDescription = null,
             modifier = Modifier.size(84.dp).clip(RoundedCornerShape(Noir.corner * 0.8f)),
         )

@@ -65,6 +65,7 @@ fun PerAppProxyScreen(
     contentPadding: PaddingValues,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     modifier: Modifier = Modifier,
+    profiles: List<dev.cluvex.zedsecure.domain.config.VpnProfile> = emptyList(),
 ) {
     val platform = LocalPlatform.current
     var query by rememberSaveable { mutableStateOf("") }
@@ -81,7 +82,7 @@ fun PerAppProxyScreen(
             Spacer(Modifier.height(12.dp))
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = dev.cluvex.zedsecure.ui.glass.glassSurface(MaterialTheme.colorScheme.surfaceContainerHigh),
+                color = dev.cluvex.zedsecure.ui.noir.noirSurface(MaterialTheme.colorScheme.surfaceContainerHigh),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
             ) {
                 Text(
@@ -177,6 +178,24 @@ fun PerAppProxyScreen(
                     }
                 },
             )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(Res.string.per_app_config_title),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = settings.perAppConfigEnabled,
+                    onCheckedChange = { on -> onUpdate { it.copy(perAppConfigEnabled = on) } },
+                )
+            }
+            if (settings.perAppConfigEnabled) {
+                Text(
+                    stringResource(Res.string.per_app_config_warning),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -282,7 +301,30 @@ fun PerAppProxyScreen(
                 }
                 items(visible, key = { it.packageName }) { app ->
                     val checked = app.packageName in settings.perAppPackages
-                    AppRow(
+                    if (settings.perAppConfigEnabled) {
+                        Column {
+                            AppRow(
+                                app = app,
+                                checked = app.packageName in settings.perAppConfigRoutes,
+                                enabled = true,
+                                onToggle = {},
+                            )
+                            PickerField(
+                                label = stringResource(Res.string.per_app_config_pick),
+                                options = listOf("" to stringResource(Res.string.per_app_config_default)) +
+                                    profiles.map { it.id to it.name },
+                                selected = settings.perAppConfigRoutes[app.packageName] ?: "",
+                                onSelect = { profileId ->
+                                    onUpdate { current ->
+                                        val next = current.perAppConfigRoutes.toMutableMap()
+                                        if (profileId.isEmpty()) next.remove(app.packageName)
+                                        else next[app.packageName] = profileId
+                                        current.copy(perAppConfigRoutes = next)
+                                    }
+                                },
+                            )
+                        }
+                    } else AppRow(
                         app = app,
                         checked = checked,
                         enabled = settings.perAppProxyEnabled,

@@ -32,6 +32,8 @@ object ServerIdentity {
         is ProfileSource.ProxyChain,
         is ProfileSource.CrossChain,
         is ProfileSource.AutoSelect,
+        // Account engine: identity is the account, not a config.
+        is ProfileSource.Geph,
         -> null
         else -> ZedLink.build("", src)
     }

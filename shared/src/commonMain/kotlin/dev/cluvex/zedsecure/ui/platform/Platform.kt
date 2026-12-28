@@ -107,6 +107,8 @@ interface Platform {
 
     fun otherVpnActive(): Boolean = false
 
+    fun privateDnsServerName(): String? = null
+
     val networkLabel: String? get() = null
 
     val geoipFile: String? get() = null

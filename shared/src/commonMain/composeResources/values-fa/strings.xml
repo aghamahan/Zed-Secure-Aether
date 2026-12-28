@@ -139,7 +139,7 @@
 
     <string name="vault_title">گاوصندوق</string>
     <string name="vault_intro_title">کانفیگ‌های قفل‌شده</string>
-    <string name="vault_intro_body">یک سرور را به‌صورت فایل zsx به اشتراک بگذارید. برنامه بدون نشان دادن کانفیگ وصل می‌شود، ولی ZedSecure متن‌باز است، پس این کار کانفیگ را فقط از دید پنهان می‌کند و محرمانه نگه نمی‌دارد. با رمز تعیین می‌کنید چه کسی بتواند آن را وارد کند.</string>
+    <string name="vault_intro_body">یک سرور را به‌صورت فایل zsx به اشتراک بگذارید. برنامه بدون نشان دادن کانفیگ وصل می‌شود، ولی Z Security متن‌باز است، پس این کار کانفیگ را فقط از دید پنهان می‌کند و محرمانه نگه نمی‌دارد. با رمز تعیین می‌کنید چه کسی بتواند آن را وارد کند.</string>
     <string name="vault_create">ساخت کانفیگ قفل‌شده</string>
     <string name="vault_import">وارد کردن فایل zsx</string>
     <string name="vault_empty_title">گاوصندوق شما خالی است</string>
@@ -262,9 +262,9 @@
     <string name="zsx_wrong_password">رمز نادرست است</string>
     <string name="zsx_imported">کانفیگ قفل‌شده وارد شد</string>
     <string name="zsx_invalid">فایل zsx معتبر نیست</string>
-    <string name="zsx_legacy">این کانفیگ قفل‌شده با نسخهٔ قدیمی‌تر ZedSecure ساخته شده است. از فرستنده بخواهید نسخهٔ تازه‌ای بفرستد.</string>
+    <string name="zsx_legacy">این کانفیگ قفل‌شده با نسخهٔ قدیمی‌تر Z Security ساخته شده است. از فرستنده بخواهید نسخهٔ تازه‌ای بفرستد.</string>
 
-    <string name="cd_app_logo">نشان زدسکیور</string>
+    <string name="cd_app_logo">نشان Z Security</string>
     <string name="cd_connection_status">وضعیت اتصال</string>
     <string name="cd_settings">باز کردن تنظیمات</string>
 
@@ -272,7 +272,7 @@
     <string name="group_manual">دستی</string>
 
     <string name="about_version">نسخه %1$s</string>
-    <string name="about_built_on">ساخته شده بر پایهٔ هسته‌های Xray و sing-box، همراه با Psiphon، Tor، Snowflake، obfs4، Conjure، DNSTT، VayDNS، MasterDNS، AmneziaWG، OpenVPN، OpenConnect و IKEv2.</string>
+    <string name="about_built_on">ساخته‌شده بر پایهٔ هسته‌های Aether و Geph و Psiphon شیر و خورشید، همراه با Xray و sing-box و Tor، Snowflake، obfs4، Conjure، DNSTT، VayDNS، MasterDNS، AmneziaWG، OpenVPN، OpenConnect و IKEv2.</string>
     <string name="about_telegram">کانال تلگرام</string>
     <string name="about_github">گیت‌هاب</string>
     <string name="about_source_title">هستهٔ اوپن‌سورس</string>
@@ -283,7 +283,7 @@
     <string name="routing_title">مسیریابی</string>
     <string name="routing_subtitle">انتخاب کنید کدام ترافیک از تانل عبور کند</string>
     <string name="routing_geo_missing_title">فایل‌های geo نیستند</string>
-    <string name="routing_geo_missing_body">قانون‌هایی که از geosite یا geoip استفاده می‌کنند تا دانلود این فایل‌ها خاموش‌اند. ZedSecure هر وقت بتواند خودش آن‌ها را می‌گیرد.</string>
+    <string name="routing_geo_missing_body">قانون‌هایی که از geosite یا geoip استفاده می‌کنند تا دانلود این فایل‌ها خاموش‌اند. Z Security هر وقت بتواند خودش آن‌ها را می‌گیرد.</string>
     <string name="routing_geo_failed">دانلود نشد. وصل شوید و دوباره امتحان کنید، یا فایل‌ها را از تنظیمات › فایل‌های داده اضافه کنید.</string>
     <string name="routing_geo_download">دانلود</string>
     <string name="routing_geo_downloading">در حال دانلود…</string>
@@ -377,6 +377,10 @@
     <string name="per_app_export_ok">فهرست برنامه‌ها در کلیپ‌بورد کپی شد</string>
     <string name="per_app_unsupported">مسیریابی جداگانه برای هر برنامه یک قابلیت اندروید است. روی دسکتاپ تونل کل سیستم را می‌برد، پس فهرستی برای انتخاب وجود ندارد.</string>
     <string name="per_app_reconnect_hint">برای اعمال تغییرات دوباره وصل شوید.</string>
+    <string name="per_app_config_title">کانفیگ جدا برای هر برنامه</string>
+    <string name="per_app_config_warning">هشدار اسپلیت‌تونل: هر برنامهٔ انتخاب‌شده با کانفیگ خودش (آی‌پی خودش) وصل می‌شود و بقیه با کانفیگ فعال. اگر کانفیگ یک برنامه قطع باشد، آن برنامه اصلاً وصل نمی‌شود تا مستقیم نشت نکند. فقط کانفیگ‌های لینکی و sing-box می‌توانند خروجی جدا باشند.</string>
+    <string name="per_app_config_default">کانفیگ فعال (پیش‌فرض)</string>
+    <string name="per_app_config_pick">کانفیگ این برنامه</string>
     <string name="per_app_add_program">افزودن برنامه</string>
     <string name="per_app_computer_hint">روی کامپیوتر این بخش در حالت VPN کار می‌کند.</string>
 
@@ -423,7 +427,7 @@
     <string name="mode_socks">فقط SOCKS</string>
     <string name="mode_socks_body">فقط یک پروکسی SOCKS و HTTP محلی روی 127.0.0.1 باز می‌کند و چیز دیگری را تغییر نمی‌دهد. هر برنامه را خودتان روی آن تنظیم کنید.</string>
     <string name="mode_tun">TUN (VPN)</string>
-    <string name="mode_tun_body">همهٔ برنامه‌ها را از یک کارت شبکهٔ مجازی عبور می‌دهد، حتی برنامه‌هایی که پروکسی سیستم را نادیده می‌گیرند. در هر اجرای ZedSecure فقط یک‌بار دسترسی مدیر سیستم می‌خواهد. در ویندوز و مک، Tor و سایفون، و زنجیره‌هایی که با آن‌ها شروع می‌شوند، همچنان از پروکسی سیستم استفاده می‌کنند.</string>
+    <string name="mode_tun_body">همهٔ برنامه‌ها را از یک کارت شبکهٔ مجازی عبور می‌دهد، حتی برنامه‌هایی که پروکسی سیستم را نادیده می‌گیرند. در هر اجرای Z Security فقط یک‌بار دسترسی مدیر سیستم می‌خواهد. در ویندوز و مک، Tor و سایفون، و زنجیره‌هایی که با آن‌ها شروع می‌شوند، همچنان از پروکسی سیستم استفاده می‌کنند.</string>
     <string name="mode_tun_system_proxy">پروکسی سیستم هم تنظیم شود</string>
     <string name="mode_tun_system_proxy_sum">برنامه‌هایی که پروکسی سیستم را می‌خوانند، مثل کروم، تا وقتی تونل وصل است از همین اتصال استفاده می‌کنند. با قطع اتصال پاک می‌شود.</string>
     <string name="tray_server">سرور</string>
@@ -432,8 +436,8 @@
     <string name="tray_copy_proxy">کپی آدرس پروکسی</string>
     <string name="tray_show">نمایش پنجره</string>
     <string name="tray_hide">پنهان کردن پنجره</string>
-    <string name="tray_quit">خروج از ZedSecure</string>
-    <string name="tray_missing_minimized">هنوز وصله. این دسکتاپ tray نداره، برای همین ZedSecure کوچک شد. برای خروج اول قطع کن.</string>
+    <string name="tray_quit">خروج از Z Security</string>
+    <string name="tray_missing_minimized">هنوز وصله. این دسکتاپ tray نداره، برای همین Z Security کوچک شد. برای خروج اول قطع کن.</string>
     <string name="tray_missing_gnome">روی GNOME، افزونه‌ی AppIndicator آیکون tray رو اضافه می‌کنه.</string>
     <string name="option_none">هیچ‌کدام</string>
 
@@ -514,7 +518,7 @@
     <string name="title_pref_enable_local_proxy">فعال‌سازی پروکسی محلی</string>
     <string name="summary_pref_enable_local_proxy">بدون آن ورودی SOCKS وجود ندارد و به‌روزرسانی سابسکریپشن‌ها از پروکسی عبور نمی‌کند</string>
     <string name="title_pref_local_proxy_port">پورت پروکسی محلی</string>
-    <string name="toast_local_proxy_port_invalid">پورتی بین ۱۰۲۴ و ۶۵۵۳۴ انتخاب کنید که ZedSecure و اشتراک در شبکهٔ محلی از آن استفاده نمی‌کنند</string>
+    <string name="toast_local_proxy_port_invalid">پورتی بین ۱۰۲۴ و ۶۵۵۳۴ انتخاب کنید که Z Security و اشتراک در شبکهٔ محلی از آن استفاده نمی‌کنند</string>
     <string name="title_pref_proxy_sharing_enabled">اجازهٔ اتصال از شبکهٔ محلی</string>
     <string name="summary_pref_proxy_sharing_enabled">دستگاه‌های دیگر در همین شبکه با نام کاربری و رمز زیر می‌توانند از پروکسی استفاده کنند</string>
     <string name="title_pref_dynamic_socks_port">پورت تصادفی پروکسی محلی</string>
@@ -562,9 +566,9 @@
     <string name="settings_export">خروجی گرفتن از تنظیمات</string>
     <string name="settings_export_sum">همهٔ تنظیمات را در یک فایل ذخیره می‌کند تا به دستگاه دیگری ببرید. رمز اشتراک در شبکهٔ محلی هم در فایل هست.</string>
     <string name="settings_import">وارد کردن تنظیمات</string>
-    <string name="settings_import_sum">فایل تنظیماتی را که از ZedSecure گرفته شده بارگذاری می‌کند. کانفیگ‌ها و اشتراک‌ها تغییر نمی‌کنند.</string>
+    <string name="settings_import_sum">فایل تنظیماتی را که از Z Security گرفته شده بارگذاری می‌کند. کانفیگ‌ها و اشتراک‌ها تغییر نمی‌کنند.</string>
     <string name="settings_imported">تنظیمات وارد شد</string>
-    <string name="settings_import_invalid">این فایل پشتیبان تنظیمات ZedSecure نیست</string>
+    <string name="settings_import_invalid">این فایل پشتیبان تنظیمات Z Security نیست</string>
 
     <string name="notif_channel_name">وضعیت اتصال</string>
     <string name="notif_channel_desc">هنگام اتصال، تونل، سرعت و مدت زمان را زنده نشان می‌دهد</string>
@@ -727,8 +731,17 @@
     <string name="dns_prevent_fallback_off">اگر تونل شکست بخورد به DNS مستقیم برمی‌گردد (ممکن است نشت کند).</string>
     <string name="ssh_cipher_auto">خودکار (سریع‌ترین)</string>
     <string name="ssh_cipher_legacy">AES-128-CTR (قدیمی)</string>
+    <string name="chain_fallback">زنجیره‌ی جایگزین</string>
+    <string name="chain_fallback_sum">جایگزین خودکار Aether به Psiphon به Geph، پیش‌فرض روشن. بین موتورها fail-closed و هرگز مستقیم.</string>
     <string name="kill_switch">کیل‌سوییچ</string>
-    <string name="kill_switch_sum">اگر VPN قطع شد به‌جای نشت، همهٔ ترافیک را مسدود کن و خودکار دوباره وصل شو.</string>
+    <string name="aether_gool_nat64_note">این خروجی با روش gool + NAT64 خود هسته Aether (WARP-in-WARP) در کشور انتخابی می‌نشیند؛ پین TLS اجباری است و کشور خروجی قبل از اتصال بررسی می‌شود. اگر MASQUE ساده می‌خواهی، بالا صریح انتخابش کن.</string>
+    <string name="allow_screenshots">اجازه اسکرین‌شات</string>
+    <string name="allow_screenshots_sum">خاموش (پیش‌فرض): اسکرین‌شات، ضبط صفحه و پیش‌نمایش برنامه‌های اخیر مسدود است. روشن: می‌توانی از برنامه عکس بگیری؛ پروفایل‌ها، کلیدها و لاگ‌ها در عکس دیده می‌شوند. هر وقت خواستی دوباره خاموشش کن.</string>
+    <string name="ephemeral_mode">حالت اضطراری (بدون نوشتن روی حافظه)</string>
+    <string name="ephemeral_mode_sum">کلیدها، پروفایل‌ها و تنظیمات فقط در حافظه می‌مانند و با بستن برنامه از بین می‌روند. هیچ چیز تازه‌ای روی دیسک نوشته نمی‌شود.</string>
+    <string name="aether_utls">اندازه تکه‌های ClientHello</string>
+    <string name="aether_utls_note">uTLS اینجا کامل نیست: فقط GREASE + Fragment + ECH GREASE + اثر انگشت Chrome هسته است. این گزینه فقط اندازه تکه‌ها را عوض می‌کند؛ پروفایل Firefox وجود ندارد.</string>
+    <string name="kill_switch_sum">اگر VPN قطع شد به‌جای نشت، همهٔ ترافیک را مسدود کن و خودکار دوباره وصل شو. شامل IKEv2 (VPN سیستمی) نمی‌شود.</string>
     <string name="tor_bridges_title">پل‌ها</string>
     <string name="tor_bridges_browse_sum">مرور، پینگ و انتخاب پل‌ها</string>
     <string name="tor_bridges_hint">انتخاب کن کدام پل‌ها استفاده شوند، یا همه را انتخاب‌شده بگذار. پینگ نشان می‌دهد اولین گامِ هر پل در دسترس هست یا نه: رلهٔ مستقیم، یا endpointِ فرانتینگ یا broker برای Snowflake و meek.</string>
@@ -920,9 +933,9 @@
     <string name="update_checking">در حال بررسی…</string>
     <string name="update_up_to_date">آخرین نسخه را دارید</string>
     <string name="update_check_failed">بررسی به‌روزرسانی ناموفق بود</string>
-    <string name="rate_title">امتیاز به ZedSecure</string>
+    <string name="rate_title">امتیاز به Z Security</string>
     <string name="rate_summary">ثبت امتیاز و نظر در گوگل‌پلی</string>
-    <string name="rate_prompt_title">از ZedSecure راضی هستید؟</string>
+    <string name="rate_prompt_title">از Z Security راضی هستید؟</string>
     <string name="rate_prompt_body">یک امتیاز در گوگل‌پلی کمک می‌کند بقیه هم اپ را پیدا کنند.</string>
     <string name="rate_action_rate">امتیاز می‌دهم</string>
     <string name="rate_action_later">الان نه</string>
@@ -933,7 +946,7 @@
     <string name="personalize_upload_tile_sub">رنگ مستطیلی که پشت آن‌هاست</string>
     <string name="subs_ua_preset">یوزر ایجنت</string>
     <string name="subs_ua_v2rayng">v2rayNG (پیشنهادی)</string>
-    <string name="subs_ua_zedsecure">ZedSecure</string>
+    <string name="subs_ua_zedsecure">Z Security</string>
     <string name="subs_ua_custom">دلخواه</string>
     <string name="subs_ua_hint">خیلی از ارائه‌دهنده‌ها کانفیگ‌های JSON سفارشی خود را فقط به یوزر ایجنت v2rayNG می‌دهند و به بقیه لینک ساده می‌دهند.</string>
     <string name="subs_edit">ویرایش سابسکریپشن</string>
@@ -1001,8 +1014,8 @@
     <string name="add_group_subscription">سابسکریپشن</string>
 
     <string name="battery_opt_title">بهینه‌سازی باتری</string>
-    <string name="battery_opt_on">بهینه‌سازی باتری برای ZedSecure روشن است و می‌تواند تونل را در پس‌زمینه قطع کند. برای باز کردن فهرست سیستم و انتخاب «بهینه نشود» بزنید.</string>
-    <string name="battery_opt_off">ZedSecure مستثنا شده است. تونل برای صرفه‌جویی در باتری متوقف نمی‌شود.</string>
+    <string name="battery_opt_on">بهینه‌سازی باتری برای Z Security روشن است و می‌تواند تونل را در پس‌زمینه قطع کند. برای باز کردن فهرست سیستم و انتخاب «بهینه نشود» بزنید.</string>
+    <string name="battery_opt_off">Z Security مستثنا شده است. تونل برای صرفه‌جویی در باتری متوقف نمی‌شود.</string>
     <string name="chain_search">جست‌وجوی سرور</string>
     <string name="chain_search_clear">پاک کردن جست‌وجو</string>
     <string name="chain_group_xray">سرورهای Xray</string>
@@ -1076,7 +1089,7 @@
     <string name="privacy_subtitle">خلاصه. متن کامل آنلاین است.</string>
     <string name="privacy_headline">بدون حساب کاربری. بدون سرور ما. بدون آنالیتیکس.</string>
     <string name="privacy_client_title">یک کلاینت، نه سرویس VPN</string>
-    <string name="privacy_client_body">ZedSecure به سرورها، سابسکریپشن‌ها و شبکه‌هایی وصل می‌شود که خودت اضافه می‌کنی. هیچ‌کدام را ما اداره نمی‌کنیم و ترافیک تو هرگز به ما نمی‌رسد.</string>
+    <string name="privacy_client_body">Z Security به سرورها، سابسکریپشن‌ها و شبکه‌هایی وصل می‌شود که خودت اضافه می‌کنی. هیچ‌کدام را ما اداره نمی‌کنیم و ترافیک تو هرگز به ما نمی‌رسد.</string>
     <string name="privacy_device_title">روی دستگاه تو می‌ماند</string>
     <string name="privacy_device_body">کانفیگ‌ها، رمزها، تنظیمات، آمار و لاگ‌ها در فضای خصوصی اپ ذخیره می‌شوند و با حذف اپ پاک می‌شوند. کانفیگ‌های گاوصندوق با AES-256-GCM رمزنگاری می‌شوند.</string>
     <string name="privacy_nocollect_title">جمع‌آوری نمی‌شود</string>
@@ -1087,6 +1100,8 @@
     <string name="privacy_perm_body">پروکسی per-app فقط برای نمایش فهرست، اپ‌های نصب‌شده را می‌خواند. این کار روی خود دستگاه انجام می‌شود و هرگز ارسال نمی‌شود؛ فقط انتخاب تو ذخیره می‌شود.</string>
     <string name="privacy_deviceid_title">شناسهٔ دستگاه</string>
     <string name="privacy_deviceid_body">شناسه‌ای که در تنظیمات می‌بینی همان ANDROID_ID اندروید است. اپ هرگز آن را جایی نمی‌فرستد. فقط برای این است که اگر خودت خواستی، کسی بتواند یک کانفیگ قفل‌شده را به دستگاه تو محدود کند. سرورهای OpenConnect هم آن را نمی‌بینند؛ اگر سروری شناسهٔ دستگاه بخواهد، اپ یک شناسهٔ تصادفی می‌فرستد که فقط برای همان سرور ساخته شده.</string>
+    <string name="privacy_leak_title">تست نشت و Private DNS</string>
+    <string name="privacy_leak_body">وقتی VPN روشن است Private DNS اندروید را روی خودکار یا خاموش بگذارید؛ Private DNS دستی می‌تواند DNS را بیرون تونل ببرد. بعد از اتصال، نشت DNS و IPv6 و WebRTC را در ابزار جزئیات IP چک کنید؛ بعضی چک‌های اتصال اندروید حتی با lockdown هم می‌توانند از هر VPN رد شوند.</string>
     <string name="privacy_limits_title">محدودیت‌های صادقانه</string>
     <string name="privacy_limits_body">دستگاه روت‌شده یا آلوده هیچ تضمینی ندارد. حریم خصوصی تو به ارائه‌دهنده‌ای هم که انتخاب کرده‌ای بستگی دارد. VPN فقط محل خروج ترافیک را عوض می‌کند و تو را ناشناس نمی‌کند.</string>
     <string name="privacy_read_full">خواندن متن کامل</string>
@@ -1200,7 +1215,7 @@
     <string name="fault_transport_hint">سرور پاسخ داد، ولی نه با ترنسپورتی که این کانفیگ انتظار دارد. احتمالاً path، هدر host یا نام سرویس اشتباه است.</string>
     <string name="fault_unknown">اتصال ناموفق بود</string>
     <string name="fault_port_busy">پورت در حال استفاده است</string>
-    <string name="fault_port_busy_hint">برنامهٔ دیگری، یا نسخهٔ دیگری از ZedSecure، همین حالا از پورت پروکسی محلی استفاده می‌کند. آن را قطع کنید و دوباره امتحان کنید.</string>
+    <string name="fault_port_busy_hint">برنامهٔ دیگری، یا نسخهٔ دیگری از Z Security، همین حالا از پورت پروکسی محلی استفاده می‌کند. آن را قطع کنید و دوباره امتحان کنید.</string>
     <string name="fault_config">کانفیگ قابل خواندن نیست</string>
     <string name="fault_config_hint">هسته پیش از اتصال روی یکی از تنظیمات این کانفیگ متوقف شد. جزئیات پایین نشان می‌دهد کدام بخش. کانفیگ را دوباره وارد کنید یا اشتراکش را به‌روز کنید.</string>
     <string name="lan_share_connect_title">دستگاه‌های دیگر را به این آدرس وصل کنید</string>
@@ -1212,7 +1227,7 @@
     <string name="title_pref_lan_auth">نیاز به نام کاربری و رمز</string>
     <string name="summary_pref_lan_auth">اگر خاموش باشد، هر کسی در همین شبکه می‌تواند از پروکسی اشتراکی استفاده کند.</string>
     <string name="lan_share_no_auth">بدون نام کاربری و رمز</string>
-    <string name="toast_lan_port_invalid">پورتی بین ۱۰۲۴ و ۶۵۵۳۴ انتخاب کنید که خود ZedSecure از آن استفاده نمی‌کند</string>
+    <string name="toast_lan_port_invalid">پورتی بین ۱۰۲۴ و ۶۵۵۳۴ انتخاب کنید که خود Z Security از آن استفاده نمی‌کند</string>
     <string name="toast_lan_credential_required">اشتراک در شبکهٔ محلی هم نام کاربری لازم دارد و هم رمز</string>
     <string name="dns_prevent_fallback_always">همیشه فعال است. همهٔ resolverهای تونل‌های مبتنی بر DNS از داخل تونل عبور می‌کنند، پس هیچ پرس‌وجویی به شبکهٔ عادی شما برنمی‌گردد.</string>
     <string name="settings_sub_interval_hour">هر ساعت</string>
@@ -1266,7 +1281,7 @@
     <string name="auto_members">سرورها</string>
     <string name="auto_history">جابه‌جایی‌های اخیر</string>
     <string name="auto_how_title">خودکار چطور کار می‌کند</string>
-    <string name="auto_how_body">سریع‌ترین سرورِ گروه اتصال‌های تازه را حمل می‌کند. اگر پاسخ ندهد، اتصال‌هایش ظرف یکی‌دو ثانیه به سرور بعدی می‌روند. خودکار روی همان سرور می‌ماند تا سروری به‌وضوح سریع‌تر پیدا شود، پس آدرس شما پشت‌سرهم عوض نمی‌شود. خودکار از تنظیمات مسیریابی و DNS خودِ ZedSecure استفاده می‌کند، حتی برای کانفیگ‌های سفارشی.</string>
+    <string name="auto_how_body">سریع‌ترین سرورِ گروه اتصال‌های تازه را حمل می‌کند. اگر پاسخ ندهد، اتصال‌هایش ظرف یکی‌دو ثانیه به سرور بعدی می‌روند. خودکار روی همان سرور می‌ماند تا سروری به‌وضوح سریع‌تر پیدا شود، پس آدرس شما پشت‌سرهم عوض نمی‌شود. خودکار از تنظیمات مسیریابی و DNS خودِ Z Security استفاده می‌کند، حتی برای کانفیگ‌های سفارشی.</string>
     <string name="auto_ago_now">همین حالا</string>
     <string name="auto_ago_minutes">%1$s دقیقه پیش</string>
     <string name="auto_ago_hours">%1$s ساعت پیش</string>
@@ -1317,7 +1332,7 @@
     <string name="onb_next">بعدی</string>
     <string name="onb_back">قبلی</string>
     <string name="onb_theme_title">روشن یا تیره؟</string>
-    <string name="onb_theme_body">انتخاب کن ZedSecure چطور دیده شود. هر وقت خواستی در تنظیمات عوضش کن.</string>
+    <string name="onb_theme_body">انتخاب کن Z Security چطور دیده شود. هر وقت خواستی در تنظیمات عوضش کن.</string>
     <string name="onb_preset_title">یک پوسته انتخاب کن</string>
     <string name="onb_preset_body">یک ست رنگ آماده. بعداً همهٔ رنگ‌ها قابل تغییرند.</string>
     <string name="onb_preset_stock">پیش‌فرض</string>
@@ -1452,12 +1467,12 @@
     <string name="tour_settings_title">تنظیمات</string>
     <string name="tour_settings_body">بقیه‌ی تنظیمات در این تب است.</string>
     <string name="admin_password_title">رمز عبور مدیر سیستم</string>
-    <string name="admin_password_body">حالت TUN و OpenConnect به دسترسی مدیر سیستم نیاز دارند. رمزی را که برای sudo استفاده می‌کنید وارد کنید. در هر اجرای ZedSecure فقط یک‌بار پرسیده می‌شود، فقط به sudo داده می‌شود و ذخیره نمی‌شود.</string>
+    <string name="admin_password_body">حالت TUN و OpenConnect به دسترسی مدیر سیستم نیاز دارند. رمزی را که برای sudo استفاده می‌کنید وارد کنید. در هر اجرای Z Security فقط یک‌بار پرسیده می‌شود، فقط به sudo داده می‌شود و ذخیره نمی‌شود.</string>
     <string name="admin_password_label">رمز عبور</string>
     <string name="admin_password_wrong">رمز عبور اشتباه است. دوباره امتحان کنید.</string>
     <string name="admin_password_remember">روی این کامپیوتر دیگر نپرس</string>
     <string name="settings_admin_remember_title">به خاطر سپردن دسترسی مدیر</string>
-    <string name="settings_admin_remember_body">ZedSecure در هر اجرا یک‌بار رمز را می‌پرسد. با روشن کردن این گزینه روی این کامپیوتر دیگر نمی‌پرسد. این دسترسی فقط به ابزار تونل ZedSecure داده می‌شود و بعد از هر به‌روزرسانی یک‌بار دیگر پرسیده می‌شود.</string>
+    <string name="settings_admin_remember_body">Z Security در هر اجرا یک‌بار رمز را می‌پرسد. با روشن کردن این گزینه روی این کامپیوتر دیگر نمی‌پرسد. این دسترسی فقط به ابزار تونل Z Security داده می‌شود و بعد از هر به‌روزرسانی یک‌بار دیگر پرسیده می‌شود.</string>
     <string name="settings_admin_remember_failed">تغییر دسترسی مدیر انجام نشد</string>
     <string name="title_pref_rendering">رندر صفحه</string>
     <string name="rendering_auto">خودکار</string>
@@ -1468,7 +1483,7 @@
     <string name="rendering_sub_auto_nvidia">خودکار: رندر نرم‌افزاری، چون درایورهای NVIDIA قبل از ۵۵۵ زیر Wayland پنجره‌ای را که کارت گرافیک رسم می‌کند به‌هم‌ریخته و برفکی نشان می‌دهند. تغییرات بعد از اجرای دوباره اعمال می‌شوند.</string>
     <string name="rendering_sub_manual">تغییرات بعد از اجرای دوباره اعمال می‌شوند. اگر پنجره چشمک می‌زند، برفکی است یا متن ندارد، «نرم‌افزاری» را انتخاب کنید. می‌توانید برنامه را با --software-rendering یا --gpu-rendering هم اجرا کنید.</string>
     <string name="update_check_summary_github">جست‌وجوی نسخهٔ جدیدتر در گیت‌هاب</string>
-    <string name="rate_title_github">ZedSecure در گیت‌هاب</string>
+    <string name="rate_title_github">Z Security در گیت‌هاب</string>
     <string name="rate_summary_github">صفحهٔ پروژه را باز کنید تا ستاره بدهید، مشکلی را گزارش کنید یا کد را ببینید</string>
     <string name="settings_group_personal">شخصی‌سازی</string>
     <string name="settings_group_tools">ابزارها</string>
@@ -1477,7 +1492,7 @@
     <string name="settings_group_behaviour">فهرست‌ها</string>
     <string name="color_style_title">سبک رنگ</string>
     <string name="color_style_sub">یک پالت کامل از رنگ تأکیدی شما ساخته می‌شود</string>
-    <string name="color_style_zedsecure">ZedSecure</string>
+    <string name="color_style_zedsecure">Z Security</string>
     <string name="color_style_tonal">ملایم</string>
     <string name="color_style_vibrant">پرانرژی</string>
     <string name="color_style_expressive">اکسپرسیو</string>
@@ -1654,7 +1669,7 @@
     <string name="bento_net_change_title">ساخت دوباره هنگام تغییر شبکه</string>
     <string name="bento_net_change_sum">با جابه‌جایی بین وای‌فای و دیتا، تونل هم جابه‌جا می‌شود تا WireGuard و Hysteria قطع نشوند.</string>
     <string name="bento_proxy_auth_title">رمز روی پروکسی محلی</string>
-    <string name="bento_proxy_auth_sum">برنامه‌های دیگر گوشی نمی‌توانند از پورت SOCKS تونل استفاده کنند و با آن VPN را لو بدهند. حالت فقط پروکسی تغییری نمی‌کند.</string>
+    <string name="bento_proxy_auth_sum">همیشه روشن با توکن تصادفی تازه در هر شروع، در همه حالت‌ها از جمله فقط پروکسی. برنامه‌های دیگر گوشی بدون توکن نمی‌توانند از پورت SOCKS تونل استفاده کنند.</string>
     <string name="sb_snell_psk">کلید PSK</string>
     <string name="sb_snell_version">نسخهٔ Snell</string>
     <string name="sb_snell_obfs">مبهم‌سازی (obfs)</string>
@@ -2037,7 +2052,7 @@
     <string name="dnsscan_vpn_body">اسکن از داخل آن رد می‌شود و نتیجه‌ها مال شبکهٔ آن VPN است، نه شبکهٔ شما. قبل از اسکن خاموشش کنید.</string>
     <string name="mux_concurrency_note">Xray هر عدد از ۰ تا ۱۲۸ را ۱۲۸ در نظر می‌گیرد. برای تغییرش عددی بیشتر از ۱۲۸ بدهید، یا ‎-1 برای خاموش کردن ماکس TCP.</string>
     <string name="about_community">ارتباط با ما</string>
-    <string name="about_source_app">خود اپ ZedSecure</string>
+    <string name="about_source_app">خود اپ Z Security</string>
     <string name="about_license">مجوز</string>
     <string name="vault_list_title">کانفیگ‌های قفل‌دار (%1$d)</string>
     <string name="ssh_server_key">اثر انگشت کلید سرور (اختیاری)</string>
@@ -2052,7 +2067,7 @@
     <string name="ssh_saved_keys_count">تعداد سرورهای دارای کلید: %1$d</string>
     <string name="ssh_saved_keys_forget_title">همهٔ کلیدهای ذخیره‌شده فراموش شوند؟</string>
     <string name="ssh_saved_keys_forget_body">کلید هر سرور در اتصال بعدی دوباره ذخیره می‌شود.</string>
-    <string name="aether_add_title">WARP · هسته Aether</string>
+    <string name="aether_add_title">هسته Aether</string>
     <string name="aether_add_body">هسته Rust وارپ با MASQUE، WireGuard، وارپ‌در‌وارپ، اسکن endpoint و Zero Trust؛ جدا از پروفایل WARP روی Xray.</string>
     <string name="aether_protocol">پروتکل</string>
     <string name="aether_transport">حامل MASQUE</string>
@@ -2065,9 +2080,19 @@
     <string name="aether_perf_medium">متوسط</string>
     <string name="aether_perf_high">زیاد</string>
     <string name="aether_endpoint">endpoint ثابت (اختیاری، ip:port)</string>
+    <string name="aether_exit_country">کشور خروجی</string>
+    <string name="aether_exit_any_not_ir">هر کشوری غیر از ایران</string>
+    <string name="aether_exit_any">هر کشوری (بدون قفل)</string>
+    <string name="aether_exit_country_note">اتصال اول از سایفون خارج رد می‌شود و هسته کشور خروجی را مدام چک می‌کند. MASQUE با HTTP/3 لازم است؛ با WireGuard یا HTTP/2 کشور فقط چک می‌شود و هدایت نمی‌شود.</string>
+    <string name="aether_us_state">ایالت آمریکا (بهترین تلاش)</string>
+    <string name="aether_us_state_any">هر ایالتی</string>
+    <string name="aether_us_state_note">شهر — ایالت است؛ مثلاً آتلانتا شهرِ ایالت جورجیاست. ایالت قفل نمی‌شود و بهترین تلاش است: اپ یک بار برای شهر انتخابی دوباره تلاش می‌کند، ولی اگر خروجی سالم آمریکا در شهر دیگری آمد همان وصل می‌ماند و شهر واقعی خروجی نشان داده می‌شود؛ اتصال سالم آمریکا کشته نمی‌شود.</string>
+    <string name="aether_us_state_strict">ایالت سخت‌گیر: فقط همین شهر/ایالت، وگرنه وصل نشو</string>
     <string name="aether_outer_peer">پیر بیرونی WARP (اختیاری)</string>
     <string name="aether_inner_peer">پیر درونی WARP (اختیاری)</string>
     <string name="aether_quick_reconnect">اتصال دوباره سریع</string>
+    <string name="aether_tls_verify">تأیید گواهی گیت‌وی (پین‌کردن)</string>
+    <string name="aether_ech">ECH — پنهان‌کردن نام سرور (روی شبکه فیلترشده ممکن است وصل نشود)</string>
     <string name="aether_route_block">قوانین مسدودسازی مسیر (اختیاری)</string>
     <string name="aether_route_direct">قوانین مسیر مستقیم (اختیاری)</string>
     <string name="aether_zero_trust">Cloudflare Zero Trust (اختیاری)</string>
@@ -2077,4 +2102,25 @@
     <string name="aether_access_client_secret">رمز سرویس‌توکن (اختیاری)</string>
     <string name="aether_gateway">پروکسی Gateway</string>
     <string name="aether_log_level">سطح لاگ هسته</string>
+    <string name="geph_add_title">Geph (گف)</string>
+    <string name="geph_added">Geph اضافه شد</string>
+    <string name="geph_free_access">حساب رایگان</string>
+    <string name="geph_hint">با یک ضربه یک حساب رایگان Geph روی همین دستگاه ساخته می‌شود (هسته یک پازل اثبات کار حل می‌کند و ممکن است چند دقیقه طول بکشد) و به‌صورت حساب نصب می‌شود. یا سکرت حسابی را که دارید بچسبانید؛ قبل از ذخیره با Geph بررسی می‌شود و مهرشده نگه داشته می‌شود — دیگر هرگز نشان داده نمی‌شود.</string>
+    <string name="geph_first_run_note">در صورت وصل نشدن روی نت شما، برای اولین راه‌اندازی یک وی‌پی‌ان خارج از اپ روشن کنید</string>
+    <string name="geph_unavailable">هستهٔ Geph روی این دستگاه موجود نیست (فقط اندروید arm64).</string>
+    <string name="geph_current_exit">خروجی فعلی: %1$s</string>
+    <string name="geph_exit_label">کشور خروجی</string>
+    <string name="geph_exit_auto">خودکار</string>
+    <string name="geph_load_exits">بارگذاری فهرست خروجی‌ها</string>
+    <string name="geph_apply_exit">اعمال خروجی</string>
+    <string name="geph_registering">در حال ساخت حساب رایگان Geph… برنامه را باز نگه دارید.</string>
+    <string name="geph_working">در حال صحبت با Geph…</string>
+    <string name="geph_create_free">ساخت حساب رایگان Geph</string>
+    <string name="geph_create_new">ساخت یک حساب رایگان جدید به‌جای آن</string>
+    <string name="geph_secret_label">سکرت حساب</string>
+    <string name="geph_use_secret">بررسی سکرت و استفاده از آن</string>
+    <string name="geph_err_register">حساب رایگان ساخته نشد. اتصال را بررسی و دوباره تلاش کنید.</string>
+    <string name="geph_err_wrong_secret">Geph این سکرت را نمی‌شناسد. آن را بررسی و دوباره تلاش کنید.</string>
+    <string name="geph_err_unreachable">به Geph نرسیدیم. اتصال را بررسی و دوباره تلاش کنید.</string>
+    <string name="geph_err_no_exits">فهرست خروجی‌ها بارگذاری نشد. حالت خودکار هنوز کار می‌کند.</string>
 </resources>

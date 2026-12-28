@@ -16,8 +16,15 @@ object VpnManager {
         val totalUpload: Long = 0,
         val serverName: String? = null,
         val error: String? = null,
+        // Non-null while auto-fallback is switching engines:
+        // traffic is held by the kill-switch TUN, never direct.
+        val fallbackStage: String? = null,
 
         val sessionId: Int = 0,
+        // Exit country reported by the core itself (Psiphon
+        // ConnectedServerRegion); flag must not depend on a geo
+        // lookup through a weak tunnel. Cleared per session.
+        val exitCountry: String? = null,
     )
 
     private val _status = MutableStateFlow(Status())
@@ -30,6 +37,13 @@ object VpnManager {
     var deviceVpnProbe: () -> Boolean = { false }
 
     fun deviceVpnActive(): Boolean = runCatching { deviceVpnProbe() }.getOrDefault(false)
+
+    private val _openPerAppRequests = MutableStateFlow(0)
+    val openPerAppRequests: StateFlow<Int> = _openPerAppRequests.asStateFlow()
+
+    fun requestOpenPerApp() {
+        _openPerAppRequests.value += 1
+    }
 
     private val _activeKind = MutableStateFlow<String?>(null)
     val activeKind: StateFlow<String?> = _activeKind.asStateFlow()
@@ -75,8 +89,15 @@ object VpnManager {
 
     const val KIND_SINGBOX = "sing_box"
 
+    const val KIND_GEPH = "geph"
+
     fun onStarting(remark: String) {
         activeSocksPort = null
+        // Never let a previous session's kind leak into this one:
+        // the health probe routes on it, and a stale kind probes
+        // the wrong core. The starter sets the real kind before
+        // Connected (desktop leaves it null = unknown).
+        _activeKind.value = null
         _status.value = Status(
             state = ConnectionState.Connecting,
             serverName = remark,
@@ -90,11 +111,28 @@ object VpnManager {
         return true
     }
 
+    fun onExitCountry(country: String?) {
+        val code = country?.trim()?.uppercase()?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }
+        if (code != null && _status.value.exitCountry != code) {
+            _status.value = _status.value.copy(exitCountry = code)
+        }
+    }
+
     fun onConnected(remark: String?) {
         _status.value = _status.value.copy(
             state = ConnectionState.Connected,
             serverName = remark ?: _status.value.serverName,
             error = null,
+            fallbackStage = null,
+        )
+    }
+
+    /** Visual fail-closed indicator during engine switch. */
+    fun onFallback(stage: String) {
+        _status.value = _status.value.copy(
+            state = ConnectionState.Reconnecting,
+            error = null,
+            fallbackStage = stage,
         )
     }
 

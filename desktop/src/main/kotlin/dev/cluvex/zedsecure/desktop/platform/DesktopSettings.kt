@@ -56,8 +56,9 @@ class DesktopSettings(private val store: KeyValueStore) {
             stored
         }
         if (current != null && store.getString(DESIGN_KEY) != DESIGN_VERSION) {
-            val moved = if (current.appDesign == dev.cluvex.zedsecure.domain.model.AppDesign.Pixel || designWasPortal(raw)) {
-                current.copy(appDesign = dev.cluvex.zedsecure.domain.model.AppDesign.Bento)
+            // Noir-only migration, same as Android.
+            val moved = if (current.appDesign != dev.cluvex.zedsecure.domain.model.AppDesign.Noir || designWasPortal(raw)) {
+                current.copy(appDesign = dev.cluvex.zedsecure.domain.model.AppDesign.Noir)
             } else {
                 current
             }

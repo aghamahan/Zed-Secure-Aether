@@ -35,12 +35,18 @@ object LocalPorts {
 
     const val CHAIN_CARRIER = 10890
 
+    // Geph (geph5 core): clear of every port above (Aether is
+    // 10820/10821 here, unlike the fork's 10900 slot).
+    const val GEPH = 10940
+    const val GEPH_HTTP = 10941
+
     fun isInternal(port: Int): Boolean =
         port == XRAY_SOCKS || port == XRAY_HTTP || port == SNI_SPOOF || port == DESKTOP_METRICS ||
             port == AETHER_SOCKS || port == AETHER_HTTP ||
             port == PSIPHON_SOCKS || port == PSIPHON_HTTP || port == TOR_SOCKS || port == CHAIN_CARRIER ||
             port in SSH..SSH_MAX || port in DNS_TUNNEL..DNS_TUNNEL_MAX ||
-            port in MASTER_DNS..MASTER_DNS_MAX || port in SSH_OVER_DNS..SSH_OVER_DNS_MAX
+            port in MASTER_DNS..MASTER_DNS_MAX || port in SSH_OVER_DNS..SSH_OVER_DNS_MAX ||
+            port == GEPH || port == GEPH_HTTP
 
     fun localProxyPort(requested: Int): Int =
         rustBrainCall("settings_policy", "localProxyPort=$requested\nsocksPort=$LAN_SOCKS")

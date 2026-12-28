@@ -56,7 +56,13 @@ object HevTunCore {
                 tcpTimeoutSeconds = tcpTimeout,
                 udpTimeoutSeconds = udpTimeout,
             )
-            val file = File(context.filesDir, "hev-tunnel.yaml").apply { writeText(yaml) }
+            val file = File(context.filesDir, "hev-tunnel.yaml").apply {
+                // Owner-only: the yaml carries the session token.
+                delete(); createNewFile()
+                setReadable(false, false); setReadable(true, true)
+                setWritable(false, false); setWritable(true, true)
+                writeText(yaml)
+            }
             TProxyService.flowCheck = flowCheck
             running = TProxyService.TProxyStartService(file.absolutePath, fd)
             if (!running) Log.e(TAG, "hev refused to start")

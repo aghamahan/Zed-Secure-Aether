@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -63,7 +64,9 @@ private const val RingCount = 8
 private const val RingPeriod = 4.8
 private const val RingStep = 0.6
 private const val BreathPeriod = 1.3
-private const val FrameGapNanos = 33_000_000L
+// 20fps: the flag wave is slow, and every hero frame also invalidates
+// the dock backdrop blur, so 30fps cost far more than the dots alone.
+private const val FrameGapNanos = 50_000_000L
 private const val IdleGapNanos = 66_000_000L
 
 private fun frac(v: Double): Float = (v - floor(v)).toFloat()
@@ -103,6 +106,9 @@ internal fun NoirTunnelHero(
     val cornerDp = Noir.corner
     val interaction = remember { MutableInteractionSource() }
     var visible by remember { mutableStateOf(true) }
+    val windowSize = LocalWindowInfo.current.containerSize
+    val windowWidthPx = windowSize.width
+    val windowHeightPx = windowSize.height
     val throttled = LocalMotionBudget.current == MotionBudget.Throttled
     val busy = on || connecting
     val running = art && animate && !motion.reduced && visible && (busy || (scene && !throttled))
@@ -233,8 +239,12 @@ internal fun NoirTunnelHero(
             .fillMaxWidth()
             .height(height)
             .onGloballyPositioned { coords ->
+                // Intersect with the window, not just non-empty bounds:
+                // scrolled off-screen or mid page-transition the hero
+                // used to keep animating at full rate unseen.
                 val b = coords.boundsInWindow()
-                visible = b.width > 1f && b.height > 1f
+                visible = b.width > 1f && b.height > 1f &&
+                    b.bottom > 0f && b.top < windowHeightPx && b.right > 0f && b.left < windowWidthPx
             }
             .noirTilt(4f)
             .noirPress(interaction, 0.975f)

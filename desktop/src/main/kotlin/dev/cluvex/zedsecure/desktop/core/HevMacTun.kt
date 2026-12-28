@@ -31,7 +31,7 @@ class HevMacTun(
 
     override fun start(): Boolean {
         val up = MacTunHelper.upHev(workDir, hev, config(), dns(), bypass())
-        if (!up) MacTunHelper.lastLog().forEach { println("[hev] $it") }
+        if (!up) MacTunHelper.lastLog().forEach { println("[hev] " + dev.cluvex.zedsecure.core.LogBus.clean(it)) }
         return up
     }
 

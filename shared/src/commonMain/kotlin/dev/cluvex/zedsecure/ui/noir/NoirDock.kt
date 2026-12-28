@@ -85,7 +85,6 @@ import dev.cluvex.zedsecure.shared.resources.state_error
 import dev.cluvex.zedsecure.shared.resources.state_idle
 import dev.cluvex.zedsecure.shared.resources.state_reconnecting
 import dev.cluvex.zedsecure.ui.connection.ConnectionUiState
-import dev.cluvex.zedsecure.ui.glass.glassTabIcon
 import dev.cluvex.zedsecure.ui.home.serverFlagOf
 import dev.cluvex.zedsecure.ui.navigation.TopDestination
 import dev.cluvex.zedsecure.ui.onboarding.TourTargets
@@ -165,7 +164,11 @@ private fun Modifier.noirDockSurface(
     val line = colors.line2
     val shade = Color.Black.copy(alpha = 0.55f)
     return if (backdrop != null) {
-        val radius = (6f + 26f * blurStrength.coerceIn(0f, 1f)).dp
+        // Capped at 12dp: the surface above is already 76% opaque, so a
+        // wider blur is invisible but re-renders the whole backdrop on
+        // every frame the page underneath changes (scroll, transition,
+        // the 20fps hero), which was the page-switch lag.
+        val radius = (4f + 8f * blurStrength.coerceIn(0f, 1f)).dp
         val surface = colors.raised.copy(alpha = 0.76f)
         this
             .drawBackdrop(
@@ -526,7 +529,7 @@ private fun DockItem(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
-            glassTabIcon(dest),
+            noirTabIcon(dest),
             contentDescription = null,
             tint = tint,
             modifier = Modifier.size(if (showLabel) 20.dp else 22.dp),

@@ -100,9 +100,19 @@ object ImportedListeners {
             is JsonArray -> JsonArray(element.map(::hostsOnly))
             is JsonObject -> {
                 val entry = element.named(SING_BOX_LISTENER_KEYS)
-                entry.edit { key, value ->
+                val edited = entry.edit { key, value ->
                     val listen = (value as? JsonPrimitive)?.contentOrNull
                     if (key == "listen" && listen != null) JsonPrimitive(hostOnly(listen, entry.text("listen_port"))) else hostsOnly(value)
+                }
+                // A listener without an explicit listen address must not
+                // fall back to the core default; pin it to loopback.
+                if (edited is JsonObject && edited["listen"] == null &&
+                    edited.text("listen_port") != null && edited.text("type")?.lowercase() != "tun"
+                ) {
+                    closed += "0.0.0.0:" + edited.text("listen_port")
+                    JsonObject(edited + ("listen" to JsonPrimitive(LOOPBACK)))
+                } else {
+                    edited
                 }
             }
             else -> element

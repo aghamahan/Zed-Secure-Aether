@@ -75,7 +75,7 @@ data class AiSettings(
                     ),
                 )
                 SEALED_PREFIX + Base64.encode(sealed)
-            }.getOrDefault(plain)
+            }.getOrDefault("")
         }
 
         @OptIn(ExperimentalEncodingApi::class)

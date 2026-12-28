@@ -11,8 +11,9 @@ object DeepLinkBus {
     private val _pending = MutableStateFlow<Pending?>(null)
     val pending: StateFlow<Pending?> = _pending.asStateFlow()
 
+    // FIX: a second request never silently overwrites the first.
     fun request(request: DeepLinkRequest) {
-        _pending.value = Pending(request)
+        _pending.compareAndSet(null, Pending(request))
     }
 
     fun clear() {

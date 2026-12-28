@@ -40,12 +40,17 @@ class SshController(
     private var session: Session? = null
     private var server: ServerSocket? = null
     private val running = AtomicBoolean(false)
+    // FIX: bound concurrent SOCKS clients; half-open handshakes
+    // cannot exhaust threads/memory.
+    private val clientPermits = java.util.concurrent.Semaphore(64)
 
     val isRunning: Boolean get() = running.get() && session?.isConnected == true
 
     @Volatile var lastError: String? = null
 
+    @Synchronized
     fun start(): Int {
+        if (running.get()) stop()
         lastError = null
         return try {
             JSch.setConfig("CheckKexes", "")
@@ -176,6 +181,7 @@ class SshController(
         override fun remove(host: String?, type: String?, key: ByteArray?) = Unit
     }
 
+    @Synchronized
     fun stop() {
         running.set(false)
         runCatching { server?.close() }
@@ -200,7 +206,10 @@ class SshController(
                 Thread.sleep(minOf(1_000L, 20L shl failures))
                 continue
             }
-            Thread({ serveClient(client) }, "ssh-socks").apply { isDaemon = true }.start()
+            if (!clientPermits.tryAcquire()) { runCatching { client.close() }; continue }
+            Thread({
+                try { serveClient(client) } finally { clientPermits.release() }
+            }, "ssh-socks").apply { isDaemon = true }.start()
         }
     }
 
@@ -212,6 +221,8 @@ class SshController(
         try {
             client.use { socket ->
                 socket.tcpNoDelay = true
+                // FIX: handshake read timeout; cleared after connect.
+                socket.soTimeout = 10_000
                 val fromClient = socket.getInputStream()
                 val toClient = socket.getOutputStream()
                 val target = readConnectRequest(fromClient, toClient) ?: return
@@ -219,6 +230,7 @@ class SshController(
                     toClient.socksReply(REPLY_REFUSED)
                     return
                 }
+                socket.soTimeout = 0
                 toClient.socksReply(REPLY_SUCCEEDED)
                 splice(fromClient, toClient, tunnel)
             }

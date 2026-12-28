@@ -53,10 +53,22 @@ object AppBackup {
         profiles: List<VpnProfile>,
         activeId: String?,
     ): String = buildString {
+        // Geph is excluded: its account secret is sealed in the
+        // repository and must never travel in an export; a restored
+        // Geph profile without it would be a dead entry anyway.
+        val exportSubs = subscriptions.filterNot { it.isGeph }
+        val exportProfiles = profiles.filterNot { it.isGeph }
         append("{\"").append(MARK).append("\":").append(VERSION)
-        append(",\"settings\":").append(settingsJson.encodeToString(AppSettings.serializer(), settings))
-        append(",\"subscriptions\":").append(json.encodeToString(ListSerializer(Subscription.serializer()), subscriptions))
-        append(",\"profiles\":").append(json.encodeToString(ListSerializer(VpnProfile.serializer()), profiles))
+        // LAN password and AI credentials never travel in a
+        // backup file; profiles/subscriptions are the backup's
+        // purpose and the UI warns the file holds server keys.
+        val safeSettings = settings.copy(
+            socksPassword = "",
+            ai = dev.cluvex.zedsecure.domain.ai.AiSettings(),
+        )
+        append(",\"settings\":").append(settingsJson.encodeToString(AppSettings.serializer(), safeSettings))
+        append(",\"subscriptions\":").append(json.encodeToString(ListSerializer(Subscription.serializer()), exportSubs))
+        append(",\"profiles\":").append(json.encodeToString(ListSerializer(VpnProfile.serializer()), exportProfiles))
         if (activeId != null) append(",\"activeId\":").append(json.encodeToString(String.serializer(), activeId))
         append('}')
     }

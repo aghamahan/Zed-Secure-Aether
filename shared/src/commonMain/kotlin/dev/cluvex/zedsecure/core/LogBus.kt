@@ -6,14 +6,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-enum class LogSource { Xray, SingBox, Tor, Psiphon, DnsTunnel, MasterDns, Ssh, OpenConnect, Ikev2, SniSpoof, Tun, App }
+enum class LogSource { Xray, SingBox, Tor, Psiphon, Geph, DnsTunnel, MasterDns, Ssh, OpenConnect, Ikev2, SniSpoof, Tun, App }
 
 data class LogEntry(val time: Long, val source: LogSource, val level: Char, val text: String)
 
 object LogBus {
-    private const val CAPACITY = 3_000
+    // 1,000 lines is plenty for diagnosis; 3,000 made every append copy
+    // a 3k list and every log-panel filter scan 3k rows on the main
+    // thread, which showed up as UI lag while a core was chatty.
+    private const val CAPACITY = 1_000
 
-    private const val SLACK = 256
+    private const val SLACK = 128
 
     private val _entries = MutableStateFlow<List<LogEntry>>(emptyList())
     val entries: StateFlow<List<LogEntry>> = _entries.asStateFlow()
@@ -38,6 +41,7 @@ object LogBus {
         "sing-box", "SingBoxEngine" -> LogSource.SingBox
         "Tor", "TorController" -> LogSource.Tor
         "Psiphon" -> LogSource.Psiphon
+        "Geph" -> LogSource.Geph
         "DnsTunnel", "zeddns", "DesktopDns" -> LogSource.DnsTunnel
         "MasterDns", "MasterDnsController" -> LogSource.MasterDns
         "Ssh", "SSH" -> LogSource.Ssh
@@ -64,8 +68,10 @@ object LogBus {
 
     fun add(newEntries: List<LogEntry>) {
         if (newEntries.isEmpty()) return
+        // Defense in depth: clean here too, not only at call sites.
+        val cleaned = newEntries.map { it.copy(text = clean(it.text)) }
         _entries.update { prev ->
-            val incoming = newEntries.sortedBy { it.time }
+            val incoming = cleaned.sortedBy { it.time }
             val merged = if (prev.isEmpty() || incoming.first().time >= prev.last().time) {
                 prev + incoming
             } else {
@@ -90,7 +96,100 @@ object LogBus {
         return out
     }
 
-    fun clean(text: String): String = ansi.replace(text, "").trimEnd()
+    // Key names may carry a prefix (AETHER_ACCESS_TOKEN=) or be
+    // quoted JSON keys ("access_token":"..."). The key name stays
+    // for diagnosis, the value does not.
+    private val secretPair = Regex(
+        "(?i)([A-Za-z0-9_-]*(?:access[_-]?token|client[_-]?secret|service[_-]?token|password|passwd|passphrase|private[_-]?key|secret[_-]?key|pre[_-]?shared[_-]?key|psk|authorization|api[_-]?key|secret|token|cookie|session[_-]?id)[A-Za-z0-9_-]*)(\\s*[\"']?\\s*[:=]\\s*[\"']?)(\\S+)",
+    )
+
+    private val secretSpacePair = Regex(
+        "(?i)\\b(password|passwd|authorization|api[_-]?key)\\b(\\s+)(\\S+)",
+    )
+
+    private val shareLink = Regex(
+        "(?i)\\b(vless|vmess|trojan|ss|hysteria2?|tuic|masque|zedlink|wg|awg|wireguard|ssh|socks5?|https?)://[^\\s@]+@\\S+|\\b(vless|vmess|trojan|ss|hysteria2?|tuic|masque|zedlink|wg|awg|wireguard)://\\S+",
+    )
+
+    // Psiphon notices are JSON with escaped slashes (https:\/\/...),
+    // so the plain "://" check missed them and the Homepage secret
+    // survived. Match both spellings.
+    private val urlQuery = Regex("(?i)\\b(https?:(?:\\\\?/){2}[^\\s\"]+?)\\?[^\\s\"]*")
+
+    // The Psiphon Homepage URL carries its secret in the path/query;
+    // redact the whole URL, not just the query.
+    private val homepageUrl = Regex("(?i)https?:(?:\\\\?/){2}[^\\s\"]+")
+
+    private val uuid = Regex(
+        "(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b",
+    )
+
+    private val ipv4 = Regex("\\b(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\b")
+
+    private val bearer = Regex("(?i)\\b(Bearer)\\s+\\S+")
+
+    // Full and compressed IPv6. Times (12:34:56) and MAC addresses
+    // have too few groups / no "::" and are left alone.
+    private val ipv6 = Regex(
+        "(?i)\\b[0-9a-f]{0,4}(?::[0-9a-f]{0,4})*::[0-9a-f]{0,4}(?::[0-9a-f]{0,4})*\\b" +
+            "|\\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\\b",
+    )
+
+    private val deviceId = Regex(
+        "(?i)\\b(device[_-]?id|device[_-]?identifier|android[_-]?id)\\b(\\s*[:=]\\s*|\\s+)(\\S+)",
+    )
+
+    /**
+     * Strip ANSI and redact secrets before a line is stored or shown:
+     * core output is raw, and a token or key a core prints must not sit
+     * in the in-app log the user may share for support. The keyword
+     * pre-check keeps the regexes off the hot path for ordinary lines.
+     */
+    fun clean(text: String): String {
+        var out = ansi.replace(text, "").trimEnd()
+        val lower = out.lowercase()
+        // Bearer first: otherwise the pair regex eats the word
+        // "Bearer" as the authorization value and leaves the token.
+        if ("bearer" in lower) out = bearer.replace(out) { m -> "${m.groupValues[1]} •••" }
+        if ("token" in lower || "secret" in lower || "password" in lower || "passwd" in lower ||
+            "private" in lower || "authorization" in lower || "api" in lower ||
+            "cookie" in lower || "session" in lower || "psk" in lower || "passphrase" in lower
+        ) {
+            out = secretPair.replace(out) { m -> "${m.groupValues[1]}${m.groupValues[2]}•••" }
+            out = secretSpacePair.replace(out) { m -> "${m.groupValues[1]}${m.groupValues[2]}•••" }
+        }
+        if ("homepage" in lower) {
+            // Any URL on a Homepage line is the secret-bearing one.
+            out = homepageUrl.replace(out, "https://•••")
+        }
+        if ("://" in out || ":\\/\\/" in out) {
+            out = shareLink.replace(out) { m -> "${m.groupValues[1].ifEmpty { m.groupValues[2] }}://•••" }
+            // Homepage/diagnostic URLs carry secrets in the query.
+            if ("?" in out) out = urlQuery.replace(out) { m -> "${m.groupValues[1]}?•••" }
+        }
+        if ("-" in out) out = uuid.replace(out, "•••")
+        if (":" in out) {
+            out = ipv6.replace(out) { m ->
+                val v = m.value.lowercase()
+                if (v == "::1" || v.startsWith("fe80:") || v.startsWith("fc") || v.startsWith("fd")) m.value else "•••"
+            }
+        }
+        if ("device" in lower || "android_id" in lower) {
+            out = deviceId.replace(out) { m -> "${m.groupValues[1]}${m.groupValues[2]}•••" }
+        }
+        if ("." in out) {
+            // Public IPs identify the user/exit; loopback and RFC1918
+            // stay for local diagnosis.
+            out = ipv4.replace(out) { m ->
+                val a = m.groupValues[1].toInt()
+                val b = m.groupValues[2].toInt()
+                val local = a == 127 || a == 10 || (a == 192 && b == 168) ||
+                    (a == 172 && b in 16..31) || a == 0
+                if (local) m.value else "•••"
+            }
+        }
+        return out
+    }
 
     fun levelIn(text: String, fallback: Char = 'I'): Char {
         val t = text.uppercase()

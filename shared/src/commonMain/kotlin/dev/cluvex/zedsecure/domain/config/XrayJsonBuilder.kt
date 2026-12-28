@@ -242,6 +242,16 @@ object XrayJsonBuilder {
                 addJsonObject {
                     put("address", "127.0.0.1")
                     put("port", port)
+                    // 3.4.23: the managed core behind the front
+                    // requires the session token; present it.
+                    LocalProxyAuth.requireCurrent().let { c ->
+                        putJsonArray("users") {
+                            addJsonObject {
+                                put("user", c.user)
+                                put("pass", c.pass)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -608,6 +618,15 @@ object XrayJsonBuilder {
 
                     if (options.tunTraffic && !options.carrier) tunNoiseRules(TAG_SOCKS_IN).forEach { add(it) }
 
+                    if (options.blockDotPort853 && !options.carrier) {
+                        addJsonObject {
+                            put("type", "field")
+                            put("network", "tcp")
+                            put("port", "853")
+                            put("outboundTag", "block")
+                        }
+                    }
+
                     if (localDnsActive(options)) {
                         addJsonObject {
                             put("type", "field")
@@ -770,6 +789,10 @@ object XrayJsonBuilder {
         val engineFront: EngineFront? = null,
 
         val useSystemCa: Boolean = false,
+
+        // Block DoT (TCP 853) in tunnel routing while Android
+        // Private DNS is active, so it cannot bypass tunnel DNS.
+        val blockDotPort853: Boolean = false,
     )
 
     data class LanShare(
@@ -781,7 +804,7 @@ object XrayJsonBuilder {
         val http: Boolean = false,
     ) {
         val isUsable: Boolean
-            get() = (!auth || username.isNotBlank() && password.isNotBlank()) &&
+            get() = auth && username.isNotBlank() && password.length >= 16 &&
                 port in 1..65534 && !LocalPorts.isInternal(port) && !LocalPorts.isInternal(port + 1)
     }
 
@@ -789,8 +812,13 @@ object XrayJsonBuilder {
         val lan = options.lan?.takeIf { it.isUsable } ?: return emptyList()
         val ports = (taken as? JsonArray).orEmpty().mapNotNull { ((it as? JsonObject)?.get("port") as? JsonPrimitive)?.content?.trim() }
         return buildList {
-            if (lan.port.toString() !in ports) add(lanSocksInbound(lan, options))
-            if (options.appendHttpProxy && (lan.port + 1).toString() !in ports) add(lanHttpInbound(lan))
+            // Defense in depth: never emit an unauthenticated or
+            // weak-password LAN inbound, even if a caller bypasses
+            // SettingsBridge.lanShare().
+            if (lan.auth && lan.username.isNotBlank() && lan.password.length >= 16) {
+                if (lan.port.toString() !in ports) add(lanSocksInbound(lan, options))
+                if (options.appendHttpProxy && (lan.port + 1).toString() !in ports) add(lanHttpInbound(lan))
+            }
         }
     }
 
@@ -992,7 +1020,9 @@ object XrayJsonBuilder {
         val proxied = mutableListOf<String>()
         val blocked = mutableListOf<String>()
 
-        domestic += "${TAG_DOMESTIC_DNS}-base" to (lanDomains(options) + endpointHosts).distinct()
+        // 3.4.22: local names resolve direct only with explicit Bypass LAN;
+        // otherwise they must not leak to the direct resolver.
+        domestic += "${TAG_DOMESTIC_DNS}-base" to ((if (options.bypassLan) lanDomains(options) else emptyList()) + endpointHosts).distinct()
 
         rules.forEachIndexed { index, r ->
             if (r.domains.isEmpty()) return@forEachIndexed
@@ -2042,6 +2072,16 @@ private fun statsPolicy(slowUpstream: Boolean = false) = buildJsonObject {
                 addJsonObject {
                     put("address", "127.0.0.1")
                     put("port", port)
+                    // 3.4.23: carrier (native core or Xray carrier
+                    // inbound) requires the session token.
+                    LocalProxyAuth.requireCurrent().let { c ->
+                        putJsonArray("users") {
+                            addJsonObject {
+                                put("user", c.user)
+                                put("pass", c.pass)
+                            }
+                        }
+                    }
                 }
             }
         }

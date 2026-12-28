@@ -207,6 +207,17 @@ object SingBoxConfigs {
         val changes = buildMap<String, JsonElement> {
             if (device.stack.isNotBlank()) put("stack", JsonPrimitive(device.stack))
             if (device.strictRoute) put("strict_route", JsonPrimitive(true))
+            // Imported TUNs must also capture IPv6, or v6 traffic
+            // bypasses the tunnel entirely.
+            val addresses = (tun["address"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+            if (addresses.none { it.contains(':') }) {
+                put("address", buildJsonArray {
+                    addresses.forEach { add(JsonPrimitive(it)) }
+                    if (addresses.isEmpty()) add(JsonPrimitive("172.19.0.1/30"))
+                    add(JsonPrimitive("fdfe:dcba:9876::1/126"))
+                })
+            }
         }
         return if (changes.isEmpty()) tun else JsonObject(tun + changes)
     }

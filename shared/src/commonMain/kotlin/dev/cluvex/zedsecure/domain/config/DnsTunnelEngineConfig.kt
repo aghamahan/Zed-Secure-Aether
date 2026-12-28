@@ -9,7 +9,7 @@ import kotlinx.serialization.json.putJsonObject
 object DnsTunnelEngineConfig {
     data class Via(val address: String, val user: String = "", val pass: String = "")
 
-    fun build(profile: DnsTunnelProfile, listen: String, resolvers: String, via: Via? = null): String =
+    fun build(profile: DnsTunnelProfile, listen: String, resolvers: String, via: Via? = null, listenAuth: Via? = null): String =
         buildJsonObject {
             put("listen", listen)
             put("domain", profile.domain.trim())
@@ -24,6 +24,14 @@ object DnsTunnelEngineConfig {
                 putJsonObject("exitAuth") {
                     put("user", profile.socksUser)
                     put("pass", profile.socksPass)
+                }
+            }
+            // 3.4.23: local listener requires the session token;
+            // the core refuses to start without it.
+            if (listenAuth != null) {
+                putJsonObject("listenAuth") {
+                    put("user", listenAuth.user)
+                    put("pass", listenAuth.pass)
                 }
             }
             if (via != null) {

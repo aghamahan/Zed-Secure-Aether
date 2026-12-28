@@ -28,6 +28,16 @@ class ZedSecureApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         dev.cluvex.zedsecure.core.PlatformHttpGuard.install()
+        dev.cluvex.zedsecure.core.EphemeralMode.init(this)
+        runCatching {
+            val report = dev.cluvex.zedsecure.core.SecurityGuard.check(this)
+            if (report.unsafe) {
+                dev.cluvex.zedsecure.core.LogBus.append(
+                    "W/Security: unsafe device state (${report.reasons.joinToString()}); " +
+                        "sensitive features are disabled",
+                )
+            }
+        }
 
         container = AppContainer(this)
 

@@ -27,8 +27,18 @@ class AndroidTunnelTester : TunnelTester {
             val one = settings.copy(resolvers = resolver, resolverMode = DnsTunnelProfile.MODE_FANOUT)
             val port = ServerSocket(0).use { it.localPort }
             val start = System.nanoTime()
+            // 3.4.23: ephemeral token for this probe listener;
+            // the core refuses to start without listen auth.
+            val probeUser = "z" + java.util.UUID.randomUUID().toString().replace("-", "").take(11)
+            val probePass = java.util.UUID.randomUUID().toString().replace("-", "") +
+                java.util.UUID.randomUUID().toString().replace("-", "")
             val session = try {
-                zeddns.Zeddns.open(DnsTunnelEngineConfig.build(one, "127.0.0.1:$port", one.dnsAddress()))
+                zeddns.Zeddns.open(
+                    DnsTunnelEngineConfig.build(
+                        one, "127.0.0.1:$port", one.dnsAddress(),
+                        listenAuth = DnsTunnelEngineConfig.Via("", probeUser, probePass),
+                    ),
+                )
             } catch (e: Throwable) {
                 return@withContext TunnelProbe(ok = false, error = e.message ?: e.javaClass.simpleName)
             }
@@ -38,10 +48,15 @@ class AndroidTunnelTester : TunnelTester {
                     s.soTimeout = timeoutMs
                     val out = s.getOutputStream()
                     val inp = s.getInputStream()
-                    out.write(byteArrayOf(5, 1, 0))
+                    out.write(byteArrayOf(5, 1, 2))
                     out.flush()
                     val greet = readN(inp, 2)
-                    require(greet[0] == 5.toByte() && greet[1] == 0.toByte()) { "SOCKS greeting refused" }
+                    require(greet[0] == 5.toByte() && greet[1] == 2.toByte()) { "SOCKS greeting refused" }
+                    val u = probeUser.toByteArray(); val pw = probePass.toByteArray()
+                    out.write(byteArrayOf(1, u.size.toByte()) + u + byteArrayOf(pw.size.toByte()) + pw)
+                    out.flush()
+                    val authReply = readN(inp, 2)
+                    require(authReply[1] == 0.toByte()) { "SOCKS auth refused" }
                     val ssh = settings.sshEnabled && settings.sshHost.isNotBlank()
                     val target = if (ssh) Target(settings.sshHost, settings.sshPort, "") else targetOf(url)
                     val host = target.host.toByteArray()

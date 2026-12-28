@@ -232,7 +232,7 @@ class DesktopOpenConnect(
         }
         helper = process
         Thread {
-            runCatching { process.inputStream.bufferedReader().forEachLine { if (it.isNotBlank()) println("[$LABEL] $it") } }
+            runCatching { process.inputStream.bufferedReader().forEachLine { if (it.isNotBlank()) println("[$LABEL] ${dev.cluvex.zedsecure.core.LogBus.clean(it)}") } }
         }.apply { isDaemon = true; name = "oc-helper-output" }.start()
         return awaitReady(dir, process)
     }

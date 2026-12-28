@@ -68,6 +68,8 @@ object ZedLink {
 
         is ProfileSource.SingBox,
         is ProfileSource.SingBoxConfig,
+        // Account credentials are never shareable.
+        is ProfileSource.Geph,
         -> false
     }
 }

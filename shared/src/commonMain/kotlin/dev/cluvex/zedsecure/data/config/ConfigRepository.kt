@@ -40,6 +40,8 @@ import dev.cluvex.zedsecure.domain.config.ClashYaml
 import dev.cluvex.zedsecure.domain.config.SingBoxOnlyServers
 import dev.cluvex.zedsecure.domain.config.SubscriptionPreset
 import dev.cluvex.zedsecure.domain.config.Subscription
+import dev.cluvex.zedsecure.domain.config.GephProfile
+import dev.cluvex.zedsecure.domain.config.Ikev2Profile
 import dev.cluvex.zedsecure.domain.config.SubscriptionHeaders
 import dev.cluvex.zedsecure.domain.config.SubscriptionMeta
 import dev.cluvex.zedsecure.domain.config.SubscriptionParser
@@ -87,9 +89,11 @@ class ConfigRepository(private val store: KeyValueStore) {
     init {
         writer.launch {
             for (snapshot in profileWrites) runCatching { store.putString(KEY_PROFILES, json.encodeToString(snapshot)) }
+                .onFailure { LogBus.append("E/Servers profile save failed: ${it.javaClass.simpleName}") }
         }
         writer.launch {
             for (snapshot in subscriptionWrites) runCatching { store.putString(KEY_SUBS, json.encodeToString(snapshot)) }
+                .onFailure { LogBus.append("E/Servers subscription save failed: ${it.javaClass.simpleName}") }
         }
     }
 
@@ -374,7 +378,7 @@ class ConfigRepository(private val store: KeyValueStore) {
             }
             else -> throw IllegalArgumentException("not a sing-box profile")
         }.copy(lastPingMs = existing.lastPingMs, countryCode = existing.countryCode)
-        _profiles.value = _profiles.value.map { if (it.id == id) rebuilt else it }
+        _profiles.update { it.map { if (it.id == id) rebuilt else it } }
         persistProfiles()
         rebuilt
     }
@@ -434,7 +438,7 @@ class ConfigRepository(private val store: KeyValueStore) {
             subscriptionId = existing.subscriptionId,
         ).copy(lastPingMs = existing.lastPingMs, countryCode = existing.countryCode)
         rebuilt.toXrayConfigJson()
-        _profiles.value = _profiles.value.map { if (it.id == id) rebuilt else it }
+        _profiles.update { it.map { if (it.id == id) rebuilt else it } }
         persistProfiles()
         rebuilt
     }
@@ -490,6 +494,105 @@ class ConfigRepository(private val store: KeyValueStore) {
         persistProfiles()
         if (_activeId.value == null) setActive(profile.id)
         return profile
+    }
+
+    // ── Geph account ─────────────────────────────────────────────────
+    // One profile (exit pin only) under a KIND_GEPH subscription; the
+    // account secret is sealed in the store keyed by sub id and only
+    // the Android planner unseals it into the engine config. Direct
+    // only: the geph5 core has no upstream-proxy setting.
+
+    private fun gephSecretKey(subId: String) = "geph_secret_$subId"
+
+    private fun gephSubId(subId: String?): String? =
+        subId?.takeIf { it.isNotBlank() }
+            ?: _subscriptions.value.firstOrNull { it.isGeph }?.id
+
+    /** Saved Geph account secret for [subId] (or the Geph sub). */
+    fun storedGephSecret(subId: String?): String? {
+        val id = gephSubId(subId) ?: return null
+        val raw = store.getString(gephSecretKey(id)) ?: return null
+        // Never use a plaintext value: this app only ever writes the
+        // sealed form, so anything else is not ours to trust.
+        if (!raw.startsWith(Ikev2Profile.SEALED_PREFIX)) return null
+        return Ikev2Profile.openSecret(raw).takeIf { it.isNotBlank() }
+    }
+
+    /** Drop the saved Geph secret (account removed / replaced). */
+    fun clearGephSecret(subId: String?) {
+        val id = gephSubId(subId) ?: return
+        store.remove(gephSecretKey(id))
+    }
+
+    /**
+     * Install or refresh the Geph account: one profile carrying the
+     * exit pin from [settings] (its secret field is ignored here and
+     * stripped from the profile). [secret] null/blank keeps the
+     * stored secret (pin change / refresh); a fresh secret replaces
+     * it. Throws when neither exists — a Geph profile without an
+     * account must never be installed — and when sealing fails:
+     * [Ikev2Profile.sealSecret] falls back to plaintext on error, and
+     * a plaintext account secret must never be stored, so a sealed
+     * value without the zsx: prefix rejects the whole install
+     * before anything is mutated.
+     */
+    fun installGephSubscription(
+        settings: GephProfile,
+        secret: String? = null,
+        existingSubId: String? = null,
+    ): Subscription {
+        val existing = existingSubId?.let { id -> _subscriptions.value.firstOrNull { it.id == id } }
+            ?: _subscriptions.value.firstOrNull { it.isGeph }
+        val subId = existing?.id ?: newId()
+        val effectiveSecret = secret?.trim()?.takeIf { it.isNotBlank() }
+            ?: storedGephSecret(existing?.id)
+            ?: throw IllegalStateException("geph subscription: no account secret")
+        val sealed = Ikev2Profile.sealSecret(effectiveSecret)
+        if (!sealed.startsWith(Ikev2Profile.SEALED_PREFIX)) {
+            throw IllegalStateException("geph subscription: secret could not be sealed")
+        }
+        val previous = _profiles.value.filter { it.subscriptionId == subId }
+        val previousActive = previous.firstOrNull { it.id == _activeId.value }
+        val old = previous.firstOrNull()
+        val now = currentTimeMillis()
+        val built = VpnProfile.fromGeph(
+            settings = settings,
+            id = old?.id ?: newId(),
+            addedAt = old?.addedAt ?: now,
+            name = "Geph · ${settings.exitLabel}",
+            subscriptionId = subId,
+        ).copy(
+            lastPingMs = old?.lastPingMs,
+            bytesDown = old?.bytesDown ?: 0,
+            bytesUp = old?.bytesUp ?: 0,
+        )
+        val anchor = _profiles.value.indexOfFirst { it.subscriptionId == subId }
+        val rest = _profiles.value.filterNot { it.subscriptionId == subId }
+        _profiles.value = if (anchor < 0) rest + built
+            else rest.subList(0, anchor.coerceAtMost(rest.size)) + built +
+                rest.subList(anchor.coerceAtMost(rest.size), rest.size)
+        persistProfiles()
+        val sub = (existing ?: Subscription(
+            id = subId,
+            name = "Geph",
+            url = "geph://account",
+        )).copy(
+            name = "Geph",
+            url = "geph://account",
+            kind = Subscription.KIND_GEPH,
+            lastUpdated = now,
+            serverCount = 1,
+        )
+        _subscriptions.value = if (existing == null) _subscriptions.value + sub
+            else _subscriptions.value.map { if (it.id == subId) sub else it }
+        persistSubscriptions()
+        store.putString(gephSecretKey(subId), sealed)
+        if (previousActive != null && previousActive.id == built.id) {
+            setActive(built.id)
+        } else if (_activeId.value == null || profile(_activeId.value!!) == null) {
+            setActive(built.id)
+        }
+        return sub
     }
 
     fun addDnsTunnel(
@@ -1018,7 +1121,7 @@ class ConfigRepository(private val store: KeyValueStore) {
     }
 
     fun remove(id: String) {
-        _profiles.value = _profiles.value.filterNot { it.id == id }
+        _profiles.update { it.filterNot { it.id == id } }
 
         scrubChainMember(id)
         if (_activeId.value == id) setActive(_profiles.value.firstOrNull()?.id)
@@ -1059,7 +1162,7 @@ class ConfigRepository(private val store: KeyValueStore) {
     }
 
     fun removeAll(predicate: (VpnProfile) -> Boolean) {
-        _profiles.value = _profiles.value.filterNot(predicate)
+        _profiles.update { it.filterNot(predicate) }
         if (!activeExists()) {
             setActive(_profiles.value.firstOrNull()?.id)
         }
@@ -1088,7 +1191,7 @@ class ConfigRepository(private val store: KeyValueStore) {
 
     fun removeInvalid(): Int {
         val before = _profiles.value.size
-        _profiles.value = _profiles.value.filter { keepAsValid(it) }
+        _profiles.update { it.filter { keepAsValid(it) } }
         val removed = before - _profiles.value.size
         if (removed > 0) {
             if (!activeExists()) {
@@ -1115,13 +1218,14 @@ class ConfigRepository(private val store: KeyValueStore) {
     }
 
     fun sortByTestResults() {
-        _profiles.value = _profiles.value.sortedWith(
-            compareBy(
-                { it.isLocked },
-
-                { it.lastPingMs?.takeIf { ms -> ms > 0 } ?: Int.MAX_VALUE },
-            ),
-        )
+        _profiles.update { list ->
+            list.sortedWith(
+                compareBy(
+                    { it.isLocked },
+                    { it.lastPingMs?.takeIf { ms -> ms > 0 } ?: Int.MAX_VALUE },
+                ),
+            )
+        }
         persistProfiles()
     }
 
@@ -1130,7 +1234,11 @@ class ConfigRepository(private val store: KeyValueStore) {
 
     data class RestoreResult(val subscriptions: Int, val servers: Int)
 
-    fun restoreBackup(subscriptions: List<Subscription>, profiles: List<VpnProfile>, activeId: String?): RestoreResult {
+    fun restoreBackup(subscriptionsIn: List<Subscription>, profilesIn: List<VpnProfile>, activeId: String?): RestoreResult {
+        // Geph accounts never restore from a backup: the sealed
+        // secret is not in it, so the profile would be dead.
+        val subscriptions = subscriptionsIn.filterNot { it.isGeph }
+        val profiles = profilesIn.filterNot { it.isGeph }
         val subIds = _subscriptions.value.mapTo(HashSet()) { it.id }
         val subUrls = _subscriptions.value.mapNotNullTo(HashSet()) { it.url.trim().takeIf(String::isNotEmpty) }
         val presentFeeds = HashSet<String>()
@@ -1369,7 +1477,7 @@ class ConfigRepository(private val store: KeyValueStore) {
     fun removeAll(ids: Collection<String>) {
         val doomed = ids.toSet()
         if (doomed.isEmpty()) return
-        _profiles.value = _profiles.value.filterNot { it.id in doomed }
+        _profiles.update { it.filterNot { it.id in doomed } }
         doomed.forEach { scrubChainMember(it) }
         if (_activeId.value in doomed) setActive(_profiles.value.firstOrNull()?.id)
         persistProfiles()
@@ -1398,7 +1506,9 @@ class ConfigRepository(private val store: KeyValueStore) {
             if (it.id != id) it
             else it.copy(
                 name = trimmedName.ifEmpty { it.name },
-                url = trimmedUrl ?: it.url,
+                // A Geph account's url is a placeholder, not a feed:
+                // editing it must not turn the account into a fetch.
+                url = if (it.isGeph) it.url else trimmedUrl ?: it.url,
                 userAgent = trimmedUa,
                 preset = preset ?: it.preset,
             )
@@ -1411,7 +1521,8 @@ class ConfigRepository(private val store: KeyValueStore) {
     private fun subscriptionUrlIn(text: String): String? {
         val t = text.withoutFormatChars().trim()
         if (t.isEmpty() || t.any { it.isWhitespace() }) return null
-        return t.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+        // SECURITY FIX: plain-http subscriptions are never fetched.
+        return t.takeIf { it.startsWith("https://", true) }
     }
 
     private fun soleUrlIn(text: String): String? =
@@ -1490,8 +1601,10 @@ class ConfigRepository(private val store: KeyValueStore) {
     }
 
     fun removeSubscription(id: String, alsoRemoveServers: Boolean = true) {
-        _subscriptions.value = _subscriptions.value.filterNot { it.id == id }
+        _subscriptions.update { it.filterNot { it.id == id } }
         persistSubscriptions()
+        // The sealed Geph account secret belongs to the subscription.
+        store.remove(gephSecretKey(id))
         if (alsoRemoveServers) removeAll { it.subscriptionId == id }
     }
 
@@ -1517,7 +1630,18 @@ class ConfigRepository(private val store: KeyValueStore) {
             val sub = _subscriptions.value.firstOrNull { it.id == id }
                 ?: throw IllegalArgumentException("unknown subscription")
 
+            if (sub.isGeph) {
+                // No server list to re-fetch: the core fetches exits
+                // itself. Refresh just proves the sealed secret is
+                // still there and reinstalls the pin. The placeholder
+                // url is never fetched.
+                val profile = _profiles.value.firstOrNull { it.subscriptionId == sub.id }
+                val settings = profile?.gephSettings() ?: GephProfile()
+                return@runCatching installGephSubscription(settings, existingSubId = sub.id).serverCount
+            }
             if (sub.url.isBlank()) return@runCatching 0
+            // SECURITY FIX: legacy plain-http subscriptions fail closed.
+            require(sub.url.startsWith("https://", ignoreCase = true)) { "subscription URL must use https" }
             val primaryUa = resolveUa(sub.userAgent)
             val response = runCatching { fetch(sub.url, primaryUa) }
                 .getOrElse { throw SubscriptionUnreachableException(it) }
@@ -1666,7 +1790,7 @@ class ConfigRepository(private val store: KeyValueStore) {
     }
 
     fun dueSubscriptions(globalIntervalHours: Int, nowMs: Long = currentTimeMillis()): List<Subscription> =
-        _subscriptions.value.filter { SubscriptionSchedule.isDue(it, globalIntervalHours, nowMs) }
+        _subscriptions.value.filter { !it.isGeph && SubscriptionSchedule.isDue(it, globalIntervalHours, nowMs) }
 
     suspend fun updateDueSubscriptions(globalIntervalHours: Int): Int {
         var ok = 0
@@ -1678,7 +1802,7 @@ class ConfigRepository(private val store: KeyValueStore) {
 
     suspend fun updateAllSubscriptions(): Int {
         var total = 0
-        _subscriptions.value.filter { it.enabled }.forEach { sub ->
+        _subscriptions.value.filter { it.enabled && !it.isGeph }.forEach { sub ->
             updateSubscription(sub.id).onSuccess { total += it }
         }
         return total
@@ -1788,7 +1912,87 @@ class ConfigRepository(private val store: KeyValueStore) {
         val raw = store.getString(KEY_PROFILES) ?: return emptyList()
         val loaded = runCatching { json.decodeFromString<List<VpnProfile>>(raw) }.getOrElse { salvage(raw, it) }
             .filterNot { it.subscriptionId.startsWith(STAGING) }
-        return relabelCrossChains(repairOpenVpnType(loaded))
+        return relabelCrossChains(renameAetherDefaults(migrateAetherEmptyExit(migrateAetherTlsVerify(migrateAetherSafety(repairOpenVpnType(loaded))))))
+    }
+
+    /**
+     * The Aether profile used to be created with the default name
+     * "WARP · Aether"; it is just "Aether" now. Rename saved profiles
+     * that still carry the old default (and cross-chain names built
+     * from it) so existing installs follow without touching custom
+     * names.
+     */
+    private fun renameAetherDefaults(profiles: List<VpnProfile>): List<VpnProfile> =
+        profiles.map { profile ->
+            when {
+                profile.source is ProfileSource.Aether && profile.name == "WARP · Aether" ->
+                    profile.copy(name = "Aether")
+                profile.crossChainSettings() != null && profile.name.startsWith("WARP · Aether via ") ->
+                    profile.copy(name = "Aether via " + profile.name.removePrefix("WARP · Aether via "))
+                profile.crossChainSettings() != null && profile.name.endsWith(" via WARP · Aether") ->
+                    profile.copy(name = profile.name.removeSuffix(" via WARP · Aether") + " via Aether")
+                else -> profile
+            }
+        }
+
+    /**
+     * One-time: the Aether ECH switch used to be dead (never sent to
+     * the core) with a stored default of true, and the log level
+     * defaulted to info. Now that ECH is wired and fail-closed in the
+     * core, saved profiles keep the behaviour they actually had
+     * (ECH off, quieter log) until the user opts in from the sheet.
+     */
+    private fun migrateAetherSafety(profiles: List<VpnProfile>): List<VpnProfile> {
+        if (store.getBoolean(KEY_AETHER_SAFETY_V1, false)) return profiles
+        store.putBoolean(KEY_AETHER_SAFETY_V1, true)
+        return profiles.map { profile ->
+            val aether = (profile.source as? ProfileSource.Aether)?.settings ?: return@map profile
+            val fixed = aether.copy(
+                ech = false,
+                logLevel = if (aether.logLevel == "info") "warn" else aether.logLevel,
+            )
+            if (fixed == aether) profile else profile.copy(source = ProfileSource.Aether(fixed))
+        }
+    }
+
+    /**
+     * One-time: TLS pinning is no longer optional. A profile saved
+     * with tlsVerify=false (the old sheet toggle) is forced back on;
+     * the Rust env builder and the Kotlin fallback also ignore the
+     * stored value, so this is belt and braces, not the only guard.
+     */
+    private fun migrateAetherTlsVerify(profiles: List<VpnProfile>): List<VpnProfile> {
+        if (store.getBoolean(KEY_AETHER_TLS_VERIFY_V2, false)) return profiles
+        store.putBoolean(KEY_AETHER_TLS_VERIFY_V2, true)
+        return profiles.map { profile ->
+            val aether = (profile.source as? ProfileSource.Aether)?.settings ?: return@map profile
+            if (aether.tlsVerify) profile
+            else profile.copy(source = ProfileSource.Aether(aether.copy(tlsVerify = true)))
+        }
+    }
+
+    /**
+     * One-time (3.4.11): between 3.4.2 and 3.4.10 a new empty Aether
+     * profile silently defaulted to the "!IR" exit lock. That forced
+     * a Psiphon handshake helper and the core then rejected the
+     * direct Iranian exit, so the plain config that used to connect
+     * no longer did. Empty configs carrying only that default lock
+     * go back to no lock (direct Aether, as before); an explicit
+     * "!IR" chosen after this migration is kept, and country locks
+     * other than "!IR" are never touched.
+     */
+    private fun migrateAetherEmptyExit(profiles: List<VpnProfile>): List<VpnProfile> {
+        if (store.getBoolean(KEY_AETHER_EMPTY_EXIT_V1, false)) return profiles
+        store.putBoolean(KEY_AETHER_EMPTY_EXIT_V1, true)
+        return profiles.map { profile ->
+            val aether = (profile.source as? ProfileSource.Aether)?.settings ?: return@map profile
+            if (!dev.cluvex.zedsecure.domain.config.AetherProfile.isEmptyConfigWithDefaultExit(aether)) profile
+            else profile.copy(
+                source = ProfileSource.Aether(
+                    aether.copy(exitCountry = dev.cluvex.zedsecure.domain.config.AetherProfile.EXIT_ANY),
+                ),
+            )
+        }
     }
 
     private fun relabelCrossChains(profiles: List<VpnProfile>): List<VpnProfile> {
@@ -1831,7 +2035,14 @@ class ConfigRepository(private val store: KeyValueStore) {
 
     private fun loadSubscriptions(): List<Subscription> {
         val raw = store.getString(KEY_SUBS) ?: return emptyList()
-        return runCatching { json.decodeFromString<List<Subscription>>(raw) }.getOrDefault(emptyList())
+        return runCatching { json.decodeFromString<List<Subscription>>(raw) }
+            .onFailure {
+                // FIX: keep the raw corrupt payload for recovery instead
+                // of letting the next persist overwrite it with empty.
+                runCatching { store.putString(KEY_SUBS_UNREAD, raw) }
+                LogBus.append("E/Servers saved subscriptions could not be read: ${it.javaClass.simpleName}")
+            }
+            .getOrDefault(emptyList())
     }
 
     companion object {
@@ -1839,8 +2050,12 @@ class ConfigRepository(private val store: KeyValueStore) {
         private const val KEY_PROFILES = "profiles"
         private const val KEY_PROFILES_UNREAD = "profiles_unread"
         private const val KEY_SUBS = "subscriptions"
+        private const val KEY_SUBS_UNREAD = "subscriptions_unread"
         private const val KEY_ACTIVE = "active_id"
         private const val KEY_AUTO_PICK = "auto_pick:"
+        private const val KEY_AETHER_SAFETY_V1 = "aether_safety_v1"
+        private const val KEY_AETHER_TLS_VERIFY_V2 = "aether_tls_verify_v2"
+        private const val KEY_AETHER_EMPTY_EXIT_V1 = "aether_empty_exit_v1"
         private const val STAGING = "staging:"
 
         private const val EXTRA = "extra:"

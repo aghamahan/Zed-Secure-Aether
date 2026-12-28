@@ -8,6 +8,7 @@ import libv2ray.Libv2ray
 import java.io.File
 
 object XrayController {
+    private val startGeneration = java.util.concurrent.atomic.AtomicInteger(0)
     private const val TAG = "XrayController"
 
     private var controller: CoreController? = null
@@ -71,6 +72,7 @@ object XrayController {
         if (c.isRunning) stopQuietly(c)
         lastError = null
         return try {
+            Log.i(TAG, "core start generation=${startGeneration.incrementAndGet()}")
             c.startLoop(configJson, 0)
             c.isRunning
         } catch (e: Exception) {
@@ -118,6 +120,13 @@ object XrayController {
     fun measureDelayDetailed(url: String): dev.cluvex.zedsecure.core.CoreProbe.DelayOutcome {
         val c = ready()
             ?: return dev.cluvex.zedsecure.core.CoreProbe.DelayOutcome(-1L, null)
+        if (!runCatching { c.isRunning }.getOrDefault(false)) {
+            // Probing a core that never started must not look like a
+            // dead tunnel; name it so the fault is diagnosable.
+            return dev.cluvex.zedsecure.core.CoreProbe.DelayOutcome(
+                -1L, "xray core is not running in this session",
+            )
+        }
         return try {
             dev.cluvex.zedsecure.core.CoreProbe.DelayOutcome(c.measureDelay(url), null)
         } catch (e: Exception) {

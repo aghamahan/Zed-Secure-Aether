@@ -50,40 +50,22 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import dev.cluvex.zedsecure.domain.model.AppDesign
 import dev.cluvex.zedsecure.domain.model.AppSettings
-import dev.cluvex.zedsecure.domain.model.BentoDockLabels
-import dev.cluvex.zedsecure.domain.model.NavBarStyle
 import dev.cluvex.zedsecure.domain.model.NavTab
 import dev.cluvex.zedsecure.domain.model.NavTabs
 import dev.cluvex.zedsecure.domain.model.NoirPrefs
 import dev.cluvex.zedsecure.shared.resources.Res
-import dev.cluvex.zedsecure.shared.resources.bento_dock_autohide
-import dev.cluvex.zedsecure.shared.resources.glass_shrink
-import dev.cluvex.zedsecure.shared.resources.bento_dock_autohide_sum
-import dev.cluvex.zedsecure.shared.resources.bento_dock_labels_active
-import dev.cluvex.zedsecure.shared.resources.bento_dock_labels_always
-import dev.cluvex.zedsecure.shared.resources.bento_dock_labels_never
-import dev.cluvex.zedsecure.shared.resources.bento_dock_labels_title
 import dev.cluvex.zedsecure.shared.resources.bento_move_earlier
 import dev.cluvex.zedsecure.shared.resources.bento_move_later
 import dev.cluvex.zedsecure.shared.resources.ic_add
 import dev.cluvex.zedsecure.shared.resources.ic_drag_handle
 import dev.cluvex.zedsecure.shared.resources.ic_remove
-import dev.cluvex.zedsecure.shared.resources.nav_style_compact
-import dev.cluvex.zedsecure.shared.resources.nav_style_dock
-import dev.cluvex.zedsecure.shared.resources.nav_style_expressive
-import dev.cluvex.zedsecure.shared.resources.nav_style_floating
-import dev.cluvex.zedsecure.shared.resources.nav_style_full
-import dev.cluvex.zedsecure.shared.resources.nav_style_minimal
 import dev.cluvex.zedsecure.shared.resources.nav_style_title
-import dev.cluvex.zedsecure.shared.resources.nav_style_underline
 import dev.cluvex.zedsecure.shared.resources.navbar_add
 import dev.cluvex.zedsecure.shared.resources.navbar_count
 import dev.cluvex.zedsecure.shared.resources.navbar_fixed
 import dev.cluvex.zedsecure.shared.resources.navbar_page_sub
 import dev.cluvex.zedsecure.shared.resources.navbar_remove
-import dev.cluvex.zedsecure.shared.resources.navbar_style
 import dev.cluvex.zedsecure.shared.resources.navbar_tabs
 import dev.cluvex.zedsecure.shared.resources.noir_customize_dock
 import dev.cluvex.zedsecure.shared.resources.noir_customize_dock_autohide
@@ -92,9 +74,7 @@ import dev.cluvex.zedsecure.shared.resources.noir_customize_dock_labels
 import dev.cluvex.zedsecure.shared.resources.noir_customize_dock_labels_sub
 import dev.cluvex.zedsecure.shared.resources.noir_customize_status_pill
 import dev.cluvex.zedsecure.shared.resources.noir_customize_status_pill_sub
-import dev.cluvex.zedsecure.ui.bento.BentoDock
 import dev.cluvex.zedsecure.ui.navigation.TopDestination
-import dev.cluvex.zedsecure.ui.navigation.ZedNavBar
 import dev.cluvex.zedsecure.ui.noir.Noir
 import dev.cluvex.zedsecure.ui.noir.NoirSettingsDockPreview
 import dev.cluvex.zedsecure.ui.platform.LocalPlatform
@@ -120,18 +100,11 @@ fun NavBarSettingsPage(
     modifier: Modifier,
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
 ) {
-    val bento = settings.appDesign == AppDesign.Bento
-    val glass = settings.appDesign == AppDesign.Glass
-    val noir = settings.appDesign == AppDesign.Noir
     val perApp = LocalPlatform.current.supportsPerAppProxy
     val available = remember(perApp) { availableNavTabs(perApp) }
     val tabs = remember(settings.navTabs, available) { NavTabs.parse(settings.navTabs, available) }
-    val style = if (bento) settings.bento.navStyle else settings.navBarStyle
 
     fun saveTabs(next: List<NavTab>) = onUpdate { it.copy(navTabs = NavTabs.encode(next)) }
-    fun saveStyle(next: NavBarStyle) = onUpdate {
-        if (bento) it.copy(bento = it.bento.copy(navStyle = next)) else it.copy(navBarStyle = next)
-    }
 
     SettingsPageScaffold(
         title = stringResource(Res.string.nav_style_title),
@@ -140,7 +113,7 @@ fun NavBarSettingsPage(
         contentPadding = contentPadding,
         modifier = modifier,
     ) {
-        NavPreview(tabs.map { TopDestination.of(it) }, style, bento, glass, if (noir) settings.noir else null)
+        NavPreview(tabs.map { TopDestination.of(it) }, settings.noir)
 
         SettingsGroup(title = stringResource(Res.string.navbar_tabs)) {
             SettingsSegment {
@@ -171,128 +144,53 @@ fun NavBarSettingsPage(
             }
         }
 
-        if (glass) {
-            SettingsGroup(title = stringResource(Res.string.navbar_style)) {
-                SettingsSwitchRow(
-                    title = stringResource(Res.string.glass_shrink),
-                    checked = settings.glass.shrinkTabBar,
-                    onCheckedChange = { v -> onUpdate { it.copy(glass = it.glass.copy(shrinkTabBar = v)) } },
-                )
-            }
-        } else if (noir) {
-            SettingsGroup(title = stringResource(Res.string.noir_customize_dock)) {
-                SettingsSwitchRow(
-                    title = stringResource(Res.string.noir_customize_dock_labels),
-                    summary = stringResource(Res.string.noir_customize_dock_labels_sub),
-                    checked = settings.noir.dockLabels,
-                    onCheckedChange = { v -> onUpdate { it.copy(noir = it.noir.copy(dockLabels = v)) } },
-                )
-                SettingsSwitchRow(
-                    title = stringResource(Res.string.noir_customize_dock_autohide),
-                    summary = stringResource(Res.string.noir_customize_dock_autohide_sub),
-                    checked = settings.noir.dockAutoHide,
-                    onCheckedChange = { v -> onUpdate { it.copy(noir = it.noir.copy(dockAutoHide = v)) } },
-                )
-                SettingsSwitchRow(
-                    title = stringResource(Res.string.noir_customize_status_pill),
-                    summary = stringResource(Res.string.noir_customize_status_pill_sub),
-                    checked = settings.noir.statusPill,
-                    onCheckedChange = { v -> onUpdate { it.copy(noir = it.noir.copy(statusPill = v)) } },
-                )
-            }
-        } else SettingsGroup(title = stringResource(Res.string.navbar_style)) {
-            val styles = buildList {
-                if (bento) add(NavBarStyle.Dock to stringResource(Res.string.nav_style_dock))
-                add(NavBarStyle.FloatingPill to stringResource(Res.string.nav_style_floating))
-                add(NavBarStyle.CompactDock to stringResource(Res.string.nav_style_compact))
-                add(NavBarStyle.ExpressivePill to stringResource(Res.string.nav_style_expressive))
-                add(NavBarStyle.FullBar to stringResource(Res.string.nav_style_full))
-                add(NavBarStyle.Underline to stringResource(Res.string.nav_style_underline))
-                add(NavBarStyle.Minimal to stringResource(Res.string.nav_style_minimal))
-            }
-            SettingsListRow(
-                title = stringResource(Res.string.navbar_style),
-                options = styles,
-                selected = style,
-                onSelected = ::saveStyle,
+        SettingsGroup(title = stringResource(Res.string.noir_customize_dock)) {
+            SettingsSwitchRow(
+                title = stringResource(Res.string.noir_customize_dock_labels),
+                summary = stringResource(Res.string.noir_customize_dock_labels_sub),
+                checked = settings.noir.dockLabels,
+                onCheckedChange = { v -> onUpdate { it.copy(noir = it.noir.copy(dockLabels = v)) } },
             )
-            if (bento && style == NavBarStyle.Dock) {
-                SettingsChoiceRow(
-                    title = stringResource(Res.string.bento_dock_labels_title),
-                    summary = null,
-                    options = listOf(
-                        BentoDockLabels.Active to stringResource(Res.string.bento_dock_labels_active),
-                        BentoDockLabels.Always to stringResource(Res.string.bento_dock_labels_always),
-                        BentoDockLabels.Never to stringResource(Res.string.bento_dock_labels_never),
-                    ),
-                    selected = settings.bento.dockLabels,
-                    onSelected = { v -> onUpdate { it.copy(bento = it.bento.copy(dockLabels = v)) } },
-                )
-                SettingsSwitchRow(
-                    title = stringResource(Res.string.bento_dock_autohide),
-                    summary = stringResource(Res.string.bento_dock_autohide_sum),
-                    checked = settings.bento.dockAutoHide,
-                    onCheckedChange = { v -> onUpdate { it.copy(bento = it.bento.copy(dockAutoHide = v)) } },
-                )
-            }
+            SettingsSwitchRow(
+                title = stringResource(Res.string.noir_customize_dock_autohide),
+                summary = stringResource(Res.string.noir_customize_dock_autohide_sub),
+                checked = settings.noir.dockAutoHide,
+                onCheckedChange = { v -> onUpdate { it.copy(noir = it.noir.copy(dockAutoHide = v)) } },
+            )
+            SettingsSwitchRow(
+                title = stringResource(Res.string.noir_customize_status_pill),
+                summary = stringResource(Res.string.noir_customize_status_pill_sub),
+                checked = settings.noir.statusPill,
+                onCheckedChange = { v -> onUpdate { it.copy(noir = it.noir.copy(statusPill = v)) } },
+            )
         }
     }
 }
 
 @Composable
-private fun NavPreview(tabs: List<TopDestination>, style: NavBarStyle, bento: Boolean, glass: Boolean, noir: NoirPrefs?) {
+private fun NavPreview(tabs: List<TopDestination>, noir: NoirPrefs) {
     var current by remember(tabs) { mutableStateOf(tabs.first()) }
     if (current !in tabs) current = tabs.first()
-    if (noir != null) {
-        val c = Noir.colors
-        val shape = RoundedCornerShape(Noir.corner)
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .clip(shape)
-                .background(c.ground)
-                .border(1.dp, c.line, shape)
-                .consumeWindowInsets(WindowInsets.navigationBars)
-                .padding(vertical = 22.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            NoirSettingsDockPreview(
-                tabs = tabs,
-                current = current,
-                onSelect = { current = it },
-                labels = noir.dockLabels,
-                statusPill = noir.statusPill,
-            )
-        }
-        return
-    }
+    val c = Noir.colors
+    val shape = RoundedCornerShape(Noir.corner)
     Box(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(28.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .clip(shape)
+            .background(c.ground)
+            .border(1.dp, c.line, shape)
             .consumeWindowInsets(WindowInsets.navigationBars)
-            .padding(vertical = 18.dp),
+            .padding(vertical = 22.dp),
         contentAlignment = Alignment.Center,
     ) {
-        if (glass) {
-            dev.cluvex.zedsecure.ui.glass.GlassTabBar(
-                tabs = tabs,
-                current = current,
-                onSelect = { current = it },
-                backdrop = null,
-                minimized = false,
-                onExpand = {},
-                search = remember { dev.cluvex.zedsecure.ui.glass.GlassSearchState() },
-                onOpenSearch = {},
-            )
-        } else if (bento && style == NavBarStyle.Dock) {
-            BentoDock(tabs = tabs, current = current, onSelect = { current = it }, visible = true)
-        } else {
-            ZedNavBar(style = style, tabs = tabs, current = current, onSelect = { current = it })
-        }
+        NoirSettingsDockPreview(
+            tabs = tabs,
+            current = current,
+            onSelect = { current = it },
+            labels = noir.dockLabels,
+            statusPill = noir.statusPill,
+        )
     }
 }
 

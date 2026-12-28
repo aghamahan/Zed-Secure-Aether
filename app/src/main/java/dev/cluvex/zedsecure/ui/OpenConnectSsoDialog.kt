@@ -41,7 +41,21 @@ fun OpenConnectSsoDialog() {
                         WebView(ctx).apply {
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            @Suppress("DEPRECATION")
+                            settings.allowFileAccessFromFileURLs = false
+                            @Suppress("DEPRECATION")
+                            settings.allowUniversalAccessFromFileURLs = false
+                            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            settings.setGeolocationEnabled(false)
+                            settings.mediaPlaybackRequiresUserGesture = true
+                            settings.safeBrowsingEnabled = true
+                            settings.databaseEnabled = false
+                            settings.saveFormData = false
+                            settings.savePassword = false
+                            android.webkit.WebView.setWebContentsDebuggingEnabled(false)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                             webViewClient = object : WebViewClient() {
                                 override fun doUpdateVisitedHistory(v: WebView?, url: String?, reload: Boolean) {
                                     url?.let { report(it) }
@@ -55,12 +69,28 @@ fun OpenConnectSsoDialog() {
                                     v: WebView?,
                                     req: WebResourceRequest?,
                                 ): Boolean {
-                                    req?.url?.toString()?.let { report(it) }
+                                    val target = req?.url?.toString()
+                                    if (target != null && !target.startsWith("https://", ignoreCase = true)) return true
+                                    target?.let { report(it) }
                                     return false
                                 }
                             }
-                            loadUrl(loginUri)
+                            // SSO gateway must be https; never load cleartext/file URLs.
+                            if (loginUri.startsWith("https://", ignoreCase = true)) {
+                                loadUrl(loginUri)
+                            } else {
+                                SsoBus.cancel()
+                            }
                         }
+                    },
+                    onRelease = { webView ->
+                        // IdP session must not survive the dialog.
+                        webView.stopLoading()
+                        webView.clearHistory()
+                        webView.clearCache(true)
+                        CookieManager.getInstance().removeAllCookies(null)
+                        CookieManager.getInstance().flush()
+                        webView.destroy()
                     },
                 )
             }

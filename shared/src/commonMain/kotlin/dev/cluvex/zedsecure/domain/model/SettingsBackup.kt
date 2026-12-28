@@ -22,13 +22,26 @@ object SettingsBackup {
         JsonObject.serializer(),
         buildJsonObject {
             put(MARK, VERSION)
-            put("settings", json.encodeToJsonElement(AppSettings.serializer(), settings))
+            put(
+                "settings",
+                json.encodeToJsonElement(
+                    AppSettings.serializer(),
+                    // Plain export must never carry secrets.
+                    settings.copy(
+                        socksPassword = "",
+                        torOwnBridges = "",
+                        ai = settings.ai.copy(sealedKeys = emptyMap()),
+                    ),
+                ),
+            )
         },
     )
 
     fun read(text: String): AppSettings? = runCatching {
         val root = json.parseToJsonElement(text).jsonObject
         val body = root["settings"]?.takeIf { root.containsKey(MARK) } ?: return null
-        json.decodeFromJsonElement(AppSettings.serializer(), body)
+        // Noir is the only design; a backup naming an old one
+        // restores as Noir instead of reviving a removed UI.
+        json.decodeFromJsonElement(AppSettings.serializer(), body).copy(appDesign = AppDesign.Noir)
     }.getOrNull()
 }

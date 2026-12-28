@@ -100,8 +100,6 @@ import dev.cluvex.zedsecure.domain.model.NoirAccent
 import dev.cluvex.zedsecure.domain.model.NoirPrefs
 import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.*
-import dev.cluvex.zedsecure.ui.glass.GlassIcons
-import dev.cluvex.zedsecure.ui.glass.glassTabIcon
 import dev.cluvex.zedsecure.ui.navigation.TopDestination
 import dev.cluvex.zedsecure.ui.platform.appVerticalScroll
 import dev.cluvex.zedsecure.ui.settings.SettingsArt
@@ -123,39 +121,39 @@ private class NoirSettingsLook(val icon: ImageVector, val tone: NoirSettingsTone
 
 private fun noirSettingsLook(key: String): NoirSettingsLook? {
     val icon = when (key) {
-        "support" -> GlassIcons.Heart
-        "appearance" -> GlassIcons.Palette
-        "mode" -> GlassIcons.Shield
-        "monitor" -> GlassIcons.Waveform
-        "ai" -> GlassIcons.Sparkles
-        "tour" -> GlassIcons.Compass
-        "routing" -> GlassIcons.Routing
-        "setup" -> GlassIcons.Wand
-        "per-app" -> GlassIcons.Apps
-        "assets" -> GlassIcons.Archive
-        "dns" -> GlassIcons.Globe
-        "tor" -> GlassIcons.Layers
-        "ssh" -> GlassIcons.Code
-        "vpn" -> GlassIcons.LockShield
-        "core" -> GlassIcons.Chip
-        "mux" -> GlassIcons.Merge
-        "fragment" -> GlassIcons.Scissors
-        "sing-box" -> GlassIcons.Box
-        "observatory" -> GlassIcons.Antenna
-        "advanced" -> GlassIcons.Sliders
-        "map" -> GlassIcons.MapFill
-        "vault" -> GlassIcons.Lock
-        "speed-test" -> GlassIcons.Gauge
-        "scanner" -> GlassIcons.Scope
-        "update" -> GlassIcons.Sync
-        "rate" -> GlassIcons.Star
-        "privacy" -> GlassIcons.Hand
-        "about" -> GlassIcons.Info
-        "telegram" -> GlassIcons.Link
-        "github" -> GlassIcons.Code
-        "license" -> GlassIcons.Doc
-        "app-source" -> GlassIcons.Globe
-        "dock" -> GlassIcons.Dock
+        "support" -> NoirIcons.Heart
+        "appearance" -> NoirIcons.Palette
+        "mode" -> NoirIcons.Shield
+        "monitor" -> NoirIcons.Waveform
+        "ai" -> NoirIcons.Sparkles
+        "tour" -> NoirIcons.Compass
+        "routing" -> NoirIcons.Routing
+        "setup" -> NoirIcons.Wand
+        "per-app" -> NoirIcons.Apps
+        "assets" -> NoirIcons.Archive
+        "dns" -> NoirIcons.Globe
+        "tor" -> NoirIcons.Layers
+        "ssh" -> NoirIcons.Code
+        "vpn" -> NoirIcons.LockShield
+        "core" -> NoirIcons.Chip
+        "mux" -> NoirIcons.Merge
+        "fragment" -> NoirIcons.Scissors
+        "sing-box" -> NoirIcons.Box
+        "observatory" -> NoirIcons.Antenna
+        "advanced" -> NoirIcons.Sliders
+        "map" -> NoirIcons.MapFill
+        "vault" -> NoirIcons.Lock
+        "speed-test" -> NoirIcons.Gauge
+        "scanner" -> NoirIcons.Scope
+        "update" -> NoirIcons.Sync
+        "rate" -> NoirIcons.Star
+        "privacy" -> NoirIcons.Hand
+        "about" -> NoirIcons.Info
+        "telegram" -> NoirIcons.Link
+        "github" -> NoirIcons.Code
+        "license" -> NoirIcons.Doc
+        "app-source" -> NoirIcons.Globe
+        "dock" -> NoirIcons.Dock
         else -> return null
     }
     val tone = when (key) {
@@ -344,7 +342,7 @@ internal fun Modifier.noirSettingsClick(enabled: Boolean = true, role: Role = Ro
 
 @Composable
 internal fun NoirSettingsChevron(tint: Color = Noir.colors.text3) {
-    Icon(GlassIcons.ChevronRight, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
+    Icon(NoirIcons.ChevronRight, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
 }
 
 @Composable
@@ -517,7 +515,7 @@ internal fun NoirSettingsEditRow(
             enabled = enabled,
             modifier = Modifier.noirSettingsClick(enabled) { editing = true },
             trailing = {
-                Icon(GlassIcons.Pencil, contentDescription = null, tint = c.text3, modifier = Modifier.size(16.dp))
+                Icon(NoirIcons.Pencil, contentDescription = null, tint = c.text3, modifier = Modifier.size(16.dp))
             },
             descriptionColor = if (value.isEmpty()) c.text3 else c.text2,
         )
@@ -636,7 +634,7 @@ internal fun <T> NoirSettingsListRow(
             enabled = enabled,
             modifier = Modifier.noirSettingsClick(enabled) { open = true },
             trailing = {
-                Icon(GlassIcons.UpDown, contentDescription = null, tint = c.text3, modifier = Modifier.size(width = 12.dp, height = 15.dp))
+                Icon(NoirIcons.UpDown, contentDescription = null, tint = c.text3, modifier = Modifier.size(width = 12.dp, height = 15.dp))
             },
             descriptionColor = c.accent,
         )
@@ -685,7 +683,7 @@ private fun NoirSettingsOption(label: String, selected: Boolean, onClick: () -> 
         )
         if (selected) {
             Spacer(Modifier.width(12.dp))
-            Icon(GlassIcons.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+            Icon(NoirIcons.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -755,7 +753,7 @@ internal fun NoirSettingsInfoRow(title: String, body: String) {
             Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 14.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            Icon(GlassIcons.Info, contentDescription = null, tint = c.text3, modifier = Modifier.padding(top = 2.dp).size(16.dp))
+            Icon(NoirIcons.Info, contentDescription = null, tint = c.text3, modifier = Modifier.padding(top = 2.dp).size(16.dp))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, style = NoirType.label(14.sp), color = c.text)
@@ -1013,7 +1011,7 @@ private fun NoirSettingsDockItem(
             .padding(horizontal = 10.dp, vertical = if (labels) 7.dp else 11.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(glassTabIcon(tab), contentDescription = null, tint = fg, modifier = Modifier.size(19.dp))
+        Icon(noirTabIcon(tab), contentDescription = null, tint = fg, modifier = Modifier.size(19.dp))
         if (labels) {
             Spacer(Modifier.height(3.dp))
             Text(label, style = NoirType.caption(10.sp), color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -75,6 +75,16 @@ fun DeepLinkImportHost(repository: ConfigRepository, onImported: () -> Unit) {
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (preview.insecure) {
+                    // SECURITY FIX: red warning before importing a
+                    // config that skips certificate verification.
+                    Text(
+                        stringResource(Res.string.manual_allow_insecure),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 if (request is DeepLinkRequest.Subscription) {
                     Text(
                         request.url,

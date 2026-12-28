@@ -102,7 +102,14 @@ class MasterDnsController(
             val configFile = File(dir, "client_config.toml")
             val resolversFile = File(dir, "client_resolvers.txt")
             val logFile = File(dir, "client.log")
-            configFile.writeText(effective.copy(listenPort = port).toToml(listenHost))
+            val auth = dev.cluvex.zedsecure.domain.config.LocalProxyAuth.requireCurrent()
+            // Owner-only before the session token lands in the file.
+            configFile.delete(); configFile.createNewFile()
+            configFile.setReadable(false, false); configFile.setReadable(true, true)
+            configFile.setWritable(false, false); configFile.setWritable(true, true)
+            configFile.writeText(
+                effective.copy(listenPort = port).toToml(listenHost, auth.user, auth.pass),
+            )
             resolversFile.writeText(effective.resolversText())
             runCatching { logFile.delete() }
 
@@ -119,6 +126,7 @@ class MasterDnsController(
             failure = Failure.Other(e.message ?: e.toString())
             Log.e(TAG, "MasterDNS start failed", e)
             runCatching { masterdns.Masterdns.stop() }
+            runCatching { File(File(filesDir, "masterdns"), "client_config.toml").delete() }
             stopLogTail()
             started = false
             -1
@@ -169,6 +177,8 @@ class MasterDnsController(
         stopLogTail()
 
         runCatching { masterdns.Masterdns.stop() }
+        // The config carries the session token; do not leave it on disk.
+        runCatching { File(File(filesDir, "masterdns"), "client_config.toml").delete() }
         started = false
         ready = false
         lastProbeAt = 0L
@@ -211,7 +221,7 @@ class MasterDnsController(
     }
 
     private fun mirrorNote(message: String) {
-        InAppLog.write('I', LOG_TAG, message, null, android.os.Process.myPid())
+        InAppLog.write('I', LOG_TAG, LogBus.clean(message), null, android.os.Process.myPid())
     }
 
     private fun resolveResolverHosts(p: MasterDnsProfile): MasterDnsProfile {
@@ -266,7 +276,7 @@ class MasterDnsController(
             else -> 'I'
         }
         val message = m?.groupValues?.get(2) ?: line
-        InAppLog.write(level, LOG_TAG, message, null, pid)
+        InAppLog.write(level, LOG_TAG, LogBus.clean(message), null, pid)
         track(level, message)
     }
 

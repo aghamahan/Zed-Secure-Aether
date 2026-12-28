@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
         get() = (application as ZedSecureApp).container.settingsRepository
 
     private var pendingStart: StartPlanner.Plan.Start? = null
+    private var pendingStartRemark: String? = null
 
     private val planner by lazy { StartPlanner(this) }
 
@@ -59,6 +60,17 @@ class MainActivity : ComponentActivity() {
             pendingStart = null
             if (result.resultCode == RESULT_OK && start != null) {
                 AndroidVpn.start(this, start.configJson, start.remark, start.socksPort, start.kind, start.engine)
+            } else if (result.resultCode == RESULT_OK && pendingStartRemark != null) {
+                // FIX: process died during the permission dialog;
+                // rebuild the plan for the saved profile instead of
+                // silently dropping the granted start.
+                pendingStartRemark = null
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val plan = planner.planActive(allowProxyOnly = true)
+                    if (plan is StartPlanner.Plan.Start) {
+                        AndroidVpn.start(this@MainActivity, plan.configJson, plan.remark, plan.socksPort, plan.kind, plan.engine)
+                    }
+                }
             } else if (result.resultCode != RESULT_OK) {
                 toast(getString(R.string.vpn_permission_denied))
             }
@@ -290,8 +302,64 @@ class MainActivity : ComponentActivity() {
         VaultImportBus.request(bytes, meta)
     }
 
+    /** FLAG_SECURE on = screenshots blocked (default); off only
+     *  when the user allowed screenshots in settings. */
+    private fun applyScreenshotPolicy(allowScreenshots: Boolean) {
+        if (allowScreenshots) {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("pending_start_remark", pendingStartRemark)
+        outState.putString("pending_ikev2_remark", pendingIkev2Remark)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingStartRemark = savedInstanceState?.getString("pending_start_remark")
+        pendingIkev2Remark = savedInstanceState?.getString("pending_ikev2_remark")
+        // The whole UI can show profiles, keys and logs; block
+        // screenshots, screen recording and recents thumbnails
+        // unless the user allowed screenshots in settings
+        // (3.4.17, default blocked). Applied live below whenever
+        // the setting changes, no restart needed.
+        applyScreenshotPolicy(settingsRepository.settings.value.allowScreenshots)
+        lifecycleScope.launch {
+            settingsRepository.settings.collect {
+                applyScreenshotPolicy(it.allowScreenshots)
+            }
+        }
+        window.decorView.filterTouchesWhenObscured = true
+        // The Geph sheet's core actions (shared UI has no Context):
+        // free-account registration, the broker exit list and secret
+        // validation, all through a temporary dry-run query engine.
+        dev.cluvex.zedsecure.platform.GephBridge.isSupported = {
+            dev.cluvex.zedsecure.core.GephController.isSupported(this@MainActivity)
+        }
+        dev.cluvex.zedsecure.platform.GephBridge.register = { onProgress ->
+            dev.cluvex.zedsecure.core.GephController.registerFreeAccount(
+                this@MainActivity,
+                onProgress = onProgress,
+            )
+        }
+        dev.cluvex.zedsecure.platform.GephBridge.fetchExits = {
+            dev.cluvex.zedsecure.core.GephController.fetchExits(this@MainActivity)
+        }
+        dev.cluvex.zedsecure.platform.GephBridge.validateSecret = { secret ->
+            when (val check = dev.cluvex.zedsecure.core.GephController
+                .validateSecret(this@MainActivity, secret)) {
+                is dev.cluvex.zedsecure.core.GephController.SecretCheck.Valid ->
+                    dev.cluvex.zedsecure.platform.GephSecretCheck.Valid(check.account)
+                is dev.cluvex.zedsecure.core.GephController.SecretCheck.WrongSecret ->
+                    dev.cluvex.zedsecure.platform.GephSecretCheck.WrongSecret
+                is dev.cluvex.zedsecure.core.GephController.SecretCheck.Unreachable ->
+                    dev.cluvex.zedsecure.platform.GephSecretCheck.Unreachable(check.reason)
+            }
+        }
         dev.cluvex.zedsecure.core.Ikev2CertBridgeAndroid.install(this)
         dev.cluvex.zedsecure.core.CertImportAndroid.installer = ::installCredential
         dev.cluvex.zedsecure.core.CertImportAndroid.install()
@@ -331,8 +399,6 @@ class MainActivity : ComponentActivity() {
                 colorStyle = settings.colorStyle,
                 colorContrast = settings.colorContrast,
                 design = settings.appDesign,
-                bento = settings.bento,
-                glass = settings.glass,
                 noir = settings.noir,
                 reduceMotion = settings.reduceMotion,
                 animateColors = !settings.reduceMotion,
@@ -401,9 +467,15 @@ class MainActivity : ComponentActivity() {
 
     private val switchSettleMs = 350L
 
+    private var switchJob: kotlinx.coroutines.Job? = null
+    @Volatile private var switchGeneration = 0
+
     private fun switchActiveServer() {
         if (!VpnManager.status.value.state.isActive) return
-        lifecycleScope.launch {
+        // FIX: one switch at a time; a manual stop cancels it.
+        switchJob?.cancel()
+        val gen = ++switchGeneration
+        switchJob = lifecycleScope.launch {
             toggleConnection()
             val stopped = withTimeoutOrNull(switchStopTimeoutMs) {
                 VpnManager.status.first { !it.state.isActive && !it.state.isTransitioning }
@@ -415,6 +487,7 @@ class MainActivity : ComponentActivity() {
             }
 
             delay(switchSettleMs)
+            if (gen != switchGeneration) return@launch
             toggleConnection()
         }
     }
@@ -429,6 +502,50 @@ class MainActivity : ComponentActivity() {
             AndroidVpn.stop(this)
             return
         }
+        if (planning) return
+        val splitSettings = settingsRepository.settings.value
+        val emptySplit = (splitSettings.perAppProxyEnabled && !splitSettings.perAppBypassMode &&
+            splitSettings.perAppPackages.isEmpty()) ||
+            (splitSettings.perAppConfigEnabled && splitSettings.perAppConfigRoutes.isEmpty())
+        if (emptySplit) {
+            // Split tunnel on with zero apps silently blackholes user
+            // traffic; never connect in that state without a choice.
+            android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.empty_split_title)
+                .setMessage(R.string.empty_split_warning)
+                .setNegativeButton(R.string.action_cancel, null)
+                .setNeutralButton(R.string.empty_split_pick_apps) { _, _ ->
+                    VpnManager.requestOpenPerApp()
+                }
+                .setPositiveButton(R.string.empty_split_disable_connect) { _, _ ->
+                    settingsRepository.update {
+                        it.copy(perAppProxyEnabled = false, perAppConfigEnabled = false)
+                    }
+                    toggleConnection()
+                }
+                .show()
+            return
+        }
+        if (androidPlatform.privateDnsServerName() != null) {
+            // Blocking confirmation: manual Private DNS (DoT) can resolve
+            // outside the tunnel and may never enter the TUN, so a toast
+            // is not enough. User must explicitly accept the leak risk.
+            android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.private_dns_warning_title)
+                .setMessage(R.string.private_dns_warning)
+                .setNegativeButton(R.string.action_cancel, null)
+                .setPositiveButton(R.string.private_dns_connect_anyway) { _, _ ->
+                        getSharedPreferences("security_ack", MODE_PRIVATE).edit()
+                            .putString("private_dns_host", androidPlatform.privateDnsServerName()).apply()
+                        connectAfterChecks()
+                    }
+                .show()
+            return
+        }
+        connectAfterChecks()
+    }
+
+    private fun connectAfterChecks() {
         if (planning) return
         val profile = configRepository.activeProfile()
         if (profile == null) {
@@ -453,6 +570,7 @@ class MainActivity : ComponentActivity() {
                     val consent = VpnService.prepare(this@MainActivity)
                     if (consent != null) {
                         pendingStart = plan
+                        pendingStartRemark = plan.remark
                         vpnPermissionLauncher.launch(consent)
                     } else {
                         AndroidVpn.start(this@MainActivity, plan.configJson, plan.remark, plan.socksPort, plan.kind, plan.engine)

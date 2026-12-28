@@ -172,7 +172,24 @@ class AndroidPlatform(
 
     override fun copyToClipboard(text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("ZedSecure", text))
+        val clip = ClipData.newPlainText("Z Security", text)
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            clip.description.extras = android.os.PersistableBundle().apply {
+                putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        cm.setPrimaryClip(clip)
+        // Copied profiles/logs must not linger in the clipboard.
+        mainHandler.postDelayed({
+            runCatching {
+                val current = cm.primaryClip?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)?.coerceToText(context)?.toString()
+                if (current == text) {
+                    if (android.os.Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip()
+                    else cm.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+            }
+        }, 60_000L)
     }
 
     override fun readClipboard(): String? {
@@ -197,6 +214,10 @@ class AndroidPlatform(
     }
 
     override fun openUri(url: String) {
+        // Only web links may leave the app; a server-supplied URL must
+        // never deep-link into another app.
+        val scheme = Uri.parse(url).scheme?.lowercase()
+        if (scheme != "https" && scheme != "http") return
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -309,6 +330,14 @@ class AndroidPlatform(
             cm.getLinkProperties(n)?.dnsServers.orEmpty().mapNotNull { it.hostAddress?.substringBefore('%') }
         }.distinct()
     }.getOrDefault(emptyList())
+
+    override fun privateDnsServerName(): String? = runCatching {
+        if (android.os.Build.VERSION.SDK_INT < 28) return@runCatching null
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
+        underlyingNetworks().firstNotNullOfOrNull { (n, _) ->
+            cm.getLinkProperties(n)?.takeIf { it.isPrivateDnsActive }?.privateDnsServerName
+        }
+    }.getOrNull()
 
     override fun otherVpnActive(): Boolean = runCatching {
         if (dev.cluvex.zedsecure.core.VpnSocketGuard.service != null) return@runCatching false

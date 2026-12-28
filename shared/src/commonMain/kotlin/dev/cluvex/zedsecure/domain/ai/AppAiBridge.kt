@@ -293,6 +293,7 @@ class AppAiBridge(
     private fun kindOf(p: VpnProfile): String = when (p.source) {
         is ProfileSource.Psiphon -> "psiphon"
         is ProfileSource.Aether -> "aether"
+        is ProfileSource.Geph -> "geph"
         is ProfileSource.Tor -> "tor"
         is ProfileSource.Ssh -> "ssh"
         is ProfileSource.DnsTunnel -> "dnstunnel"

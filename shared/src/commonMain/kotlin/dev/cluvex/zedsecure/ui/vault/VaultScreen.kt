@@ -14,19 +14,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.sp
 import androidx.graphics.shapes.RoundedPolygon
-import dev.cluvex.zedsecure.ui.bento.Bento
-import dev.cluvex.zedsecure.ui.bento.BentoCard
-import dev.cluvex.zedsecure.ui.bento.BentoTone
-import dev.cluvex.zedsecure.ui.bento.BentoToneKind
-import dev.cluvex.zedsecure.ui.bento.BentoType
-import dev.cluvex.zedsecure.ui.glass.Glass
-import dev.cluvex.zedsecure.ui.glass.GlassIcons
-import dev.cluvex.zedsecure.ui.glass.GlassShapes
-import dev.cluvex.zedsecure.ui.glass.GlassType
-import dev.cluvex.zedsecure.ui.glass.glassCell
-import dev.cluvex.zedsecure.ui.glass.glassChrome
-import dev.cluvex.zedsecure.ui.glass.glassHighlight
-import dev.cluvex.zedsecure.ui.glass.GlassArtBadge
+import dev.cluvex.zedsecure.ui.noir.NoirIcons
 import dev.cluvex.zedsecure.ui.settings.SettingsArts
 import dev.cluvex.zedsecure.ui.settings.SettingsGroup
 import dev.cluvex.zedsecure.ui.settings.SettingsInfoRow
@@ -135,7 +123,6 @@ fun VaultScreen(
         contentPadding = contentPadding,
         modifier = modifier,
     ) {
-        if (Glass.active) PageNote(stringResource(Res.string.vault_intro_body))
         VaultActions(
             onCreate = {
                 if (sources.isEmpty()) platform.toast(needConfigMsg) else showCreate = true
@@ -205,127 +192,19 @@ fun VaultScreen(
 private fun VaultActions(onCreate: () -> Unit, onImport: () -> Unit) {
     val create = stringResource(Res.string.vault_create)
     val import = stringResource(Res.string.vault_import)
-    when {
-        dev.cluvex.zedsecure.ui.noir.Noir.active -> dev.cluvex.zedsecure.ui.noir.NoirToolsVaultActions(create, import, onCreate, onImport)
-        Glass.active -> Column(
-            Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            GlassWideButton(create, GlassIcons.Lock, primary = true, onClick = onCreate)
-            GlassWideButton(import, GlassIcons.Doc, primary = false, onClick = onImport)
-        }
-        Bento.active -> Row(
-            Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            BentoActionTile(create, Res.drawable.ic_lock, Bento.colors.limeTone, MaterialShapes.Cookie6Sided, Modifier.weight(1f), onCreate)
-            BentoActionTile(import, Res.drawable.ic_download, Bento.colors.tone(BentoToneKind.Violet), MaterialShapes.Clover4Leaf, Modifier.weight(1f), onImport)
-        }
-        else -> Column(
-            Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Button(
-                onClick = onCreate,
-                shape = RoundedCornerShape(28.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-            ) {
-                Icon(painterResource(Res.drawable.ic_lock), null, Modifier.size(20.dp))
-                Spacer(Modifier.width(10.dp))
-                Text(create, fontWeight = FontWeight.SemiBold)
-            }
-            FilledTonalButton(
-                onClick = onImport,
-                shape = RoundedCornerShape(28.dp),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-            ) {
-                Icon(painterResource(Res.drawable.ic_download), null, Modifier.size(20.dp))
-                Spacer(Modifier.width(10.dp))
-                Text(import, fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
-@Composable
-private fun GlassWideButton(text: String, icon: ImageVector, primary: Boolean, onClick: () -> Unit) {
-    val c = Glass.colors
-    val shape = RoundedCornerShape(percent = 50)
-    val surface = if (primary) {
-        Modifier
-            .shadow(12.dp, shape, clip = false, ambientColor = c.tint.copy(alpha = 0.5f), spotColor = c.tint.copy(alpha = 0.5f))
-            .clip(shape)
-            .background(c.tint)
-            .background(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.24f), 0.52f to Color.Transparent))
-            .glassHighlight(shape, Color.White.copy(alpha = 0.55f))
-    } else {
-        Modifier.glassChrome(c, GlassShapes.capsule, elevated = false)
-    }
-    val content = if (primary) Color.White else c.tint
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(54.dp)
-            .then(surface)
-            .clickable(onClick = onClick),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, tint = content, modifier = Modifier.size(18.dp))
-        Text(text, color = content, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-    }
-}
-
-@Composable
-private fun BentoActionTile(
-    text: String,
-    icon: DrawableResource,
-    tone: BentoTone,
-    motif: RoundedPolygon,
-    modifier: Modifier,
-    onClick: () -> Unit,
-) {
-    BentoCard(
-        tone = tone,
-        modifier = modifier.heightIn(min = 112.dp),
-        onClick = onClick,
-        motif = motif,
-        motifSize = 128.dp,
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        Icon(painterResource(icon), contentDescription = null, tint = tone.content, modifier = Modifier.size(26.dp))
-        Text(text, style = BentoType.rowTitle(), color = tone.content, maxLines = 2, overflow = TextOverflow.Ellipsis)
-    }
+    dev.cluvex.zedsecure.ui.noir.NoirToolsVaultActions(create, import, onCreate, onImport)
 }
 
 @Composable
 private fun VaultRowTrailing(active: Boolean, onDelete: () -> Unit) {
-    val noir = dev.cluvex.zedsecure.ui.noir.Noir.active
-    val accent = when {
-        noir -> dev.cluvex.zedsecure.ui.noir.Noir.colors.accent
-        Glass.active -> Glass.colors.tint
-        else -> MaterialTheme.colorScheme.primary
-    }
-    val danger = when {
-        noir -> dev.cluvex.zedsecure.ui.noir.Noir.colors.bad
-        Glass.active -> Glass.colors.red
-        else -> MaterialTheme.colorScheme.error
-    }
+    val accent = dev.cluvex.zedsecure.ui.noir.Noir.colors.accent
+    val danger = dev.cluvex.zedsecure.ui.noir.Noir.colors.bad
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (active) {
-            if (Glass.active || noir) {
-                Icon(GlassIcons.CheckCircle, contentDescription = stringResource(Res.string.config_active), tint = accent, modifier = Modifier.size(20.dp))
-            } else {
-                Icon(painterResource(Res.drawable.ic_check_circle), contentDescription = stringResource(Res.string.config_active), tint = accent, modifier = Modifier.size(20.dp))
-            }
+            Icon(NoirIcons.CheckCircle, contentDescription = stringResource(Res.string.config_active), tint = accent, modifier = Modifier.size(20.dp))
         }
         IconButton(onClick = onDelete) {
-            if (Glass.active || noir) {
-                Icon(GlassIcons.Trash, contentDescription = stringResource(Res.string.action_delete), tint = danger, modifier = Modifier.size(20.dp))
-            } else {
-                Icon(painterResource(Res.drawable.ic_delete), contentDescription = stringResource(Res.string.action_delete), tint = danger.copy(alpha = 0.85f))
-            }
+            Icon(NoirIcons.Trash, contentDescription = stringResource(Res.string.action_delete), tint = danger, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -334,79 +213,7 @@ private fun VaultRowTrailing(active: Boolean, onDelete: () -> Unit) {
 private fun VaultEmpty() {
     val title = stringResource(Res.string.vault_empty_title)
     val body = stringResource(Res.string.vault_empty_body)
-    when {
-        dev.cluvex.zedsecure.ui.noir.Noir.active -> dev.cluvex.zedsecure.ui.noir.NoirToolsVaultEmpty(title, body)
-        Glass.active -> {
-            val c = Glass.colors
-            Column(
-                Modifier
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .fillMaxWidth()
-                    .glassCell(c, RoundedCornerShape(26.dp))
-                    .padding(horizontal = 22.dp, vertical = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                GlassArtBadge(SettingsArts.Vault, size = 64.dp)
-                Spacer(Modifier.height(4.dp))
-                Text(title, style = GlassType.title2(), color = c.label, textAlign = TextAlign.Center)
-                Text(body, style = GlassType.footnote(), color = c.label2, textAlign = TextAlign.Center)
-            }
-        }
-        Bento.active -> {
-            val tone = Bento.colors.tone(BentoToneKind.Violet)
-            BentoCard(
-                tone = tone,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(),
-                motif = MaterialShapes.Cookie6Sided,
-                motifSize = 210.dp,
-                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 22.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(painterResource(Res.drawable.ic_encrypted), contentDescription = null, tint = tone.content, modifier = Modifier.size(40.dp))
-                Text(title, style = BentoType.title(22.sp), color = tone.content)
-                Text(body, style = BentoType.body(), color = tone.content.copy(alpha = 0.8f))
-            }
-        }
-        else -> Column(
-            Modifier
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(32.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .padding(horizontal = 24.dp, vertical = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            MorphingBlob(progress = 0.5f, brush = ZedGradients.connected, modifier = Modifier.size(104.dp)) {
-                Icon(painterResource(Res.drawable.ic_encrypted), null, tint = Color.White, modifier = Modifier.size(40.dp))
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                title,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                body,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        }
-    }
-}
-
-@Composable
-private fun PageNote(text: String) {
-    Text(
-        text,
-        style = GlassType.footnote(),
-        color = Glass.colors.label2,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 4.dp),
-    )
+    dev.cluvex.zedsecure.ui.noir.NoirToolsVaultEmpty(title, body)
 }
 
 @Composable
@@ -464,7 +271,7 @@ private fun CreateLockedSheet(
                     onClick = { selected = if (checked) selected - profile.id else selected + profile.id },
                     shape = RoundedCornerShape(16.dp),
                     color = if (checked) MaterialTheme.colorScheme.primaryContainer
-                    else dev.cluvex.zedsecure.ui.glass.glassSurface(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    else dev.cluvex.zedsecure.ui.noir.noirSurface(MaterialTheme.colorScheme.surfaceContainerHigh),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(

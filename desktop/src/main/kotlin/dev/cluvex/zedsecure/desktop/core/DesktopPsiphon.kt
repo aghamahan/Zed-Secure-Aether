@@ -49,13 +49,13 @@ class DesktopPsiphon(
                 started.inputStream.bufferedReader().forEachLine { line ->
                     val notice = Notice.parse(line) ?: run {
                         if (line.isNotBlank()) {
-                            println("[psiphon] $line")
+                            println("[psiphon] ${dev.cluvex.zedsecure.core.LogBus.clean(line)}")
                             dev.cluvex.zedsecure.core.LogBus.log(dev.cluvex.zedsecure.core.LogSource.Psiphon, dev.cluvex.zedsecure.core.LogBus.levelIn(line), line)
                         }
                         return@forEachLine
                     }
                     if (notice.type in LOGGED_NOTICES) {
-                        println("[psiphon] ${notice.type} ${notice.data}")
+                        println("[psiphon] ${notice.type} ${dev.cluvex.zedsecure.core.LogBus.clean(notice.data.toString())}")
                         dev.cluvex.zedsecure.core.LogBus.log(dev.cluvex.zedsecure.core.LogSource.Psiphon, 'I', "${notice.type} ${notice.data}")
                     }
                     runCatching { onNotice(notice) }

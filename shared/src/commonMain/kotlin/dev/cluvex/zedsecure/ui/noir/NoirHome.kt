@@ -19,6 +19,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import dev.cluvex.zedsecure.shared.resources.ic_z_security
+import org.jetbrains.compose.resources.painterResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,6 +46,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -68,6 +72,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -98,13 +103,9 @@ import dev.cluvex.zedsecure.domain.model.NoirDensity
 import dev.cluvex.zedsecure.domain.model.NoirHero
 import dev.cluvex.zedsecure.platform.currentTimeMillis
 import dev.cluvex.zedsecure.shared.resources.*
-import dev.cluvex.zedsecure.ui.bento.BentoActiveServer
-import dev.cluvex.zedsecure.ui.bento.BentoServerPick
-import dev.cluvex.zedsecure.ui.bento.bentoUpdatedAgo
 import dev.cluvex.zedsecure.ui.components.NoteText
 import dev.cluvex.zedsecure.ui.connection.ConnectionUiState
 import dev.cluvex.zedsecure.ui.format.ltrIsolate
-import dev.cluvex.zedsecure.ui.glass.GlassIcons
 import dev.cluvex.zedsecure.ui.home.ServerFlag
 import dev.cluvex.zedsecure.ui.home.faultHint
 import dev.cluvex.zedsecure.ui.home.faultTitle
@@ -130,7 +131,6 @@ private val ServerLineHeight = 60.dp
 private val BoardSpace = 62.dp
 private val MinimalHero = 140.dp
 private val RiseEase = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)
-private val HomeMark: Path by lazy { PathParser().parsePathString(GlassIcons.ZedMark).toPath() }
 
 internal object NoirHomeFormat {
     private val us = java.util.Locale.US
@@ -185,11 +185,16 @@ private fun homeStateLabel(state: ConnectionState): String = stringResource(
     },
 )
 
+// Entry rise plays once per process: replaying 680ms of staggered
+// fade on every return to Home reads as navigation lag.
+private var noirHomeRisen = false
+
 @Composable
 private fun Modifier.rise(index: Int): Modifier {
     val motion = Noir.motion
-    val progress = remember { Animatable(if (motion.animate) 0f else 1f) }
+    val progress = remember { Animatable(if (motion.animate && !noirHomeRisen) 0f else 1f) }
     LaunchedEffect(Unit) {
+        noirHomeRisen = true
         if (progress.value < 1f) progress.animateTo(1f, motion.tween(680, RiseEase, delay = 40 * index))
     }
     return graphicsLayer {
@@ -203,8 +208,8 @@ private fun Modifier.rise(index: Int): Modifier {
 internal fun NoirHome(
     ui: ConnectionUiState,
     info: NetworkInfo,
-    active: BentoActiveServer?,
-    picks: List<BentoServerPick>,
+    active: NoirActiveServer?,
+    picks: List<NoirServerPick>,
     showLocation: Boolean,
     lockedNote: String?,
     localProxyAddress: String?,
@@ -279,7 +284,7 @@ internal fun NoirHome(
     }
     val flagColors = rememberFlagColors(if (prefs.flagGlow) exitCode else null)
     val glowColors = flagColors.ifEmpty { listOf(c.accent) }
-    val statusTitle = homeStateLabel(state)
+    val statusTitle = if (ui.fallbackStage != null) stringResource(Res.string.state_fallback_blocked) else homeStateLabel(state)
     val boardText = when (state) {
         ConnectionState.Connected -> when {
             !showInfo -> NoirBoardText.ONLINE
@@ -538,23 +543,12 @@ private fun PageGlow(colors: List<Color>, level: Float, modifier: Modifier) {
 
 @Composable
 private fun HomeMarkBadge(size: Dp) {
-    val c = Noir.colors
-    val accent = c.accent
-    val ink = c.onAccent
-    Canvas(Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        drawRoundRect(accent, cornerRadius = CornerRadius(w * 0.24f))
-        val s = w * 0.62f / 315f
-        val dx = w / 2f - 256f * s
-        val dy = h / 2f - 256f * s
-        withTransform({
-            translate(dx, dy)
-            scale(s, s, Offset.Zero)
-        }) {
-            drawPath(HomeMark, ink)
-        }
-    }
+    Image(
+        painterResource(Res.drawable.ic_z_security),
+        contentDescription = null,
+        contentScale = ContentScale.FillBounds,
+        modifier = Modifier.size(size).clip(RoundedCornerShape(size * 0.24f)),
+    )
 }
 
 @Composable
@@ -584,9 +578,9 @@ private fun Header(
                 )
             }
         }
-        NoirIconButton(GlassIcons.Doc, stringResource(Res.string.nav_logs), onLogs, size = 40.dp, iconSize = 18.dp)
+        NoirIconButton(NoirIcons.Doc, stringResource(Res.string.nav_logs), onLogs, size = 40.dp, iconSize = 18.dp)
         Spacer(Modifier.width(8.dp))
-        NoirIconButton(GlassIcons.Info, stringResource(Res.string.info_details), onDetails, size = 40.dp, iconSize = 18.dp)
+        NoirIconButton(NoirIcons.Info, stringResource(Res.string.info_details), onDetails, size = 40.dp, iconSize = 18.dp)
     }
 }
 
@@ -699,7 +693,7 @@ private fun FaultStrip(fault: ConnectionFault, onShowLogs: () -> Unit) {
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(GlassIcons.Warning, contentDescription = null, tint = c.bad, modifier = Modifier.size(18.dp))
+            Icon(NoirIcons.Warning, contentDescription = null, tint = c.bad, modifier = Modifier.size(18.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     stringResource(cause?.let { faultTitle(it) } ?: Res.string.state_error),
@@ -717,7 +711,7 @@ private fun FaultStrip(fault: ConnectionFault, onShowLogs: () -> Unit) {
                 )
             }
             Icon(
-                GlassIcons.Doc,
+                NoirIcons.Doc,
                 contentDescription = stringResource(Res.string.fault_open_logs),
                 tint = c.text2,
                 modifier = Modifier.size(18.dp),
@@ -794,7 +788,7 @@ private fun ErrorCard(
                 height = 44.dp,
             )
             NoirIconButton(
-                GlassIcons.Doc,
+                NoirIcons.Doc,
                 stringResource(Res.string.fault_open_logs),
                 onShowLogs,
                 size = 44.dp,
@@ -806,7 +800,7 @@ private fun ErrorCard(
 
 @Composable
 private fun ServerLine(
-    active: BentoActiveServer?,
+    active: NoirActiveServer?,
     flag: ServerFlag?,
     onClick: () -> Unit,
     modifier: Modifier,
@@ -829,7 +823,7 @@ private fun ServerLine(
                 Modifier.size(40.dp).clip(CircleShape).background(c.raised2),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(GlassIcons.Plus, contentDescription = null, tint = c.text, modifier = Modifier.size(18.dp))
+                Icon(NoirIcons.Plus, contentDescription = null, tint = c.text, modifier = Modifier.size(18.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -860,7 +854,7 @@ private fun ServerLine(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (active.locked) {
-                        Icon(GlassIcons.Lock, contentDescription = null, tint = c.text2, modifier = Modifier.size(14.dp))
+                        Icon(NoirIcons.Lock, contentDescription = null, tint = c.text2, modifier = Modifier.size(14.dp))
                     }
                 }
                 val sub = listOfNotNull(
@@ -878,7 +872,7 @@ private fun ServerLine(
                 }
             }
         }
-        Icon(GlassIcons.ChevronRight, contentDescription = null, tint = c.text3, modifier = Modifier.size(14.dp))
+        Icon(NoirIcons.ChevronRight, contentDescription = null, tint = c.text3, modifier = Modifier.size(14.dp))
     }
 }
 
@@ -903,7 +897,7 @@ private fun ProxyChip(address: String, modifier: Modifier) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(GlassIcons.Copy, contentDescription = null, tint = c.text2, modifier = Modifier.size(14.dp))
+        Icon(NoirIcons.Copy, contentDescription = null, tint = c.text2, modifier = Modifier.size(14.dp))
         Text(
             stringResource(Res.string.home_local_proxy, ltrIsolate(address)),
             style = NoirType.caption(13.sp),
@@ -949,7 +943,7 @@ private fun SpeedBlock(
     val c = Noir.colors
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         SpeedCard(
-            icon = GlassIcons.Down,
+            icon = NoirIcons.Down,
             label = stringResource(Res.string.home_download),
             bps = if (live) ui.downloadBps else 0L,
             total = ui.totalDownload,
@@ -959,7 +953,7 @@ private fun SpeedBlock(
             modifier = Modifier.weight(1f),
         )
         SpeedCard(
-            icon = GlassIcons.Up,
+            icon = NoirIcons.Up,
             label = stringResource(Res.string.home_upload),
             bps = if (live) ui.uploadBps else 0L,
             total = ui.totalUpload,
@@ -1071,7 +1065,7 @@ private fun Spark(points: List<Float>, color: Color, modifier: Modifier) {
 
 @Composable
 private fun QuickBlock(
-    picks: List<BentoServerPick>,
+    picks: List<NoirServerPick>,
     showLocation: Boolean,
     onPick: (String) -> Unit,
     onBrowse: () -> Unit,
@@ -1093,7 +1087,7 @@ private fun QuickBlock(
 }
 
 @Composable
-private fun QuickRow(pick: BentoServerPick, showLocation: Boolean, onClick: () -> Unit) {
+private fun QuickRow(pick: NoirServerPick, showLocation: Boolean, onClick: () -> Unit) {
     val c = Noir.colors
     val prefs = Noir.prefs
     val interaction = remember { MutableInteractionSource() }
@@ -1172,7 +1166,7 @@ private fun BrowseRow(onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(GlassIcons.Server, contentDescription = null, tint = c.text2, modifier = Modifier.size(18.dp))
+        Icon(NoirIcons.Server, contentDescription = null, tint = c.text2, modifier = Modifier.size(18.dp))
         Text(
             stringResource(Res.string.noir_home_all_servers),
             style = NoirType.label(15.sp, FontWeight.SemiBold),
@@ -1181,7 +1175,7 @@ private fun BrowseRow(onClick: () -> Unit) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        Icon(GlassIcons.ChevronRight, contentDescription = null, tint = c.text3, modifier = Modifier.size(14.dp))
+        Icon(NoirIcons.ChevronRight, contentDescription = null, tint = c.text3, modifier = Modifier.size(14.dp))
     }
 }
 
@@ -1220,7 +1214,7 @@ private fun PlanBlock(sub: Subscription, onClick: () -> Unit, modifier: Modifier
     }
     if (usageText == null && expiryText == null) return
     val alert = expired || exhausted || (daysLeft != null && daysLeft <= 3) || (fraction != null && fraction >= 0.9f)
-    val updated = bentoUpdatedAgo(sub.lastUpdated)
+    val updated = noirUpdatedAgo(sub.lastUpdated)
     val filled by animateFloatAsState(fraction ?: 0f, motion.tween(900, RiseEase), label = "noir-plan-fill")
     NoirCard(
         modifier = modifier.fillMaxWidth(),
@@ -1233,7 +1227,7 @@ private fun PlanBlock(sub: Subscription, onClick: () -> Unit, modifier: Modifier
                 Modifier.size(38.dp).clip(CircleShape).background(c.raised2),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(GlassIcons.Link, contentDescription = null, tint = c.text, modifier = Modifier.size(16.dp))
+                Icon(NoirIcons.Link, contentDescription = null, tint = c.text, modifier = Modifier.size(16.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -1277,7 +1271,7 @@ private fun PlanBlock(sub: Subscription, onClick: () -> Unit, modifier: Modifier
 private fun ConnectionSheet(
     ui: ConnectionUiState,
     info: NetworkInfo,
-    active: BentoActiveServer?,
+    active: NoirActiveServer?,
     showConnectionInfo: Boolean,
     localProxyAddress: String?,
     exitText: String,
@@ -1387,10 +1381,10 @@ private fun ConnectionSheet(
             val mapLabel = stringResource(Res.string.map_title)
             val logsLabel = stringResource(Res.string.nav_logs)
             val tools = buildList {
-                if (showInfo) add(NoirHomeTool(GlassIcons.Refresh, refreshLabel, onRefreshInfo))
-                if (onOpenSpeedTest != null && live) add(NoirHomeTool(GlassIcons.Speed, speedLabel) { closeThen(onOpenSpeedTest) })
-                if (onOpenMap != null) add(NoirHomeTool(GlassIcons.MapFill, mapLabel) { closeThen(onOpenMap) })
-                add(NoirHomeTool(GlassIcons.Logs, logsLabel) { closeThen(onShowLogs) })
+                if (showInfo) add(NoirHomeTool(NoirIcons.Refresh, refreshLabel, onRefreshInfo))
+                if (onOpenSpeedTest != null && live) add(NoirHomeTool(NoirIcons.Speed, speedLabel) { closeThen(onOpenSpeedTest) })
+                if (onOpenMap != null) add(NoirHomeTool(NoirIcons.MapFill, mapLabel) { closeThen(onOpenMap) })
+                add(NoirHomeTool(NoirIcons.Logs, logsLabel) { closeThen(onShowLogs) })
             }
             SheetTools(tools, Modifier.rise(4))
             NoirButton(
@@ -1411,7 +1405,7 @@ private fun ConnectionSheet(
                     busy -> NoirButtonKind.Secondary
                     else -> NoirButtonKind.Accent
                 },
-                icon = GlassIcons.Power,
+                icon = NoirIcons.Power,
                 enabled = state != ConnectionState.Disconnecting,
                 height = 56.dp,
             )
@@ -1732,7 +1726,7 @@ private fun RouteLine(
 private fun SheetFacts(
     ui: ConnectionUiState,
     info: NetworkInfo,
-    active: BentoActiveServer?,
+    active: NoirActiveServer?,
     showConnectionInfo: Boolean,
     localProxyAddress: String?,
     onCopy: (String) -> Unit,
@@ -1829,14 +1823,14 @@ private fun SheetFacts(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(GlassIcons.Warning, contentDescription = null, tint = c.warn, modifier = Modifier.size(16.dp))
+                Icon(NoirIcons.Warning, contentDescription = null, tint = c.warn, modifier = Modifier.size(16.dp))
                 Text(
                     stringResource(Res.string.noir_home_info_failed),
                     style = NoirType.body(14.sp),
                     color = c.text,
                     modifier = Modifier.weight(1f),
                 )
-                Icon(GlassIcons.Refresh, contentDescription = stringResource(Res.string.info_refresh), tint = c.text2, modifier = Modifier.size(16.dp))
+                Icon(NoirIcons.Refresh, contentDescription = stringResource(Res.string.info_refresh), tint = c.text2, modifier = Modifier.size(16.dp))
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -1885,7 +1879,7 @@ private fun FactRow(fact: NoirHomeFact) {
                 modifier = Modifier.weight(1f, fill = false),
             )
             if (click != null) {
-                Icon(GlassIcons.Copy, contentDescription = null, tint = c.text3, modifier = Modifier.size(14.dp))
+                Icon(NoirIcons.Copy, contentDescription = null, tint = c.text3, modifier = Modifier.size(14.dp))
             }
         }
     }

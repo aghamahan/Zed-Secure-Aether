@@ -26,6 +26,14 @@ object LocalPortPicker {
         }
     }
 
+    /** Unpredictable ephemeral loopback port for internal cores. */
+    fun pickRandom(taken: Set<Int> = emptySet()): Int {
+        while (true) {
+            val port = ServerSocket(0, 1, loopback).use { it.localPort }
+            if (port !in taken && port > 1024) return port
+        }
+    }
+
     fun pickPair(preferred: Int, taken: Set<Int> = emptySet(), span: Int = 200): Int {
         var port = preferred
         while (port < minOf(preferred + span, 65_535)) {

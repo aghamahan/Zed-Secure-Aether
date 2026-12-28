@@ -22,10 +22,14 @@ import dev.cluvex.zedsecure.domain.model.ThemeMode
 import dev.cluvex.zedsecure.domain.model.VpnBypassLan
 import dev.cluvex.zedsecure.domain.model.VpnInterfaceAddress
 import dev.cluvex.zedsecure.domain.model.XudpQuic
+import dev.cluvex.zedsecure.core.SecretBox
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
 class SettingsRepository(context: Context) {
@@ -49,11 +53,25 @@ class SettingsRepository(context: Context) {
         if (!prefs.getBoolean(KEY_HEV_DEFAULT, false)) {
             prefs.edit().putBoolean("use_zeptun", false).putBoolean(KEY_HEV_DEFAULT, true).apply()
         }
-        if (!prefs.getBoolean(KEY_BENTO_INTRO, false)) {
-            val edit = prefs.edit()
-            val stored = prefs.getString("app_design", null)
-            if (stored == null || stored == "Pixel" || stored == "Portal") edit.putString("app_design", AppDesign.Bento.name)
-            edit.putBoolean(KEY_BENTO_INTRO, true).apply()
+        if (!prefs.getBoolean(KEY_SAFETY_DEFAULTS_V2, false)) {
+            // Auto-fallback on by default (3.4.0): a blocked Aether
+            // handshake escalates once to the Psiphon carrier instead
+            // of surfacing a dead connection. One-time, so turning
+            // it off in settings afterwards sticks.
+            prefs.edit().putBoolean("chain_fallback", true)
+                .putBoolean(KEY_SAFETY_DEFAULTS_V2, true).apply()
+        }
+        if (!prefs.getBoolean(KEY_SAFETY_DEFAULTS_V1, false)) {
+            // Kill switch on by default: a dropped tunnel must not fall
+            // back to direct traffic. One-time, so turning it off in
+            // settings afterwards sticks.
+            prefs.edit().putBoolean("kill_switch", true)
+                .putBoolean(KEY_SAFETY_DEFAULTS_V1, true).apply()
+        }
+        // Noir-only migration: any stored design that is not Noir
+        // (Bento/Pixel/Old/Glass/Portal or unset) becomes Noir.
+        if (prefs.getString("app_design", null) != AppDesign.Noir.name) {
+            prefs.edit().putString("app_design", AppDesign.Noir.name).apply()
         }
         return AppSettings(
 
@@ -134,8 +152,8 @@ class SettingsRepository(context: Context) {
             socksPort = prefs.getInt("socks_port", d.socksPort),
             localProxyPort = prefs.getInt("local_proxy_port", d.localProxyPort),
             socksUsername = prefs.str("socks_username", d.socksUsername),
-            socksPassword = prefs.str("socks_password", d.socksPassword),
-            lanShareAuth = prefs.getBoolean("lan_share_auth", d.lanShareAuth),
+            socksPassword = prefs.sealedStr("socks_password", d.socksPassword),
+            lanShareAuth = true,
             socksEnableUdp = prefs.getBoolean("socks_udp", d.socksEnableUdp),
             remoteDns = prefs.str("remote_dns", d.remoteDns),
             directDns = prefs.str("direct_dns", d.directDns),
@@ -156,6 +174,8 @@ class SettingsRepository(context: Context) {
             perAppProxyEnabled = prefs.getBoolean("per_app", d.perAppProxyEnabled),
             perAppBypassMode = prefs.getBoolean("per_app_bypass", d.perAppBypassMode),
             perAppPackages = prefs.getStringSet("per_app_set", null) ?: d.perAppPackages,
+            perAppConfigEnabled = prefs.getBoolean("per_app_config", d.perAppConfigEnabled),
+            perAppConfigRoutes = prefs.perAppRoutes("per_app_config_routes", d.perAppConfigRoutes),
 
             singBoxMuxEnabled = prefs.getBoolean("sb_mux", d.singBoxMuxEnabled),
             singBoxMuxProtocol = prefs.enum("sb_mux_protocol", d.singBoxMuxProtocol),
@@ -223,11 +243,10 @@ class SettingsRepository(context: Context) {
             remoteDnsPrimary = prefs.str("remote_dns_primary", d.remoteDnsPrimary),
             remoteDnsFallback = prefs.str("remote_dns_fallback", d.remoteDnsFallback),
             dnsWorkerMode = prefs.str("dns_worker_mode", d.dnsWorkerMode),
-            preventDnsFallback = prefs.getBoolean("prevent_dns_fallback", d.preventDnsFallback),
 
             torBridgesMode = prefs.str("tor_bridges_mode", d.torBridgesMode),
             torBridgeTransport = prefs.str("tor_bridge_transport", d.torBridgeTransport),
-            torOwnBridges = prefs.str("tor_own_bridges", d.torOwnBridges),
+            torOwnBridges = prefs.sealedStr("tor_own_bridges", d.torOwnBridges),
             torEntryNodes = prefs.str("tor_entry", d.torEntryNodes),
             torExitNodes = prefs.str("tor_exit", d.torExitNodes),
             torExcludeNodes = prefs.str("tor_exclude", d.torExcludeNodes),
@@ -273,16 +292,28 @@ class SettingsRepository(context: Context) {
             detectServerLocation = prefs.getBoolean("detect_server_location", d.detectServerLocation),
             localProxyAuth = prefs.getBoolean("local_proxy_auth", d.localProxyAuth),
             reconnectOnNetworkChange = prefs.getBoolean("reconnect_on_network_change", d.reconnectOnNetworkChange),
+            chainFallbackEnabled = prefs.getBoolean("chain_fallback", d.chainFallbackEnabled),
+            ephemeralMode = prefs.getBoolean("ephemeral_mode", d.ephemeralMode),
+            allowScreenshots = prefs.getBoolean("allow_screenshots", d.allowScreenshots),
 
-            ai = prefs.getString("ai_settings", null)
+            ai = prefs.sealedStr("ai_settings", "").takeIf { it.isNotEmpty() }
                 ?.let { runCatching { aiJson.decodeFromString(AiSettings.serializer(), it) }.getOrNull() }
                 ?: d.ai,
         )
     }
 
     fun update(transform: (AppSettings) -> AppSettings) {
-        val next = transform(_settings.value)
-        _settings.value = next
+        // FIX: atomic read-transform-write; concurrent updates
+        // (UI + connection counters) cannot lose each other.
+        val next = _settings.updateAndGet(transform)
+        dev.cluvex.zedsecure.core.EphemeralMode.enabled = next.ephemeralMode
+        // Ephemeral mode: settings live in memory only. The toggle
+        // itself is persisted so the mode survives a restart until
+        // the user turns it off; nothing else is written.
+        if (next.ephemeralMode) {
+            prefs.edit().putBoolean("ephemeral_mode", true).apply()
+            return
+        }
         persist(next)
     }
 
@@ -367,8 +398,8 @@ class SettingsRepository(context: Context) {
             putInt("socks_port", s.socksPort)
             putInt("local_proxy_port", s.localProxyPort)
             putString("socks_username", s.socksUsername)
-            putString("socks_password", s.socksPassword)
-            putBoolean("lan_share_auth", s.lanShareAuth)
+            putString("socks_password", SecretBox.seal(s.socksPassword, "settings:socks_password"))
+            putBoolean("lan_share_auth", true)
             putBoolean("socks_udp", s.socksEnableUdp)
             putString("remote_dns", s.remoteDns)
             putString("direct_dns", s.directDns)
@@ -389,6 +420,8 @@ class SettingsRepository(context: Context) {
             putBoolean("per_app", s.perAppProxyEnabled)
             putBoolean("per_app_bypass", s.perAppBypassMode)
             putStringSet("per_app_set", s.perAppPackages)
+            putBoolean("per_app_config", s.perAppConfigEnabled)
+            putString("per_app_config_routes", json.encodeToString(ROUTES, s.perAppConfigRoutes))
 
             putBoolean("sb_mux", s.singBoxMuxEnabled)
             putString("sb_mux_protocol", s.singBoxMuxProtocol.name)
@@ -454,11 +487,10 @@ class SettingsRepository(context: Context) {
             putString("remote_dns_primary", s.remoteDnsPrimary)
             putString("remote_dns_fallback", s.remoteDnsFallback)
             putString("dns_worker_mode", s.dnsWorkerMode)
-            putBoolean("prevent_dns_fallback", s.preventDnsFallback)
 
             putString("tor_bridges_mode", s.torBridgesMode)
             putString("tor_bridge_transport", s.torBridgeTransport)
-            putString("tor_own_bridges", s.torOwnBridges)
+            putString("tor_own_bridges", SecretBox.seal(s.torOwnBridges, "settings:tor_own_bridges"))
             putString("tor_entry", s.torEntryNodes)
             putString("tor_exit", s.torExitNodes)
             putString("tor_exclude", s.torExcludeNodes)
@@ -498,7 +530,10 @@ class SettingsRepository(context: Context) {
             putBoolean("detect_server_location", s.detectServerLocation)
             putBoolean("local_proxy_auth", s.localProxyAuth)
             putBoolean("reconnect_on_network_change", s.reconnectOnNetworkChange)
-            putString("ai_settings", aiJson.encodeToString(AiSettings.serializer(), s.ai))
+            putBoolean("chain_fallback", s.chainFallbackEnabled)
+            putBoolean("ephemeral_mode", s.ephemeralMode)
+            putBoolean("allow_screenshots", s.allowScreenshots)
+            putString("ai_settings", SecretBox.seal(aiJson.encodeToString(AiSettings.serializer(), s.ai), "settings:ai_settings"))
         }.apply()
     }
 
@@ -510,11 +545,27 @@ class SettingsRepository(context: Context) {
         return runCatching { json.decodeFromString(RULESETS, raw) }.getOrDefault(fallback)
     }
 
+    private fun SharedPreferences.perAppRoutes(key: String, fallback: Map<String, String>): Map<String, String> {
+        val raw = getString(key, null) ?: return fallback
+        return runCatching { json.decodeFromString(ROUTES, raw) }.getOrDefault(fallback)
+    }
+
     private fun SharedPreferences.argb(key: String): Long? =
         getLong(key, -1L).takeIf { it >= 0L }
 
     private fun SharedPreferences.Editor.putArgb(key: String, value: Long?) {
         putLong(key, value ?: -1L)
+    }
+
+    private fun SharedPreferences.sealedStr(key: String, fallback: String): String {
+        val stored = getString(key, null) ?: return fallback
+        val plain = runCatching { SecretBox.open(stored, "settings:$key") }.getOrNull() ?: return fallback
+        if (!SecretBox.isSealed(stored) && plain.isNotEmpty()) {
+            runCatching {
+                edit().putString(key, SecretBox.seal(plain, "settings:$key")).commit()
+            }
+        }
+        return plain
     }
 
     private inline fun <reified T : Enum<T>> SharedPreferences.enum(key: String, fallback: T): T {
@@ -527,12 +578,15 @@ class SettingsRepository(context: Context) {
         private const val KEY_ROUTING_DEFAULTS_MIGRATED = "routing_defaults_migrated"
         private const val KEY_BENTO_INTRO = "bento_design_intro"
         private const val KEY_HEV_DEFAULT = "hev_default_tun"
+        private const val KEY_SAFETY_DEFAULTS_V1 = "safety_defaults_v1"
+        private const val KEY_SAFETY_DEFAULTS_V2 = "safety_defaults_v2"
         private const val LEGACY_RENDEZVOUS = "amp"
         private const val LEGACY_DIRECT_DNS = "223.5.5.5"
 
         private val json = Json { ignoreUnknownKeys = true }
         private val aiJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; coerceInputValues = true }
         private val RULESETS = ListSerializer(RulesetItem.serializer())
+        private val ROUTES = MapSerializer(String.serializer(), String.serializer())
 
         fun readLanguageTag(context: Context): String? {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">ZedSecure</string>
+    <string name="app_name">Z Security</string>
 
     <string name="nav_home">Home</string>
     <string name="nav_servers">Servers</string>
@@ -94,6 +94,7 @@
 
     <string name="state_idle">Not connected</string>
     <string name="state_connecting">Connecting…</string>
+    <string name="state_fallback_blocked">Switching engine — traffic blocked</string>
     <string name="state_connected">Connected</string>
     <string name="state_reconnecting">Reconnecting…</string>
     <string name="state_disconnecting">Disconnecting…</string>
@@ -128,7 +129,7 @@
 
     <string name="vault_title">Vault</string>
     <string name="vault_intro_title">Locked configs</string>
-    <string name="vault_intro_body">Share a server as a .zsx file. The app connects without showing the config, but ZedSecure is open source, so this keeps it out of sight rather than secret. A password decides who can import it.</string>
+    <string name="vault_intro_body">Share a server as a .zsx file. The app connects without showing the config, but Z Security is open source, so this keeps it out of sight rather than secret. A password decides who can import it.</string>
     <string name="vault_create">Create locked config</string>
     <string name="vault_import">Import .zsx file</string>
     <string name="vault_empty_title">Your vault is empty</string>
@@ -267,9 +268,9 @@
     <string name="zsx_wrong_password">Incorrect password</string>
     <string name="zsx_imported">Locked config imported</string>
     <string name="zsx_invalid">Not a valid .zsx file</string>
-    <string name="zsx_legacy">This locked config was made by an older version of ZedSecure. Ask whoever shared it for a new copy.</string>
+    <string name="zsx_legacy">This locked config was made by an older version of Z Security. Ask whoever shared it for a new copy.</string>
 
-    <string name="cd_app_logo">ZedSecure logo</string>
+    <string name="cd_app_logo">Z Security logo</string>
     <string name="cd_connection_status">Connection status</string>
     <string name="cd_settings">Open settings</string>
 
@@ -303,7 +304,7 @@
     <string name="mode_socks">SOCKS only</string>
     <string name="mode_socks_body">Only opens a local SOCKS and HTTP proxy on 127.0.0.1 and changes nothing else. Point each app at it yourself.</string>
     <string name="mode_tun">TUN (VPN)</string>
-    <string name="mode_tun_body">Sends every app through a virtual network adapter, including apps that ignore the system proxy. Asks for administrator rights once each time ZedSecure runs. On Windows and macOS, Tor and Psiphon, and chains that start with them, keep using the system proxy.</string>
+    <string name="mode_tun_body">Sends every app through a virtual network adapter, including apps that ignore the system proxy. Asks for administrator rights once each time Z Security runs. On Windows and macOS, Tor and Psiphon, and chains that start with them, keep using the system proxy.</string>
     <string name="mode_tun_system_proxy">Also set the system proxy</string>
     <string name="mode_tun_system_proxy_sum">Apps that read the system proxy, such as Chrome, use the same connection while the tunnel is up. It is cleared when you disconnect.</string>
     <string name="tray_server">Server</string>
@@ -312,14 +313,14 @@
     <string name="tray_copy_proxy">Copy proxy address</string>
     <string name="tray_show">Show window</string>
     <string name="tray_hide">Hide window</string>
-    <string name="tray_quit">Quit ZedSecure</string>
-    <string name="tray_missing_minimized">Still connected. This desktop has no tray, so ZedSecure was minimized instead. Disconnect first to quit.</string>
+    <string name="tray_quit">Quit Z Security</string>
+    <string name="tray_missing_minimized">Still connected. This desktop has no tray, so Z Security was minimized instead. Disconnect first to quit.</string>
     <string name="tray_missing_gnome">On GNOME, the AppIndicator extension adds the tray icon.</string>
     <string name="group_all">All</string>
     <string name="group_manual">Manual</string>
 
     <string name="about_version">Version %1$s</string>
-    <string name="about_built_on">Built on the Xray and sing-box cores, with Psiphon, Tor, Snowflake, obfs4, Conjure, DNSTT, VayDNS, MasterDNS, AmneziaWG, OpenVPN, OpenConnect and IKEv2.</string>
+    <string name="about_built_on">Built on Aether, Geph and Psiphon Shir-o-Khorshid cores, with Xray, sing-box, Tor, Snowflake, obfs4, Conjure, DNSTT, VayDNS, MasterDNS, AmneziaWG, OpenVPN, OpenConnect and IKEv2.</string>
     <string name="about_telegram">Telegram channel</string>
     <string name="about_github">GitHub</string>
     <string name="about_source_title">Open-source core</string>
@@ -330,7 +331,7 @@
     <string name="routing_title">Routing</string>
     <string name="routing_subtitle">Choose which traffic goes through the tunnel</string>
     <string name="routing_geo_missing_title">Geo files are missing</string>
-    <string name="routing_geo_missing_body">Rules that use geosite or geoip are off until these files are downloaded. ZedSecure fetches them on its own once it can.</string>
+    <string name="routing_geo_missing_body">Rules that use geosite or geoip are off until these files are downloaded. Z Security fetches them on its own once it can.</string>
     <string name="routing_geo_failed">The download failed. Connect and try again, or add the files in Settings › Asset files.</string>
     <string name="routing_geo_download">Download</string>
     <string name="routing_geo_downloading">Downloading…</string>
@@ -424,6 +425,10 @@
     <string name="per_app_export_ok">App list copied to clipboard</string>
     <string name="per_app_unsupported">Per-app routing is an Android feature. On desktop the tunnel carries the whole system, so there is no per-app list to choose from.</string>
     <string name="per_app_reconnect_hint">Reconnect for changes to take effect.</string>
+    <string name="per_app_config_title">Separate config per app</string>
+    <string name="per_app_config_warning">Split tunneling warning: each assigned app exits through its own config (its own IP); unassigned apps use the active config. If an assigned config is down, that app gets no connection instead of leaking direct. Only link configs and sing-box configs can be a per-app exit.</string>
+    <string name="per_app_config_default">Active config (default)</string>
+    <string name="per_app_config_pick">Config for this app</string>
     <string name="per_app_add_program">Add program</string>
     <string name="per_app_computer_hint">On a computer this works in VPN mode.</string>
 
@@ -520,7 +525,7 @@
     <string name="title_pref_enable_local_proxy">Enable local proxy</string>
     <string name="summary_pref_enable_local_proxy">Without it there is no SOCKS inbound, so subscription updates cannot be proxied</string>
     <string name="title_pref_local_proxy_port">Local proxy port</string>
-    <string name="toast_local_proxy_port_invalid">Use a port from 1024 to 65534 that ZedSecure and LAN sharing do not use</string>
+    <string name="toast_local_proxy_port_invalid">Use a port from 1024 to 65534 that Z Security and LAN sharing do not use</string>
     <string name="title_pref_proxy_sharing_enabled">Allow connections from the LAN</string>
     <string name="summary_pref_proxy_sharing_enabled">Other devices on this network can use the proxy with the username and password below</string>
     <string name="title_pref_dynamic_socks_port">Random local proxy port</string>
@@ -554,7 +559,7 @@
 
     <string name="title_pref_is_booted">Auto connect at startup</string>
     <string name="summary_pref_is_booted">Connects to the selected server on boot. May not always succeed</string>
-    <string name="auto_connect_at_start_title">Connect when ZedSecure opens</string>
+    <string name="auto_connect_at_start_title">Connect when Z Security opens</string>
     <string name="auto_connect_at_start_summary">Connects to the selected server as soon as the app starts</string>
     <string name="start_in_tray_title">Start in the tray</string>
     <string name="start_in_tray_summary">Opens without a window. Click the tray icon to show it</string>
@@ -574,9 +579,9 @@
     <string name="settings_export">Export settings</string>
     <string name="settings_export_sum">Saves every setting to a file for another device. The file includes the LAN sharing password.</string>
     <string name="settings_import">Import settings</string>
-    <string name="settings_import_sum">Loads a settings file exported from ZedSecure. Configs and subscriptions are not changed.</string>
+    <string name="settings_import_sum">Loads a settings file exported from Z Security. Configs and subscriptions are not changed.</string>
     <string name="settings_imported">Settings imported</string>
-    <string name="settings_import_invalid">This file is not a ZedSecure settings backup</string>
+    <string name="settings_import_invalid">This file is not a Z Security settings backup</string>
     <string name="subs_user_agent">User-Agent (optional)</string>
     <string name="vault_no_password_needed">This file has no password. Import it?</string>
     <string name="zsx_import_action">Import</string>
@@ -734,8 +739,17 @@
     <string name="dns_prevent_fallback_off">Falls back to direct DNS if the tunnel fails (may leak).</string>
     <string name="ssh_cipher_auto">Auto (fastest)</string>
     <string name="ssh_cipher_legacy">AES-128-CTR (legacy)</string>
+    <string name="chain_fallback">Chain fallback</string>
+    <string name="chain_fallback_sum">Auto-fallback Aether to Psiphon to Geph, on by default. Fail-closed between engines, never direct.</string>
     <string name="kill_switch">Kill switch</string>
-    <string name="kill_switch_sum">Block all traffic if the VPN drops instead of leaking, then reconnect by itself.</string>
+    <string name="aether_gool_nat64_note">This exit uses the Aether core gool + NAT64 method (WARP-in-WARP) to land in the chosen country, with TLS pinning enforced and the exit country verified before connecting. Pick MASQUE explicitly above to keep plain MASQUE instead.</string>
+    <string name="allow_screenshots">Allow screenshots</string>
+    <string name="allow_screenshots_sum">Off (default): screenshots, screen recording and recents previews are blocked. On: you can screenshot this app — profiles, keys and logs become visible in captures. Turn it back off any time.</string>
+    <string name="ephemeral_mode">Emergency mode (no disk writes)</string>
+    <string name="ephemeral_mode_sum">Keys, profiles and settings live in memory only and are lost when the app closes. Nothing new is written to disk.</string>
+    <string name="aether_utls">ClientHello fragment size</string>
+    <string name="aether_utls_note">uTLS is not complete here: only GREASE + Fragment + ECH GREASE + Chrome fingerprint from the core. This setting only changes fragment size; there is no Firefox profile.</string>
+    <string name="kill_switch_sum">Block all traffic if the VPN drops instead of leaking, then reconnect by itself. Does not cover IKEv2 (system VPN).</string>
     <string name="tor_bridges_title">Bridges</string>
     <string name="tor_bridges_browse_sum">Browse, ping and select bridges</string>
     <string name="tor_bridges_hint">Pick which bridges to use, or leave all selected. Ping shows whether each bridge's first hop is reachable: a direct relay, or the fronting or broker endpoint for Snowflake and meek.</string>
@@ -927,9 +941,9 @@
     <string name="update_checking">Checking…</string>
     <string name="update_up_to_date">You're on the latest version</string>
     <string name="update_check_failed">Couldn't check for updates</string>
-    <string name="rate_title">Rate ZedSecure</string>
+    <string name="rate_title">Rate Z Security</string>
     <string name="rate_summary">Leave a rating and review on Google Play</string>
-    <string name="rate_prompt_title">Enjoying ZedSecure?</string>
+    <string name="rate_prompt_title">Enjoying Z Security?</string>
     <string name="rate_prompt_body">A rating on Google Play helps other people find the app.</string>
     <string name="rate_action_rate">Rate</string>
     <string name="rate_action_later">Not now</string>
@@ -940,7 +954,7 @@
     <string name="personalize_upload_tile_sub">Colours the rectangle behind them</string>
     <string name="subs_ua_preset">User-Agent</string>
     <string name="subs_ua_v2rayng">v2rayNG (recommended)</string>
-    <string name="subs_ua_zedsecure">ZedSecure</string>
+    <string name="subs_ua_zedsecure">Z Security</string>
     <string name="subs_ua_custom">Custom</string>
     <string name="subs_ua_hint">Many providers only send their JSON custom configs to the v2rayNG User-Agent, and send plain links to anything else.</string>
     <string name="subs_edit">Edit subscription</string>
@@ -1008,8 +1022,8 @@
     <string name="add_group_subscription">Subscription</string>
 
     <string name="battery_opt_title">Battery optimisation</string>
-    <string name="battery_opt_on">Battery optimisation is on for ZedSecure and can drop the tunnel in the background. Tap to open the system list and choose Don’t optimise.</string>
-    <string name="battery_opt_off">ZedSecure is exempt. The tunnel will not be paused to save battery.</string>
+    <string name="battery_opt_on">Battery optimisation is on for Z Security and can drop the tunnel in the background. Tap to open the system list and choose Don’t optimise.</string>
+    <string name="battery_opt_off">Z Security is exempt. The tunnel will not be paused to save battery.</string>
     <string name="chain_search">Search servers</string>
     <string name="chain_search_clear">Clear search</string>
     <string name="chain_group_xray">Xray servers</string>
@@ -1083,7 +1097,7 @@
     <string name="privacy_subtitle">Summary. The full policy is online.</string>
     <string name="privacy_headline">No account. No backend of ours. No analytics.</string>
     <string name="privacy_client_title">A client, not a VPN service</string>
-    <string name="privacy_client_body">ZedSecure connects to servers, subscriptions and networks that you add. We operate none of them, and your traffic never reaches us.</string>
+    <string name="privacy_client_body">Z Security connects to servers, subscriptions and networks that you add. We operate none of them, and your traffic never reaches us.</string>
     <string name="privacy_device_title">Stays on your device</string>
     <string name="privacy_device_body">Configurations, credentials, settings, statistics and logs live in the app's private storage and are removed when you uninstall. Vault configurations are encrypted with AES-256-GCM.</string>
     <string name="privacy_nocollect_title">Not collected</string>
@@ -1094,6 +1108,8 @@
     <string name="privacy_perm_body">The per-app proxy reads your installed apps only to show you the list. It is read on the device and never transmitted; only your selection is saved.</string>
     <string name="privacy_deviceid_title">Device ID</string>
     <string name="privacy_deviceid_body">The identifier shown in Settings is Android's ANDROID_ID. The app never sends it anywhere. It exists so someone can bind a locked Vault config to your device, if you choose to give it to them. OpenConnect servers never see it either: when one asks for a device ID, the app sends a random one made only for that server.</string>
+    <string name="privacy_leak_title">Leak checks &amp; Private DNS</string>
+    <string name="privacy_leak_body">Keep Android Private DNS on Automatic or Off while the VPN is on: a manually set Private DNS can send DNS outside the tunnel. After connecting, check DNS, IPv6 and WebRTC leaks in the IP details tools; some Android connectivity checks can still bypass any VPN, even with lockdown on.</string>
     <string name="privacy_limits_title">Honest limits</string>
     <string name="privacy_limits_body">A rooted or compromised device offers no guarantees. Your privacy also depends on the provider you chose. A VPN changes where your traffic appears from; it does not make you anonymous.</string>
     <string name="privacy_read_full">Read the full policy</string>
@@ -1207,7 +1223,7 @@
     <string name="fault_transport_hint">The server answered, but not with the transport this config expects. The path, host header or service name is likely wrong.</string>
     <string name="fault_unknown">Connection failed</string>
     <string name="fault_port_busy">Port already in use</string>
-    <string name="fault_port_busy_hint">Another app, or another copy of ZedSecure, is already using the local proxy port. Disconnect it, then try again.</string>
+    <string name="fault_port_busy_hint">Another app, or another copy of Z Security, is already using the local proxy port. Disconnect it, then try again.</string>
     <string name="fault_config">The config could not be read</string>
     <string name="fault_config_hint">The core stopped at a setting in this config before connecting. The details below show which one. Import the config again or update its subscription.</string>
     <string name="lan_share_connect_title">Connect other devices to</string>
@@ -1219,7 +1235,7 @@
     <string name="title_pref_lan_auth">Require a username and password</string>
     <string name="summary_pref_lan_auth">When this is off, anyone on the same network can use the shared proxy.</string>
     <string name="lan_share_no_auth">No username or password</string>
-    <string name="toast_lan_port_invalid">Use a port from 1024 to 65534 that ZedSecure does not use itself</string>
+    <string name="toast_lan_port_invalid">Use a port from 1024 to 65534 that Z Security does not use itself</string>
     <string name="toast_lan_credential_required">LAN sharing needs both a username and a password</string>
     <string name="dns_prevent_fallback_always">Always on. Every resolver a DNS-based tunnel uses is routed into the tunnel, so a query can never fall back to your normal network.</string>
     <string name="settings_sub_interval_hour">Every hour</string>
@@ -1273,7 +1289,7 @@
     <string name="auto_members">Servers</string>
     <string name="auto_history">Recent switches</string>
     <string name="auto_how_title">How Auto works</string>
-    <string name="auto_how_body">The fastest server in the group carries new connections. If it stops answering, its connections move to the next server within a second or two. Auto stays on that server until a clearly faster one turns up, so your address does not keep changing. Auto uses ZedSecure’s own routing and DNS settings, also for custom configs.</string>
+    <string name="auto_how_body">The fastest server in the group carries new connections. If it stops answering, its connections move to the next server within a second or two. Auto stays on that server until a clearly faster one turns up, so your address does not keep changing. Auto uses Z Security’s own routing and DNS settings, also for custom configs.</string>
     <string name="auto_ago_now">just now</string>
     <string name="auto_ago_minutes">%1$s min ago</string>
     <string name="auto_ago_hours">%1$s h ago</string>
@@ -1324,7 +1340,7 @@
     <string name="onb_next">Next</string>
     <string name="onb_back">Back</string>
     <string name="onb_theme_title">Light or dark?</string>
-    <string name="onb_theme_body">Pick how ZedSecure should look. You can change it any time in Settings.</string>
+    <string name="onb_theme_body">Pick how Z Security should look. You can change it any time in Settings.</string>
     <string name="onb_preset_title">Choose a look</string>
     <string name="onb_preset_body">A ready-made colour set. Every colour stays editable afterwards.</string>
     <string name="onb_preset_stock">Stock</string>
@@ -1459,12 +1475,12 @@
     <string name="tour_settings_title">Settings</string>
     <string name="tour_settings_body">Everything else is in this tab.</string>
     <string name="admin_password_title">Administrator password</string>
-    <string name="admin_password_body">ZedSecure needs administrator rights for TUN mode and OpenConnect. Enter the password you use with sudo. You are asked once each time ZedSecure runs; the password goes only to sudo and is never saved.</string>
+    <string name="admin_password_body">Z Security needs administrator rights for TUN mode and OpenConnect. Enter the password you use with sudo. You are asked once each time Z Security runs; the password goes only to sudo and is never saved.</string>
     <string name="admin_password_label">Password</string>
     <string name="admin_password_wrong">Wrong password. Try again.</string>
     <string name="admin_password_remember">Don't ask again on this computer</string>
     <string name="settings_admin_remember_title">Remember administrator access</string>
-    <string name="settings_admin_remember_body">ZedSecure asks for your password once each time it runs. Turn this on to stop asking on this computer. Only ZedSecure's tunnel helper gets the rights, and you are asked once more after an update.</string>
+    <string name="settings_admin_remember_body">Z Security asks for your password once each time it runs. Turn this on to stop asking on this computer. Only Z Security's tunnel helper gets the rights, and you are asked once more after an update.</string>
     <string name="settings_admin_remember_failed">Could not change administrator access</string>
     <string name="title_pref_rendering">Rendering</string>
     <string name="rendering_auto">Automatic</string>
@@ -1475,7 +1491,7 @@
     <string name="rendering_sub_auto_nvidia">Automatic: software rendering, because NVIDIA drivers before 555 garble windows drawn by the graphics card under Wayland. Changes apply after a restart.</string>
     <string name="rendering_sub_manual">Changes apply after a restart. Choose Software if the window flickers, shows static or has no text. You can also start the app with --software-rendering or --gpu-rendering.</string>
     <string name="update_check_summary_github">Look for a newer version on GitHub</string>
-    <string name="rate_title_github">ZedSecure on GitHub</string>
+    <string name="rate_title_github">Z Security on GitHub</string>
     <string name="rate_summary_github">Open the project page to star it, report a problem or read the code</string>
     <string name="settings_group_personal">Personalize</string>
     <string name="settings_group_tools">Tools</string>
@@ -1484,7 +1500,7 @@
     <string name="settings_group_behaviour">Lists</string>
     <string name="color_style_title">Color style</string>
     <string name="color_style_sub">A full palette is generated from your accent color</string>
-    <string name="color_style_zedsecure">ZedSecure</string>
+    <string name="color_style_zedsecure">Z Security</string>
     <string name="color_style_tonal">Tonal</string>
     <string name="color_style_vibrant">Vibrant</string>
     <string name="color_style_expressive">Expressive</string>
@@ -1661,7 +1677,7 @@
     <string name="bento_net_change_title">Rebuild on network change</string>
     <string name="bento_net_change_sum">When you move between Wi-Fi and mobile data, the tunnel moves too, so WireGuard and Hysteria keep working.</string>
     <string name="bento_proxy_auth_title">Password on the local proxy</string>
-    <string name="bento_proxy_auth_sum">Other apps on this phone can't use the tunnel's SOCKS port to reveal the VPN. Proxy-only mode is not changed.</string>
+    <string name="bento_proxy_auth_sum">Always on with a fresh random token per start, in every mode including proxy-only. Other apps on this phone can't use the tunnel's SOCKS port without the token.</string>
     <string name="sb_snell_psk">PSK</string>
     <string name="sb_snell_version">Snell version</string>
     <string name="sb_snell_obfs">Obfuscation</string>
@@ -2044,7 +2060,7 @@
     <string name="dnsscan_vpn_body">The scan goes through it, so the results show that VPN's network, not yours. Turn it off before scanning.</string>
     <string name="mux_concurrency_note">Xray runs any value from 0 to 128 as 128. Set more than 128 to change it, or -1 to turn mux off for TCP.</string>
     <string name="about_community">Community</string>
-    <string name="about_source_app">ZedSecure app</string>
+    <string name="about_source_app">Z Security app</string>
     <string name="about_license">Licence</string>
     <string name="vault_list_title">Locked configs (%1$d)</string>
     <string name="ssh_server_key">Server key fingerprint (optional)</string>
@@ -2059,7 +2075,7 @@
     <string name="ssh_saved_keys_count">Servers with a saved key: %1$d</string>
     <string name="ssh_saved_keys_forget_title">Forget all saved keys?</string>
     <string name="ssh_saved_keys_forget_body">Each server's key is saved again on the next connection.</string>
-    <string name="aether_add_title">WARP · Aether core</string>
+    <string name="aether_add_title">Aether core</string>
     <string name="aether_add_body">Rust WARP core with MASQUE, WireGuard, WARP-in-WARP, endpoint scanning and Zero Trust. Separate from the Xray WARP profile.</string>
     <string name="aether_protocol">Protocol</string>
     <string name="aether_transport">MASQUE transport</string>
@@ -2072,9 +2088,19 @@
     <string name="aether_perf_medium">Medium</string>
     <string name="aether_perf_high">High</string>
     <string name="aether_endpoint">Pinned endpoint (optional, ip:port)</string>
+    <string name="aether_exit_country">Exit country</string>
+    <string name="aether_exit_any_not_ir">Any country except Iran</string>
+    <string name="aether_exit_any">Any country (no lock)</string>
+    <string name="aether_exit_country_note">The handshake goes through Psiphon abroad and the core keeps checking the exit country. Needs MASQUE with HTTP/3; with WireGuard or HTTP/2 the country is only checked, not steered.</string>
+    <string name="aether_us_state">US state (best effort)</string>
+    <string name="aether_us_state_any">Any state</string>
+    <string name="aether_us_state_note">City — State; e.g. Atlanta is a city in Georgia. The state cannot be locked and is best effort: the app retries once for the chosen city, but a healthy US exit in another city is kept and the actual exit city is shown; a working US connection is never killed for a state.</string>
+    <string name="aether_us_state_strict">Strict state: only this city/state, otherwise do not connect</string>
     <string name="aether_outer_peer">Outer WARP peer (optional)</string>
     <string name="aether_inner_peer">Inner WARP peer (optional)</string>
     <string name="aether_quick_reconnect">Quick reconnect</string>
+    <string name="aether_tls_verify">Verify gateway certificate (pinning)</string>
+    <string name="aether_ech">ECH — hide server name (may fail on filtered networks)</string>
     <string name="aether_route_block">Route block rules (optional)</string>
     <string name="aether_route_direct">Route direct rules (optional)</string>
     <string name="aether_zero_trust">Cloudflare Zero Trust (optional)</string>
@@ -2084,4 +2110,25 @@
     <string name="aether_access_client_secret">Service token client secret (optional)</string>
     <string name="aether_gateway">Gateway proxy</string>
     <string name="aether_log_level">Core log level</string>
+    <string name="geph_add_title">Geph</string>
+    <string name="geph_added">Geph added</string>
+    <string name="geph_free_access">Free account</string>
+    <string name="geph_hint">One tap creates a free Geph account on this device (the core solves a proof-of-work puzzle; it can take a few minutes) and installs it as an account. Or paste the secret of an account you already have; it is checked with Geph before anything is saved, and stored sealed — it is never shown again.</string>
+    <string name="geph_first_run_note">If it does not connect on your network, turn on a VPN outside the app for the first run.</string>
+    <string name="geph_unavailable">The Geph core is not available on this device (arm64 Android only).</string>
+    <string name="geph_current_exit">Current exit: %1$s</string>
+    <string name="geph_exit_label">Exit country</string>
+    <string name="geph_exit_auto">Auto</string>
+    <string name="geph_load_exits">Load exit list</string>
+    <string name="geph_apply_exit">Apply exit</string>
+    <string name="geph_registering">Creating your free Geph account… keep the app open.</string>
+    <string name="geph_working">Talking to Geph…</string>
+    <string name="geph_create_free">Create free Geph account</string>
+    <string name="geph_create_new">Create a new free account instead</string>
+    <string name="geph_secret_label">Account secret</string>
+    <string name="geph_use_secret">Check secret and use it</string>
+    <string name="geph_err_register">The free account could not be created. Check the connection and try again.</string>
+    <string name="geph_err_wrong_secret">Geph does not know that secret. Check it and try again.</string>
+    <string name="geph_err_unreachable">Could not reach Geph. Check the connection and try again.</string>
+    <string name="geph_err_no_exits">The exit list could not be loaded. Auto still works.</string>
 </resources>

@@ -13,8 +13,10 @@ object InAppLog {
         val entries = buildList {
             message.lines().filter { it.isNotBlank() }.forEach { add(LogEntry(now, source, level, LogBus.clean(prefix + it))) }
             error?.let { t ->
-                add(LogEntry(now, source, level, prefix + t.toString()))
-                t.stackTrace.take(6).forEach { add(LogEntry(now, source, level, "    at $it")) }
+                // The throwable message is raw core/platform text and
+                // can carry the same secrets as the message lines.
+                add(LogEntry(now, source, level, LogBus.clean(prefix + t.toString())))
+                t.stackTrace.take(6).forEach { add(LogEntry(now, source, level, LogBus.clean("    at $it"))) }
             }
         }
         LogBus.add(entries)

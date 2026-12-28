@@ -29,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.cluvex.zedsecure.domain.config.AetherProfile
+import dev.cluvex.zedsecure.domain.config.PsiphonRegions
+import dev.cluvex.zedsecure.domain.config.UsStates
 import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.*
 import dev.cluvex.zedsecure.ui.components.PickerField
@@ -45,15 +47,21 @@ fun AetherSheet(
     val start = initial ?: AetherProfile()
     var name by remember { mutableStateOf(initialName) }
     var protocol by remember { mutableStateOf(start.protocol) }
+    var protocolExplicit by remember { mutableStateOf(start.protocolExplicit) }
     var transport by remember { mutableStateOf(start.transport) }
     var scanMode by remember { mutableStateOf(start.scanMode) }
     var noize by remember { mutableStateOf(start.noize) }
     var ipVersion by remember { mutableStateOf(start.ipVersion) }
     var perfProfile by remember { mutableStateOf(start.perfProfile) }
     var endpoint by remember { mutableStateOf(start.endpoint) }
+    var exitCountry by remember { mutableStateOf(start.exitCountry) }
+    var usState by remember { mutableStateOf(start.usState) }
+    var usStateStrict by remember { mutableStateOf(start.usStateStrict) }
     var outerPeer by remember { mutableStateOf(start.wiwOuterPeer) }
     var innerPeer by remember { mutableStateOf(start.wiwInnerPeer) }
     var fragment by remember { mutableStateOf(start.fragment) }
+    var utlsProfile by remember { mutableStateOf(start.utlsProfile) }
+    var ech by remember { mutableStateOf(start.ech) }
     var quickReconnect by remember { mutableStateOf(start.quickReconnect) }
     var routeBlock by remember { mutableStateOf(start.routeBlock) }
     var routeDirect by remember { mutableStateOf(start.routeDirect) }
@@ -95,7 +103,7 @@ fun AetherSheet(
                     AetherProfile.PROTOCOL_GOOL to "WARP-in-WARP (gool)",
                 ),
                 selected = protocol,
-                onSelect = { protocol = it },
+                onSelect = { if (it != protocol) protocolExplicit = true; protocol = it }, // 3.4.25: re-picking same protocol is not an explicit override
             )
             if (protocol == AetherProfile.PROTOCOL_MASQUE) {
                 PickerField(
@@ -143,11 +151,83 @@ fun AetherSheet(
                 selected = perfProfile,
                 onSelect = { perfProfile = it },
             )
+            PickerField(
+                label = stringResource(Res.string.aether_exit_country),
+                options = listOf(
+                    AetherProfile.EXIT_ANY to stringResource(Res.string.aether_exit_any),
+                    AetherProfile.EXIT_ANY_NOT_IR to stringResource(Res.string.aether_exit_any_not_ir),
+                ) + PsiphonRegions.CODES
+                    .sortedBy { countryName(it).lowercase() }
+                    .map { it to "${countryName(it)} ($it)" },
+                selected = exitCountry,
+                onSelect = { exitCountry = it },
+            )
+            if (AetherProfile.goolNat64Country(
+                    start.copy(
+                        protocol = protocol,
+                        protocolExplicit = protocolExplicit,
+                        exitCountry = exitCountry,
+                        team = team,
+                    ),
+                ) != null
+            ) {
+                // Visible, never silent: this exit runs the core
+                // gool+nat64 method, not plain MASQUE (3.4.17).
+                Text(
+                    stringResource(Res.string.aether_gool_nat64_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (exitCountry.isNotBlank()) {
+                Text(
+                    stringResource(Res.string.aether_exit_country_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (exitCountry == "US") {
+                PickerField(
+                    label = stringResource(Res.string.aether_us_state),
+                    options = listOf(
+                        "" to stringResource(Res.string.aether_us_state_any),
+                    ) + UsStates.STATES.map { it.code to "${it.name} (${it.code})" },
+                    selected = usState,
+                    onSelect = { usState = it },
+                )
+                Text(
+                    stringResource(Res.string.aether_us_state_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (usState.isNotBlank()) {
+                    Toggle(
+                        stringResource(Res.string.aether_us_state_strict),
+                        usStateStrict,
+                    ) { usStateStrict = it }
+                }
+            }
             Field(endpoint, { endpoint = it }, stringResource(Res.string.aether_endpoint))
             if (protocol == AetherProfile.PROTOCOL_GOOL) {
                 Field(outerPeer, { outerPeer = it }, stringResource(Res.string.aether_outer_peer))
                 Field(innerPeer, { innerPeer = it }, stringResource(Res.string.aether_inner_peer))
             }
+            PickerField(
+                label = stringResource(Res.string.aether_utls),
+                options = listOf(
+                    AetherProfile.UTLS_FIREFOX to "Small fragments",
+                    AetherProfile.UTLS_CHROME to "Larger fragments",
+                    AetherProfile.UTLS_RANDOM to "Random fragments",
+                ),
+                selected = utlsProfile,
+                onSelect = { utlsProfile = it },
+            )
+            Text(
+                stringResource(Res.string.aether_utls_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Toggle(stringResource(Res.string.aether_ech), ech) { ech = it }
             Toggle(stringResource(Res.string.aether_quick_reconnect), quickReconnect) { quickReconnect = it }
             Field(routeBlock, { routeBlock = it }, stringResource(Res.string.aether_route_block), minLines = 2)
             Field(routeDirect, { routeDirect = it }, stringResource(Res.string.aether_route_direct), minLines = 2)
@@ -176,14 +256,21 @@ fun AetherSheet(
                         name.trim(),
                         start.copy(
                             protocol = protocol,
+                            protocolExplicit = protocolExplicit,
                             transport = transport,
                             scanMode = scanMode,
                             noize = noize,
                             ipVersion = ipVersion,
                             endpoint = endpoint.trim(),
+                            exitCountry = exitCountry,
+                            usState = if (exitCountry == "US") usState else "",
+                            usStateStrict = exitCountry == "US" && usState.isNotBlank() && usStateStrict,
                             wiwOuterPeer = outerPeer.trim(),
                             wiwInnerPeer = innerPeer.trim(),
                             fragment = fragment,
+                            utlsProfile = utlsProfile,
+                            ech = ech,
+                            tlsVerify = true,
                             perfProfile = perfProfile,
                             quickReconnect = quickReconnect,
                             routeBlock = routeBlock.trim(),

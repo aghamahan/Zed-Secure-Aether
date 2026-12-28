@@ -80,7 +80,6 @@ import dev.cluvex.zedsecure.domain.model.NoirHero
 import dev.cluvex.zedsecure.domain.model.NoirPrefs
 import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.*
-import dev.cluvex.zedsecure.ui.glass.GlassIcons
 import dev.cluvex.zedsecure.ui.navigation.TopDestination
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
@@ -183,7 +182,7 @@ internal fun NoirCustomizeGlowPreview(prefs: NoirPrefs, modifier: Modifier = Mod
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(GlassIcons.Power, contentDescription = null, tint = c.onAccent, modifier = Modifier.size(16.dp))
+            Icon(NoirIcons.Power, contentDescription = null, tint = c.onAccent, modifier = Modifier.size(16.dp))
             Text(stringResource(Res.string.state_connected), style = NoirType.label(14.sp), color = c.onAccent, maxLines = 1)
         }
     }
@@ -200,7 +199,7 @@ internal fun NoirCustomizeAccentPill(color: Color) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(GlassIcons.Power, contentDescription = null, tint = on, modifier = Modifier.size(16.dp))
+        Icon(NoirIcons.Power, contentDescription = null, tint = on, modifier = Modifier.size(16.dp))
         Text(stringResource(Res.string.state_connected), style = NoirType.label(14.sp), color = on, maxLines = 1)
     }
 }
@@ -399,7 +398,7 @@ internal fun NoirCustomizeConnectArt(connect: NoirConnect, selected: Boolean, mo
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(GlassIcons.Power, contentDescription = null, tint = c.onAccent, modifier = Modifier.size(14.dp))
+                    Icon(NoirIcons.Power, contentDescription = null, tint = c.onAccent, modifier = Modifier.size(14.dp))
                 }
             }
             NoirConnect.Ring -> {
@@ -418,7 +417,7 @@ internal fun NoirCustomizeConnectArt(connect: NoirConnect, selected: Boolean, mo
                         style = Stroke(stroke, cap = StrokeCap.Round),
                     )
                 }
-                Icon(GlassIcons.Power, contentDescription = null, tint = c.text, modifier = Modifier.size(16.dp))
+                Icon(NoirIcons.Power, contentDescription = null, tint = c.text, modifier = Modifier.size(16.dp))
             }
             NoirConnect.Slide -> {
                 Canvas(Modifier.size(width = 66.dp, height = 28.dp)) {

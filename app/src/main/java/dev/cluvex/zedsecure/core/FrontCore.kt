@@ -7,6 +7,7 @@ import libv2ray.CoreController
 import libv2ray.Libv2ray
 
 object FrontCore {
+    private val startGeneration = java.util.concurrent.atomic.AtomicInteger(0)
     private const val TAG = "FrontCore"
 
     @Volatile
@@ -39,6 +40,7 @@ object FrontCore {
             }
         })
         return try {
+            Log.i(TAG, "core start generation=${startGeneration.incrementAndGet()}")
             c.startLoop(configJson, 0)
             controller = c
             c.isRunning

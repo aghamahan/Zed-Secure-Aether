@@ -205,6 +205,7 @@
     <string name="notif_connected_to">متصل به %1$s</string>
     <string name="select_config_first">اول یک کانفیگ انتخاب کنید</string>
     <string name="vpn_permission_denied">اجازه‌ی VPN داده نشد</string>
+    <string name="private_dns_warning">Private DNS روشن است: DNS ممکن است بیرون تونل برود. آن را روی خودکار یا خاموش بگذارید.</string>
     <string name="paste_empty">کلیپ‌بورد خالی است</string>
     <string name="config_added">کانفیگ اضافه شد</string>
     <string name="config_invalid">این کانفیگ خوانده نشد</string>
@@ -227,9 +228,9 @@
     <string name="zsx_wrong_password">رمز نادرست است</string>
     <string name="zsx_imported">کانفیگ قفل‌شده وارد شد</string>
     <string name="zsx_invalid">فایل ‎.zsx‎ معتبر نیست</string>
-    <string name="zsx_legacy">این کانفیگ قفل‌شده با نسخهٔ قدیمی‌تر ZedSecure ساخته شده است. از فرستنده بخواهید نسخهٔ تازه‌ای بفرستد.</string>
+    <string name="zsx_legacy">این کانفیگ قفل‌شده با نسخهٔ قدیمی‌تر Z Security ساخته شده است. از فرستنده بخواهید نسخهٔ تازه‌ای بفرستد.</string>
 
-    <string name="cd_app_logo">نشان زدسکیور</string>
+    <string name="cd_app_logo">نشان Z Security</string>
     <string name="cd_connection_status">وضعیت اتصال</string>
     <string name="cd_settings">باز کردن تنظیمات</string>
 
@@ -237,7 +238,7 @@
     <string name="group_manual">دستی</string>
 
     <string name="about_version">نسخه %1$s</string>
-    <string name="about_built_on">ساخته‌شده بر پایه هسته Xray با پشته تانل سخت‌سازی‌شده.</string>
+    <string name="about_built_on">ساخته‌شده بر پایهٔ هسته‌های Aether و Geph و Psiphon شیر و خورشید با پشتهٔ تانل سخت‌سازی‌شده.</string>
     <string name="about_telegram">کانال تلگرام</string>
     <string name="about_github">گیت‌هاب</string>
 
@@ -560,7 +561,7 @@
     <string name="ssh_cipher_auto">خودکار (سریع‌ترین)</string>
     <string name="ssh_cipher_legacy">AES-128-CTR (قدیمی)</string>
     <string name="kill_switch">کیل‌سوییچ</string>
-    <string name="kill_switch_sum">اگر VPN قطع شد به‌جای نشت، همهٔ ترافیک را مسدود کن و خودکار دوباره وصل شو.</string>
+    <string name="kill_switch_sum">اگر VPN قطع شد به‌جای نشت، همهٔ ترافیک را مسدود کن و خودکار دوباره وصل شو. شامل IKEv2 (VPN سیستمی) نمی‌شود.</string>
     <string name="tor_bridges_title">پل‌ها</string>
     <string name="tor_bridges_browse_sum">مرور، پینگ و انتخاب پل‌ها</string>
     <string name="tor_bridges_hint">انتخاب کن کدام پل‌ها استفاده شوند، یا همه را انتخاب‌شده بگذار. پینگ زمان اتصال TCP را نشان می‌دهد (فقط پل‌های با IP واقعی مثل obfs4/vanilla قابل‌پینگ‌اند).</string>
@@ -602,7 +603,7 @@
     <string name="notif_chip_on">روشن</string>
     <string name="notif_chip_off">خاموش</string>
     <string name="notif_title_disconnected">تونل متوقف شد</string>
-    <string name="notif_kill_switch_body">تونل قطع شد. کلید محافظ جلوی ترافیک را گرفته و ZedSecure به محض برگشتن شبکه دوباره وصل می‌شود.</string>
+    <string name="notif_kill_switch_body">تونل قطع شد. کلید محافظ جلوی ترافیک را گرفته و Z Security به محض برگشتن شبکه دوباره وصل می‌شود.</string>
     <string name="widget_description">اتصال یا قطع، همراه با وضعیت و سرعت زنده.</string>
     <string name="widget_no_server">سروری انتخاب نشده</string>
     <string name="chain_member_missing">اعضای گم‌شدهٔ زنجیره: %1$s</string>
@@ -653,7 +654,7 @@
     <string name="snispoof_no_ack">سرور لبه بستهٔ جعلی را تأیید نکرد و همهٔ اتصال‌ها ریست شدند. این شبکه یا این IP تمیز اجازهٔ این روش را نمی‌دهد. یک IP تمیز دیگر را امتحان کن.</string>
     <string name="qr_scan_hint">دوربین را روی کد QR بگیرید</string>
     <string name="qr_scan_chunk_progress">بخش %1$d از %2$d. برای بقیه ثابت نگه دارید.</string>
-    <string name="tile_label">زدسکیور</string>
+    <string name="tile_label">Z Security</string>
     <string name="switch_server_timeout">تعویض سرور انجام نشد. اتصال قبلی قطع نشد.</string>
     <string name="engine_failed_with_reason">%1$s: %2$s</string>
     <string name="engine_failed_ssh">اتصال SSH ناموفق بود</string>
@@ -669,8 +670,8 @@
     <string name="engine_invalid_config_dnstunnel">پیکربندی تونل DNS نامعتبر است</string>
     <string name="engine_invalid_config_masterdns">پیکربندی MasterDNS نامعتبر است</string>
     <string name="engine_invalid_config_openconnect">پیکربندی OpenConnect نامعتبر است</string>
-    <string name="deeplink_open_label">وارد کردن در ZedSecure</string>
-    <string name="engine_ikev2_needs_app">پروفایل IKEv2 را VPN همیشه‌روشن نمی‌تواند راه بیندازد. برای اتصال، ZedSecure را باز کنید.</string>
+    <string name="deeplink_open_label">وارد کردن در Z Security</string>
+    <string name="engine_ikev2_needs_app">پروفایل IKEv2 را VPN همیشه‌روشن نمی‌تواند راه بیندازد. برای اتصال، Z Security را باز کنید.</string>
     <string name="auto_notif_remark">خودکار · %1$s</string>
     <string name="auto_no_members">هیچ سروری در این گروه برای حالت خودکار قابل استفاده نیست</string>
     <string name="auto_all_excluded">همهٔ سرورهای این گروه در کشورهایی هستند که از حالت خودکار کنار گذاشته‌اید. خودتان سروری انتخاب کنید یا فهرست کشورهای کنارگذاشته را تغییر دهید.</string>
@@ -678,6 +679,12 @@
     <string name="auto_group_manual_short">دستی</string>
     <string name="widget_download">دانلود</string>
     <string name="widget_upload">آپلود</string>
-    <string name="widget_toggle_label">کلید ZedSecure</string>
+    <string name="widget_toggle_label">کلید Z Security</string>
     <string name="widget_toggle_description">با یک لمس وصل یا قطع کنید.</string>
+    <string name="geph_missing">هستهٔ Geph برای این دستگاه موجود نیست (فقط arm64)</string>
+    <string name="geph_no_secret">سکرت حساب Geph موجود نیست. حساب Geph را دوباره اضافه کنید.</string>
+    <string name="empty_split_title">اسپلیت‌تونل برنامه‌ای ندارد</string>
+    <string name="empty_split_warning">اسپلیت‌تونل روشن است ولی هیچ برنامه‌ای انتخاب نشده؛ با این حالت ترافیک هیچ برنامه‌ای از تونل رد نمی‌شود. برنامه انتخاب کنید، یا اسپلیت را خاموش کنید و عادی وصل شوید.</string>
+    <string name="empty_split_pick_apps">انتخاب برنامه</string>
+    <string name="empty_split_disable_connect">خاموش‌کردن اسپلیت و اتصال</string>
 </resources>

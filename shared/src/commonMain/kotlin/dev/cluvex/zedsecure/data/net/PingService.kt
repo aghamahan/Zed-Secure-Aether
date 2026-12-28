@@ -71,10 +71,15 @@ object PingService {
             return runCatching { CoreProbe.measureDelayDetailed(url) }
                 .getOrElse { CoreProbe.DelayOutcome(-1L, it.message) }
         }
+        // Snapshot once: a null port must never fall through to a direct
+        // connection, which would report the health of the raw network
+        // as the health of the tunnel.
+        val socksPort = VpnManager.activeSocksPort
+            ?: return CoreProbe.DelayOutcome(-1L, "tunnel proxy is not up yet")
         return runCatching {
             val timing = httpTimedTransfer(
                 url,
-                socksPort = VpnManager.activeSocksPort,
+                socksPort = socksPort,
                 upload = false,
                 uploadBytes = 0,
                 connectTimeoutMs = REQUEST_PROBE_TIMEOUT_MS,
@@ -84,13 +89,39 @@ object PingService {
         }.getOrElse { CoreProbe.DelayOutcome(-1L, it.message ?: it.toString()) }
     }
 
+    /**
+     * True only when the session really runs on the main XrayController,
+     * whose measureDelay the health probe calls. A cross-chain session
+     * ends on FrontCore (or on an inner Xray behind a carrier), so the
+     * main controller may never have started; probing it reported a
+     * healthy Aether+Psiphon chain as "connection failed". Cross-chain
+     * health is probed end to end through activeSocksPort instead,
+     * which bridgeEngine/the inner-Xray path set before Connected.
+     *
+     * An unknown kind (null: desktop never sets it, and onStarting
+     * now clears any stale value) must not by itself mean "Xray":
+     * if the session exposes a SOCKS port, probe through it end to
+     * end. Only an unknown kind with no SOCKS port at all falls
+     * back to the core probe.
+     */
     fun runsXrayCore(kind: String?): Boolean =
-        kind == null || kind == VpnManager.KIND_XRAY || kind == VpnManager.KIND_SNISPOOF ||
-            kind == VpnManager.KIND_CROSS_CHAIN
+        (kind == null && VpnManager.activeSocksPort == null) ||
+            kind == VpnManager.KIND_XRAY || kind == VpnManager.KIND_SNISPOOF
 
     suspend fun realDelayOfActiveConnection(
         url: String = NetworkInfoRepository.DELAY_TEST_URL,
     ): Long = withContext(Dispatchers.IO) {
+        if (!runsXrayCore(VpnManager.activeKind.value)) {
+            // Engine and cross-chain sessions: measure through the
+            // session's own SOCKS proxy, never the idle Xray core.
+            val first = probeActiveConnection(url)
+            if (first.ok) return@withContext first.ms
+            if (url != NetworkInfoRepository.DELAY_TEST_URL2) {
+                val second = probeActiveConnection(NetworkInfoRepository.DELAY_TEST_URL2)
+                if (second.ok) return@withContext second.ms
+            }
+            return@withContext -1L
+        }
         val viaCore = runCatching { CoreProbe.measureDelay(url) }.getOrDefault(-1L)
         if (viaCore > 0) return@withContext viaCore
 
@@ -211,6 +242,12 @@ object PingService {
             withTimeoutOrNull(PROBE_TIMEOUT_MS) { job.await() } ?: run {
                 job.cancel()
                 LogBus.append("W/PingService real delay timed out for ${profile.name}")
+                // FIX: native probe may ignore cancellation; wait for
+                // it to actually finish so the caller's concurrency
+                // permit is not released while work still runs.
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    runCatching { job.await() }
+                }
                 -1L
             }
         }

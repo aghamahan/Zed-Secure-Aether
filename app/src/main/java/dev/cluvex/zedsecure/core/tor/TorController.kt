@@ -20,6 +20,7 @@ class TorController(
 ) {
     private val active = AtomicBoolean(false)
     private var process: Process? = null
+    private var authProxy: dev.cluvex.zedsecure.core.AuthSocksProxy? = null
     private var reader: Thread? = null
 
     val isRunning: Boolean get() = active.get()
@@ -34,8 +35,35 @@ class TorController(
 
             val dataDir = File(context.filesDir, "tor_data").apply { mkdirs() }
             val nativeLibDir = context.applicationInfo.nativeLibraryDir
+            // 3.4.23: Tor listens only on a unix socket in an
+            // owner-only (0700) app-private directory; the only
+            // TCP path is the token-authenticated proxy on
+            // socksPort. No session token = no start.
+            val auth = dev.cluvex.zedsecure.domain.config.LocalProxyAuth.requireCurrent()
+            val sockDir = File(context.noBackupFilesDir, "tor-socks").apply { mkdirs() }
+            sockDir.setReadable(false, false); sockDir.setReadable(true, true)
+            sockDir.setWritable(false, false); sockDir.setWritable(true, true)
+            sockDir.setExecutable(false, false); sockDir.setExecutable(true, true)
+            val sockFile = File(sockDir, "socks.sock")
+            sockFile.delete()
+            val proxy = dev.cluvex.zedsecure.core.AuthSocksProxy(
+                listenPort = socksPort,
+                user = auth.user,
+                pass = auth.pass,
+                upstream = dev.cluvex.zedsecure.core.AuthSocksProxy.unixUpstream(sockFile.absolutePath),
+            )
+            check(proxy.start()) { "authenticated Tor proxy could not bind loopback:$socksPort" }
+            authProxy = proxy
             val torrc = File(torDir, "torrc").apply {
-                writeText(TorConfigBuilder.build(settings, nativeLibDir, torDir, dataDir, upstreamSocksPort, socksPort = socksPort))
+                writeText(
+                    TorConfigBuilder.build(
+                        settings, nativeLibDir, torDir, dataDir, upstreamSocksPort,
+                        socksPort = socksPort,
+                        socksUnixPath = sockFile.absolutePath,
+                        upstreamUser = if (upstreamSocksPort != null) auth.user else "",
+                        upstreamPass = if (upstreamSocksPort != null) auth.pass else "",
+                    ),
+                )
             }
 
             val cmd = mutableListOf(
@@ -81,6 +109,8 @@ class TorController(
             true
         } catch (e: Exception) {
             active.set(false)
+            runCatching { authProxy?.stop() }
+            authProxy = null
             Log.e(TAG, "tor failed to start", e)
             onStopped(e.message ?: "Tor failed to start")
             false
@@ -89,6 +119,8 @@ class TorController(
 
     fun stop() {
         active.set(false)
+        runCatching { authProxy?.stop() }
+        authProxy = null
         runCatching { process?.destroy() }
         process = null
         reader = null

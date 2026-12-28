@@ -19,17 +19,33 @@ object AppLog {
     fun println(priority: Int, tag: String, msg: String): Int = emit(priority, tag, msg, null)
 
     private fun emit(priority: Int, tag: String, msg: String, tr: Throwable?): Int {
-        val written = when (priority) {
-            VERBOSE -> android.util.Log.v(tag, msg, tr)
-            DEBUG -> android.util.Log.d(tag, msg, tr)
-            INFO -> android.util.Log.i(tag, msg, tr)
-            WARN -> android.util.Log.w(tag, msg, tr)
-            else -> android.util.Log.e(tag, msg, tr)
+        // Core output is raw: redact secrets/IPs/URLs before logcat as
+        // well as the in-app log, so a shared logcat is already clean.
+        // The throwable is folded in as cleaned text so its message
+        // cannot bypass the redaction either.
+        val safe = buildString {
+            append(LogBus.clean(msg))
+            if (tr != null) {
+                append('\n')
+                append(LogBus.clean(android.util.Log.getStackTraceString(tr)))
+            }
+        }
+        // Diagnostic logs are off in release logcat; only warnings
+        // and errors (already redacted) reach the system log. The
+        // in-app log remains memory-only and user-exported.
+        val written = if (!dev.cluvex.zedsecure.BuildConfig.DEBUG && priority < WARN) {
+            0
+        } else when (priority) {
+            VERBOSE -> android.util.Log.v(tag, safe)
+            DEBUG -> android.util.Log.d(tag, safe)
+            INFO -> android.util.Log.i(tag, safe)
+            WARN -> android.util.Log.w(tag, safe)
+            else -> android.util.Log.e(tag, safe)
         }
         val level = when (priority) {
             VERBOSE -> 'V'; DEBUG -> 'D'; INFO -> 'I'; WARN -> 'W'; else -> 'E'
         }
-        InAppLog.write(level, tag, msg, tr, pid)
+        InAppLog.write(level, tag, safe, null, pid)
         return written
     }
 }

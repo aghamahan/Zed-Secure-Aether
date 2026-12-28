@@ -36,6 +36,14 @@ class StartPlanner(context: Context) {
     private val configRepository get() = container.configRepository
     private val settingsRepository get() = container.settingsRepository
 
+    /** A managed core (Aether/Psiphon/Geph) run as one per-app exit. */
+    data class LocalCore(
+        val profileId: String,
+        val kind: String,
+        val configJson: String,
+        val socksPort: Int,
+    )
+
     sealed interface Plan {
         data class Start(
             val configJson: String,
@@ -44,6 +52,7 @@ class StartPlanner(context: Context) {
             val socksPort: Int,
             val proxyOnly: Boolean,
             val engine: String,
+            val localCores: List<LocalCore> = emptyList(),
         ) : Plan
 
         data class Ikev2(val remark: String, val profile: Ikev2Profile) : Plan
@@ -57,7 +66,14 @@ class StartPlanner(context: Context) {
         AutoSelect.clearPrepared()
         if (chosen == null) return Plan.Failure(appContext.getString(R.string.select_config_first))
         val profile = chosen.unsealed()
+        val settingsNow = settingsRepository.settings.value
+        if (settingsNow.perAppConfigEnabled && settingsNow.perAppConfigRoutes.isNotEmpty()) {
+            return planPerAppConfig(profile, settingsNow)
+        }
         profile.ikev2Settings()?.let { return Plan.Ikev2(profile.name, it) }
+        if (profile.isGeph && !GephController.isSupported(appContext)) {
+            return Plan.Failure(appContext.getString(R.string.geph_missing))
+        }
         val kind = engineKindOf(profile)
         val configJson = try {
             if (kind == VpnManager.KIND_CROSS_CHAIN) buildCrossChainWrapper(profile)
@@ -68,11 +84,17 @@ class StartPlanner(context: Context) {
         dev.cluvex.zedsecure.domain.config.ImportedListeners.report(profile)
         val settings = settingsRepository.settings.value
 
-        val proxyOnly = RustBrain.brainCall(
-            "proxy_only",
-            "allowProxyOnly=${if (allowProxyOnly) 1 else 0}\nrunMode=${settings.runMode.name}\nkind=$kind",
-        )?.let { it == "1" } ?: (allowProxyOnly && settings.runMode == RunMode.ProxyOnly &&
-            (kind == VpnManager.KIND_XRAY || kind in PROXY_ENGINES))
+        // The Rust brain predates Geph and would answer 0 for it;
+        // proxy-only for Geph is decided here, exactly like Psiphon.
+        val proxyOnly = if (kind == VpnManager.KIND_GEPH) {
+            allowProxyOnly && settings.runMode == RunMode.ProxyOnly
+        } else {
+            RustBrain.brainCall(
+                "proxy_only",
+                "allowProxyOnly=${if (allowProxyOnly) 1 else 0}\nrunMode=${settings.runMode.name}\nkind=$kind",
+            )?.let { it == "1" } ?: (allowProxyOnly && settings.runMode == RunMode.ProxyOnly &&
+                (kind == VpnManager.KIND_XRAY || kind in PROXY_ENGINES))
+        }
         return Plan.Start(
             configJson = configJson,
             remark = if (profile.isAutoSelect) autoSelectRemark(profile) else profile.name,
@@ -80,6 +102,90 @@ class StartPlanner(context: Context) {
             socksPort = settings.effectiveLocalProxyPort,
             proxyOnly = proxyOnly,
             engine = profile.engineLabel,
+        )
+    }
+
+    /**
+     * Per-app config routing: one sing-box TUN, one outbound per
+     * assigned profile, package_name rules pick the exit. Any
+     * profile that cannot convert fails the whole start
+     * (fail-closed) instead of routing its apps through the
+     * default exit or, worse, direct.
+     */
+    private fun planPerAppConfig(
+        profile: VpnProfile,
+        settings: dev.cluvex.zedsecure.domain.model.AppSettings,
+    ): Plan {
+        // 3.4.16: Aether/Psiphon/Geph configs are per-app exits
+        // too. Each involved managed profile runs as its own
+        // local SOCKS core; sing-box package_name rules pick it.
+        // Two Aether configs therefore keep two separate exits
+        // (and two IPs) at once. A dead core fails closed: the
+        // generated config has no direct outbound.
+        val involved = (listOf(profile) + settings.perAppConfigRoutes.values
+            .mapNotNull { configRepository.profile(it) })
+            .distinctBy { it.id }
+        val localCores = mutableListOf<LocalCore>()
+        val localSocks = mutableMapOf<String, Int>()
+        val taken = mutableSetOf<Int>()
+        try {
+            for (p in involved) {
+                val kind = when {
+                    p.aetherSettings() != null -> VpnManager.KIND_AETHER
+                    p.psiphonSettings() != null -> VpnManager.KIND_PSIPHON
+                    p.gephSettings() != null -> VpnManager.KIND_GEPH
+                    else -> null
+                } ?: continue
+                val port = LocalPortPicker.pickRandom(taken).also { taken += it }
+                localSocks[p.id] = port
+                val cfg = if (kind == VpnManager.KIND_PSIPHON) {
+                    // Pin the SOCKS port the routing config points at.
+                    // Per-profile data dir: two simultaneous
+                    // Psiphon configs must not share datastore.
+                    val dataDir = java.io.File(
+                        appContext.filesDir,
+                        "psiphon-perapp-" + p.id.hashCode().toUInt().toString(16),
+                    ).apply { mkdirs() }
+                    dev.cluvex.zedsecure.domain.config.PsiphonConfigBuilder.build(
+                        profile = p.unsealed().psiphonSettings()!!,
+                        dataDirPath = dataDir.absolutePath,
+                        socksPort = port,
+                        httpPort = LocalPortPicker.pickRandom(taken).also { taken += it },
+                    )
+                } else {
+                    engineConfigOf(p.unsealed())
+                }
+                localCores += LocalCore(p.id, kind, cfg, port)
+            }
+        } catch (e: Exception) {
+            return Plan.Failure(messageFor(e))
+        }
+        val configJson = try {
+            val built = dev.cluvex.zedsecure.domain.config.PerAppConfigRouting.build(
+                defaultProfile = profile,
+                routes = settings.perAppConfigRoutes,
+                profiles = { id -> configRepository.profile(id) },
+                localSocks = localSocks,
+            )
+            dev.cluvex.zedsecure.domain.config.SingBoxConfigs.prepareForDevice(
+                built,
+                ipv6 = true,
+                device = settings.singBoxDeviceOptions().copy(strictRoute = true),
+                lan = if (SecurityGuard.sensitiveFeaturesAllowed(appContext)) settings.lanShare() else null,
+            ).json
+        } catch (e: dev.cluvex.zedsecure.domain.config.PerAppConfigRouting.Unsupported) {
+            return Plan.Failure(appContext.getString(R.string.per_app_config_unsupported, e.profileName))
+        } catch (e: Exception) {
+            return Plan.Failure(messageFor(e))
+        }
+        return Plan.Start(
+            configJson = configJson,
+            remark = profile.name,
+            kind = VpnManager.KIND_SINGBOX,
+            socksPort = settings.effectiveLocalProxyPort,
+            proxyOnly = false,
+            engine = profile.engineLabel,
+            localCores = localCores,
         )
     }
 
@@ -119,12 +225,15 @@ class StartPlanner(context: Context) {
                 dev.cluvex.zedsecure.domain.config.ServerlessHopException.Reason.NoDirectOutbound -> R.string.chain_serverless_no_direct
             },
         )
+        is GephNoSecretException -> appContext.getString(R.string.geph_no_secret)
         is dev.cluvex.zedsecure.domain.config.AutoSelectNoMembersException ->
             appContext.getString(if (e.excluded > 0) R.string.auto_all_excluded else R.string.auto_no_members)
         else -> appContext.getString(R.string.config_invalid)
     }
 
     fun engineKindOf(profile: VpnProfile): String {
+        // Before the brain: it predates Geph and would call it xray.
+        if (profile.isGeph) return VpnManager.KIND_GEPH
         RustBrain.brainCall(
             "engine_kind",
             buildString {
@@ -153,6 +262,7 @@ class StartPlanner(context: Context) {
         profile.sshSettings() != null -> VpnManager.KIND_SSH
         profile.sniSpoofSettings() != null -> VpnManager.KIND_SNISPOOF
         profile.isSingBoxConfig -> VpnManager.KIND_SINGBOX
+        profile.isGeph -> VpnManager.KIND_GEPH
             else -> VpnManager.KIND_XRAY
         }
     }
@@ -181,9 +291,11 @@ class StartPlanner(context: Context) {
             val s = settingsRepository.settings.value
             return dev.cluvex.zedsecure.domain.config.SingBoxConfigs.prepareForDevice(
                 src.json,
-                ipv6 = s.enableIpv6,
-                device = s.singBoxDeviceOptions(),
-                lan = s.lanShare(),
+                // Always capture IPv6 in the TUN so it is tunneled or
+                // blocked; enableIpv6 only controls outbound preference.
+                ipv6 = true,
+                device = s.singBoxDeviceOptions().copy(strictRoute = true),
+                lan = if (SecurityGuard.sensitiveFeaturesAllowed(appContext)) s.lanShare() else null,
             ).json
         }
         profile.sshSettings()?.let {
@@ -191,13 +303,29 @@ class StartPlanner(context: Context) {
                 dev.cluvex.zedsecure.domain.config.SshProfile.serializer(), it,
             )
         }
+        profile.gephSettings()?.let { settings ->
+            // The secret is unsealed here, at plan time, and travels
+            // only in the engine config to the service (same handoff
+            // as every other credential-bearing config); the profile
+            // itself never holds it. Direct only: allow_direct stays
+            // false and there is no upstream-proxy setting to fill.
+            val secret = configRepository.storedGephSecret(profile.subscriptionId)
+                ?: throw GephNoSecretException()
+            if (!GephController.isSupported(appContext)) {
+                throw IllegalStateException("geph core is not available on this device")
+            }
+            return kotlinx.serialization.json.Json.encodeToString(
+                dev.cluvex.zedsecure.domain.config.GephProfile.serializer(),
+                settings.copy(secret = secret, allowDirect = false),
+            )
+        }
         profile.psiphonSettings()?.let { psiphon ->
             val dataDir = java.io.File(appContext.filesDir, "psiphon").apply { mkdirs() }
             return dev.cluvex.zedsecure.domain.config.PsiphonConfigBuilder.build(
                 profile = psiphon,
                 dataDirPath = dataDir.absolutePath,
-                socksPort = freePort(LocalPorts.PSIPHON_SOCKS),
-                httpPort = freePort(LocalPorts.PSIPHON_HTTP),
+                socksPort = LocalPortPicker.pickRandom(reserved).also { reserved += it },
+                httpPort = LocalPortPicker.pickRandom(reserved).also { reserved += it },
             )
         }
         profile.aetherSettings()?.let {
@@ -265,8 +393,45 @@ class StartPlanner(context: Context) {
 
     private fun freePort(preferred: Int): Int = LocalPortPicker.pick(preferred, reserved).also { reserved += it }
 
+    /**
+     * Item 3 chain fallback wrapper: Aether exit (inner) through a
+     * Psiphon carrier (outer), built from the running Aether profile
+     * and the single Psiphon profile. The carrier is Psiphon because
+     * direct Aether is what just failed; retrying Aether as carrier
+     * would repeat the failed direct handshake.
+     */
+    fun chainFallbackWrapper(
+        psiphon: VpnProfile,
+        aether: dev.cluvex.zedsecure.domain.config.AetherProfile,
+    ): String = org.json.JSONObject().apply {
+        put("innerKind", VpnManager.KIND_AETHER)
+        put(
+            "inner",
+            kotlinx.serialization.json.Json.encodeToString(
+                dev.cluvex.zedsecure.domain.config.AetherProfile.serializer(), aether,
+            ),
+        )
+        put("outerKind", VpnManager.KIND_PSIPHON)
+        put("outer", engineConfigOf(psiphon, carrier = true))
+    }.toString()
+
     private fun buildCrossChainWrapper(profile: VpnProfile): String {
         val (inner, outer) = configRepository.crossChainMembers(profile)
+
+        // Geph: no upstream-proxy setting, direct only. Never the
+        // inner (that includes Over Aether) and never the carrier in
+        // this app; canDialThroughProxy/canCarryChain already keep
+        // it out of the picker, this guards hand-built pairs.
+        if (inner.isGeph) {
+            throw dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException(
+                dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException.DIALER, inner.name,
+            )
+        }
+        if (outer.isGeph) {
+            throw dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException(
+                dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException.CARRIER, outer.name,
+            )
+        }
 
         if (inner.isTor &&
             !dev.cluvex.zedsecure.core.tor.TorConfigBuilder.supportsUpstreamProxy(
@@ -315,7 +480,7 @@ class StartPlanner(context: Context) {
             ruleGroups = ruleGroups,
             resolvedServerHosts = hosts,
             networkType = NetworkKind.current(appContext),
-        ).let { if (carrier) it.copy(lan = null, appendHttpProxy = false) else it }
+        ).let { if (carrier) it.copy(lan = null, appendHttpProxy = false) else it.copy(blockDotPort853 = PrivateDns.isActive(appContext)) }
     }
 
     private fun physicalServersOf(profile: VpnProfile): List<ServerConfig> {
@@ -383,6 +548,10 @@ class StartPlanner(context: Context) {
             VpnManager.KIND_MASTERDNS,
             VpnManager.KIND_TOR,
             VpnManager.KIND_SSH,
+            VpnManager.KIND_GEPH,
         )
     }
 }
+
+/** Geph profile whose sealed account secret is missing/unreadable. */
+class GephNoSecretException : Exception("geph profile has no stored account secret")

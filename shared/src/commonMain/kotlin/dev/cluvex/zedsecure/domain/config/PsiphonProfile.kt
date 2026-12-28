@@ -34,18 +34,38 @@ object PsiphonConfigBuilder {
 
     val MODES = listOf(MODE_AUTO, MODE_CDN, MODE_DIRECT)
 
+    // 3.4.2 decision: FRONTED-MEEK-CDN-HTTP-OSSH and
+    // FRONTED-MEEK-CDN-QUIC-OSSH have no outer-layer authentication
+    // (they rely on inner SSH only), so they are OFF by default and
+    // removed from every default protocol list. Only the
+    // authenticated FRONTED-MEEK-CDN-OSSH remains.
     private val CDN_PROTOCOLS = listOf(
         "FRONTED-MEEK-CDN-OSSH",
-        "FRONTED-MEEK-CDN-HTTP-OSSH",
-        "FRONTED-MEEK-CDN-QUIC-OSSH",
     )
 
     private val NON_INPROXY_PROTOCOLS = listOf(
         "SSH", "OSSH", "TLS-OSSH",
         "UNFRONTED-MEEK-OSSH", "UNFRONTED-MEEK-HTTPS-OSSH", "UNFRONTED-MEEK-SESSION-TICKET-OSSH",
         "QUIC-OSSH", "SHADOWSOCKS-OSSH",
-        "FRONTED-MEEK-OSSH", "FRONTED-MEEK-CDN-OSSH", "FRONTED-MEEK-HTTP-OSSH",
-        "FRONTED-MEEK-CDN-HTTP-OSSH", "FRONTED-MEEK-QUIC-OSSH", "FRONTED-MEEK-CDN-QUIC-OSSH",
+        "FRONTED-MEEK-OSSH", "FRONTED-MEEK-HTTP-OSSH",
+        "FRONTED-MEEK-QUIC-OSSH",
+    )
+
+    // 3.4.15: Aether handshake helper protocols. Device log
+    // (exit US): helper connected via plain SSH in ~2s, then
+    // "failed to activate: context deadline exceeded" ~14s later
+    // and the tunnel died; the 40s deadline then launched Aether
+    // directly, whose exit deterministically lands in IR and is
+    // rejected by the explicit US policy. Plain SSH is the
+    // easiest protocol to fingerprint/throttle (standalone log
+    // also showed SSH tunnel with 0/0 bytes). The helper only
+    // carries the Aether handshake, so it uses obfuscated /
+    // fronted protocols only, never plain SSH.
+    val HELPER_PROTOCOLS = listOf(
+        "OSSH", "TLS-OSSH", "QUIC-OSSH",
+        "UNFRONTED-MEEK-HTTPS-OSSH", "UNFRONTED-MEEK-OSSH",
+        "SHADOWSOCKS-OSSH", "FRONTED-MEEK-OSSH",
+        "FRONTED-MEEK-HTTP-OSSH", "FRONTED-MEEK-QUIC-OSSH",
     )
 
     private const val PROPAGATION_CHANNEL_ID = "FFFFFFFFFFFFFFFF"
@@ -66,6 +86,9 @@ object PsiphonConfigBuilder {
             "31PgWQFTEPICV7GCvgVlPRxnofqKSjgTWI4mxDhBpVcATvaoBl1L/6WLbFvBsoAUBItWwctO2xal" +
             "KxF5szhGm8lccoc5MZr8kfE0uxMgsxz4er68iCID+rsCAQM="
 
+    private const val SERVER_ENTRY_SIGNATURE_KEY =
+        "sHuUVTWaRyh5pZwy4UguSgkwmBe0EHtJJkoF5WrxmvA="
+
     fun mode(raw: String): String = when (raw.trim()) {
         MODE_CDN -> MODE_CDN
         MODE_DIRECT -> MODE_DIRECT
@@ -73,7 +96,15 @@ object PsiphonConfigBuilder {
     }
 
     @OptIn(ExperimentalEncodingApi::class)
-    fun build(profile: PsiphonProfile, dataDirPath: String, socksPort: Int, httpPort: Int): String {
+    fun build(
+        profile: PsiphonProfile,
+        dataDirPath: String,
+        socksPort: Int,
+        httpPort: Int,
+        connectionWorkerPoolSize: Int = 12,
+        tunnelPoolSize: Int = 1,
+        limitProtocols: List<String>? = null,
+    ): String {
         val region = profile.country.trim().uppercase()
         val config = buildJsonObject {
             put("PropagationChannelId", PROPAGATION_CHANNEL_ID)
@@ -83,7 +114,8 @@ object PsiphonConfigBuilder {
             put("LocalSocksProxyPort", socksPort)
             put("LocalHttpProxyPort", httpPort)
             put("EmitDiagnosticNotices", true)
-            put("EmitDiagnosticNetworkParameters", true)
+            // Network parameters in notices carry IPs/device data into the log.
+            put("EmitDiagnosticNetworkParameters", false)
 
             if (region.isNotEmpty()) put("EgressRegion", region)
 
@@ -93,22 +125,57 @@ object PsiphonConfigBuilder {
                 }
             }
             put("RemoteServerListSignaturePublicKey", SERVER_LIST_SIGNATURE_KEY)
+            // Per-entry ed25519 signature key (psiphon-tunnel-core
+            // ServerEntrySignaturePublicKey). Without it, discovered
+            // server entries are discarded with "missing public key".
+            // Value is integrator-supplied, not officially published;
+            // if the error returns it must come from an official config.
+            put("ServerEntrySignaturePublicKey", SERVER_ENTRY_SIGNATURE_KEY)
 
             put("InproxyTunnelProtocolPreferProbability", 0.0)
             put("InproxyTunnelProtocolSelectionProbability", 0.0)
+            // 3.4.14: back to 1 tunnel. 3.4.13 set 2, but the phone
+            // log shows Tunnels count=1 and bytes 0/0 at ~2KB/s: the
+            // second tunnel never established and only added dial
+            // competition. Helper also passes 1.
+            put("TunnelPoolSize", tunnelPoolSize)
+            put("ConnectionWorkerPoolSize", connectionWorkerPoolSize)
 
-            putCdnFronting(profile)
+            // 3.4.14: CDN fronting scan only in explicit CDN mode.
+            // Before, putCdnFronting ran for every mode and with empty
+            // cdnIps always enabled the built-in scan (12 workers),
+            // competing with the established SSH tunnel in auto/direct
+            // (log: cdn fronting scan active, working 0, bytes 0/0).
+            // FRONTED-MEEK-CDN-OSSH is likewise CDN-mode only now.
+            if (mode(profile.mode) == MODE_CDN) putCdnFronting(profile)
 
-            when (mode(profile.mode)) {
-                MODE_CDN -> {
+            when {
+                // 3.4.15: explicit protocol limit (Aether handshake
+                // helper) wins over the mode list; tactics stay off.
+                limitProtocols != null -> {
+                    putJsonArray("LimitTunnelProtocols") { limitProtocols.forEach { add(it) } }
+                    put("DisableTactics", true)
+                }
+                mode(profile.mode) == MODE_CDN -> {
                     putJsonArray("LimitTunnelProtocols") { CDN_PROTOCOLS.forEach { add(it) } }
                     put("DisableTactics", true)
                 }
-                MODE_DIRECT -> {
+                mode(profile.mode) == MODE_DIRECT -> {
                     putJsonArray("LimitTunnelProtocols") { NON_INPROXY_PROTOCOLS.forEach { add(it) } }
                     put("DisableTactics", true)
                 }
-                else -> putJsonArray("LimitTunnelProtocols") { NON_INPROXY_PROTOCOLS.forEach { add(it) } }
+                else -> {
+                    putJsonArray("LimitTunnelProtocols") { NON_INPROXY_PROTOCOLS.forEach { add(it) } }
+                    // 3.4.12: tactics must stay off in auto too. With
+                    // tactics on, server tactics override the pool cap
+                    // (log peak 50 vs configured 12) and force
+                    // INPROXY-WEBRTC candidates despite the protocol
+                    // limit and zero inproxy probability; STUN then
+                    // times out and no tunnel establishes. The Aether
+                    // helper already connects with MODE_DIRECT
+                    // (tactics off, pool 8).
+                    put("DisableTactics", true)
+                }
             }
         }
         return config.toString()
@@ -122,7 +189,7 @@ object PsiphonConfigBuilder {
             .orEmpty()
         return buildJsonObject {
             root.forEach { (k, v) -> if (k != "LimitTunnelProtocols") put(k, v) }
-            put("UpstreamProxyURL", "socks5://127.0.0.1:$socksPort")
+            put("UpstreamProxyURL", LocalProxyAuth.socksUrl(socksPort))
             if (filtered.isNotEmpty()) putJsonArray("LimitTunnelProtocols") { filtered.forEach { add(it) } }
         }.toString()
     }

@@ -8,6 +8,10 @@ enum class ColorStyle { ZedSecure, TonalSpot, Vibrant, Expressive, Rainbow, Frui
 
 enum class ColorContrast(val level: Double) { Standard(0.0), Medium(0.5), High(1.0) }
 
+// Noir is the only selectable design. The other values stay only
+// so stored settings from older builds still decode; they are
+// migrated to Noir on read (SettingsRepository) and are removed
+// with their UI code in the compiler-guided cleanup.
 enum class AppDesign { Bento, Pixel, Old, Glass, Noir }
 
 enum class ScreenTransition {
@@ -260,7 +264,7 @@ data class AppSettings(
     val customConfigCardColor: Long? = null,
     val customConfigCardTextColor: Long? = null,
 
-    val appDesign: AppDesign = AppDesign.Bento,
+    val appDesign: AppDesign = AppDesign.Noir,
 
     val bento: BentoPrefs = BentoPrefs(),
     val glass: GlassPrefs = GlassPrefs(),
@@ -384,6 +388,13 @@ data class AppSettings(
     val perAppBypassMode: Boolean = true,
     val perAppPackages: Set<String> = emptySet(),
 
+    // Per-app config routing: package name -> profile id. Each
+    // assigned app exits through its own profile; the rest use the
+    // active profile. Off by default; see PerAppConfigRouting for
+    // the fail-closed contract.
+    val perAppConfigEnabled: Boolean = false,
+    val perAppConfigRoutes: Map<String, String> = emptyMap(),
+
     val muxEnabled: Boolean = false,
     val muxConcurrency: Int = 8,
     val muxXudpConcurrency: Int = 16,
@@ -410,7 +421,7 @@ data class AppSettings(
 
     val singBoxTunStack: SingBoxStack = SingBoxStack.Auto,
 
-    val singBoxStrictRoute: Boolean = false,
+    val singBoxStrictRoute: Boolean = true,
 
     val singBoxStoreCache: Boolean = true,
 
@@ -473,13 +484,12 @@ data class AppSettings(
 
     val dnsWorkerMode: String = "per_query",
 
-    val preventDnsFallback: Boolean = true,
 
     val sshCipher: String = "auto",
     val sshCompression: Boolean = false,
     val sshMaxChannels: Int = 16,
 
-    val killSwitch: Boolean = false,
+    val killSwitch: Boolean = true,
 
     val torBridgesMode: String = "none",
 
@@ -525,6 +535,24 @@ data class AppSettings(
     val localProxyAuth: Boolean = true,
 
     val reconnectOnNetworkChange: Boolean = true,
+
+    // Auto-fallback (3.4.0): on by default. A failed single-tunnel
+    // Aether connect escalates exactly once to a Psiphon-carrier +
+    // Aether-exit chain, fail-closed between engines and never to
+    // direct traffic. The user can turn it off in VPN settings.
+    val chainFallbackEnabled: Boolean = true,
+
+    // Ephemeral mode (3.4.0): keys, profiles and settings live in
+    // memory only; nothing new is written to disk and core work
+    // dirs are wiped. Turning it on requires explicit confirmation
+    // in the UI; settings are lost when the app closes.
+    val ephemeralMode: Boolean = false,
+
+    // Screenshots (3.4.17): FLAG_SECURE blocks screenshots, screen
+    // recording and recents thumbnails. Secure by default; the
+    // user can allow screenshots in VPN settings and turn the
+    // block back on at any time. Applies immediately.
+    val allowScreenshots: Boolean = false,
 ) {
     val useHevTun: Boolean get() = true
 

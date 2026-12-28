@@ -84,14 +84,7 @@ import dev.cluvex.zedsecure.shared.resources.logs_sites_search
 import dev.cluvex.zedsecure.shared.resources.logs_source_all
 import dev.cluvex.zedsecure.shared.resources.logs_source_app
 import dev.cluvex.zedsecure.shared.resources.logs_title
-import dev.cluvex.zedsecure.ui.glass.Glass
-import dev.cluvex.zedsecure.ui.glass.GlassGroupChip
-import dev.cluvex.zedsecure.ui.glass.GlassIcons
-import dev.cluvex.zedsecure.ui.glass.GlassShapes
-import dev.cluvex.zedsecure.ui.glass.GlassToolGroup
-import dev.cluvex.zedsecure.ui.glass.GlassToolItem
-import dev.cluvex.zedsecure.ui.glass.GlassType
-import dev.cluvex.zedsecure.ui.glass.glassModule
+import dev.cluvex.zedsecure.ui.noir.NoirIcons
 import dev.cluvex.zedsecure.ui.platform.LocalPlatform
 import dev.cluvex.zedsecure.ui.platform.draggableHorizontalScroll
 import dev.cluvex.zedsecure.ui.platform.mouseDragScrollVertical
@@ -115,6 +108,7 @@ private fun sourceOfKind(kind: String?): LogSource? = when (kind) {
     VpnManager.KIND_SINGBOX -> LogSource.SingBox
     VpnManager.KIND_TOR -> LogSource.Tor
     VpnManager.KIND_PSIPHON -> LogSource.Psiphon
+    VpnManager.KIND_GEPH -> LogSource.Geph
     VpnManager.KIND_DNS_TUNNEL -> LogSource.DnsTunnel
     VpnManager.KIND_MASTERDNS -> LogSource.MasterDns
     VpnManager.KIND_SSH -> LogSource.Ssh
@@ -130,6 +124,7 @@ private fun sourceName(source: LogSource): String = when (source) {
     LogSource.SingBox -> "sing-box"
     LogSource.Tor -> "Tor"
     LogSource.Psiphon -> "Psiphon"
+    LogSource.Geph -> "Geph"
     LogSource.DnsTunnel -> "DNSTT · VayDNS"
     LogSource.MasterDns -> "MasterDNS"
     LogSource.Ssh -> "SSH"
@@ -145,6 +140,7 @@ private fun sourceColor(source: LogSource, dark: Boolean): Color = when (source)
     LogSource.SingBox -> if (dark) Color(0xFFFF9230) else Color(0xFFE07A10)
     LogSource.Tor -> if (dark) Color(0xFFDB34F2) else Color(0xFFB028C8)
     LogSource.Psiphon -> if (dark) Color(0xFF30D158) else Color(0xFF248A3D)
+    LogSource.Geph -> if (dark) Color(0xFF64D2FF) else Color(0xFF0A84FF)
     LogSource.DnsTunnel -> if (dark) Color(0xFF00D2E0) else Color(0xFF0097A7)
     LogSource.MasterDns -> if (dark) Color(0xFF00DAC3) else Color(0xFF00897B)
     LogSource.Ssh -> if (dark) Color(0xFFB0B0B5) else Color(0xFF636366)
@@ -173,7 +169,6 @@ private const val SITES_TAB = "sites"
 @Composable
 fun LogPanel(modifier: Modifier, fill: Boolean, showTitle: Boolean = true, startOnSites: Boolean = false) {
     val platform = LocalPlatform.current
-    val glass = Glass.active
     val logsCopied = stringResource(Res.string.logs_copied)
     val entries by LogBus.entries.collectAsStateWithLifecycle()
     val sites by ConnectionFeed.sites.collectAsStateWithLifecycle()
@@ -243,222 +238,6 @@ fun LogPanel(modifier: Modifier, fill: Boolean, showTitle: Boolean = true, start
         )
         return
     }
-
-    Column(modifier) {
-        Row(
-            Modifier.fillMaxWidth().padding(bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (showTitle) {
-                Text(
-                    stringResource(Res.string.logs_title),
-                    style = if (glass) GlassType.title2() else MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = if (glass) Glass.colors.label else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-            } else {
-                Spacer(Modifier.weight(1f))
-            }
-            val copyLabel = stringResource(Res.string.logs_copy)
-            val shareLabel = stringResource(Res.string.logs_share)
-            val clearLabel = stringResource(Res.string.logs_clear)
-            val onCopy = {
-                platform.copyToClipboard(exportText())
-                platform.toast(logsCopied)
-            }
-            val onShare = { platform.shareText(exportText()) }
-            val onClear = clearShown
-            if (glass) {
-                GlassToolGroup(
-                    listOf(
-                        GlassToolItem(GlassIcons.Copy, copyLabel, onCopy),
-                        GlassToolItem(GlassIcons.Share, shareLabel, onShare),
-                        GlassToolItem(GlassIcons.Trash, clearLabel, onClear),
-                    ),
-                )
-            } else {
-                FilledTonalIconButton(onClick = onCopy) { Icon(painterResource(Res.drawable.ic_content_paste), copyLabel, Modifier.size(18.dp)) }
-                FilledTonalIconButton(onClick = onShare) { Icon(painterResource(Res.drawable.ic_ios_share), shareLabel, Modifier.size(18.dp)) }
-                FilledTonalIconButton(onClick = onClear) { Icon(painterResource(Res.drawable.ic_delete), clearLabel, Modifier.size(18.dp)) }
-            }
-        }
-
-        SearchBox(query, { query = it }, glass, if (sitesMode) Res.string.logs_sites_search else Res.string.logs_search)
-
-        Row(
-            Modifier.fillMaxWidth().draggableHorizontalScroll(rememberScrollState()).padding(vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            SourceTab(stringResource(Res.string.logs_source_all), entries.size, selected == null && !sitesMode, glass) { picked = "" }
-            SourceTab(stringResource(Res.string.logs_sites), sites.size, sitesMode, glass) { picked = SITES_TAB }
-            sources.forEach { src ->
-                SourceTab(sourceName(src), counts[src] ?: 0, selected == src, glass) { picked = src.name }
-            }
-        }
-
-        if (sitesMode) {
-            SitesBody(
-                sites = shownSites,
-                anySites = sites.isNotEmpty(),
-                glass = glass,
-                modifier = if (fill) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(440.dp),
-            )
-            return@Column
-        }
-
-        Box(if (fill) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(440.dp)) {
-            val dark = if (glass) Glass.colors.dark else MaterialTheme.colorScheme.background.let { (it.red + it.green + it.blue) / 3f < 0.5f }
-            val container = Modifier
-                .fillMaxSize()
-                .then(
-                    if (glass) {
-                        Modifier.glassModule(Glass.colors, GlassShapes.cell)
-                    } else {
-                        Modifier.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                    },
-                )
-            androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Box(container) {
-                    if (shown.isEmpty()) {
-                        Text(
-                            stringResource(if (entries.isEmpty()) Res.string.logs_empty else Res.string.logs_no_match),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (glass) Glass.colors.label2 else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(16.dp),
-                        )
-                    } else {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize().mouseDragScrollVertical(listState).padding(horizontal = 10.dp, vertical = 8.dp),
-                        ) {
-                            itemsIndexed(shown, key = { i, e -> "$i:${e.time}:${e.text.hashCode()}" }) { _, entry ->
-                                LogRow(entry, showSource = selected == null, dark = dark, glass = glass)
-                            }
-                        }
-                    }
-                }
-            }
-            if (!atBottom && shown.isNotEmpty()) {
-                Row(
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(12.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (glass) Glass.colors.tint else MaterialTheme.colorScheme.secondaryContainer)
-                        .clickable(role = Role.Button) { scope.launch { listState.scrollToItem(shown.lastIndex) } }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    val fg = if (glass) Color.White else MaterialTheme.colorScheme.onSecondaryContainer
-                    Icon(painterResource(Res.drawable.ic_keyboard_arrow_down), null, tint = fg, modifier = Modifier.size(16.dp))
-                    Text(stringResource(Res.string.logs_jump_latest), style = MaterialTheme.typography.labelMedium, color = fg)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SearchBox(query: String, onQuery: (String) -> Unit, glass: Boolean, hint: StringResource) {
-    val label = if (glass) Glass.colors.label else MaterialTheme.colorScheme.onSurface
-    val muted = if (glass) Glass.colors.label2 else MaterialTheme.colorScheme.onSurfaceVariant
-    val placeholder = stringResource(hint)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 42.dp)
-            .then(
-                if (glass) {
-                    Modifier.glassModule(Glass.colors, GlassShapes.capsule)
-                } else {
-                    Modifier.clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                },
-            )
-            .padding(start = 14.dp, end = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (glass) {
-            Icon(GlassIcons.Search, contentDescription = null, tint = muted, modifier = Modifier.size(17.dp))
-        } else {
-            Icon(painterResource(Res.drawable.ic_search), contentDescription = null, tint = muted, modifier = Modifier.size(18.dp))
-        }
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (query.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 1)
-            BasicTextField(
-                value = query,
-                onValueChange = onQuery,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = label),
-                cursorBrush = SolidColor(if (glass) Glass.colors.tint else MaterialTheme.colorScheme.primary),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        if (query.isNotEmpty()) {
-            Box(
-                Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button) { onQuery("") },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    GlassIcons.ClearFill,
-                    contentDescription = stringResource(Res.string.action_cancel),
-                    tint = muted,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SourceTab(label: String, count: Int, selected: Boolean, glass: Boolean, onClick: () -> Unit) {
-    if (glass) {
-        GlassGroupChip(label = label, count = count, selected = selected, onClick = onClick)
-    } else {
-        FilterChip(
-            selected = selected,
-            onClick = onClick,
-            label = { Text(if (count > 0) "$label  $count" else label) },
-        )
-    }
-}
-
-@Composable
-private fun LogRow(entry: LogEntry, showSource: Boolean, dark: Boolean, glass: Boolean) {
-    val base = if (glass) Glass.colors.label else MaterialTheme.colorScheme.onSurface
-    val muted = if (glass) Glass.colors.label2 else MaterialTheme.colorScheme.onSurfaceVariant
-    val error = if (glass) Glass.colors.red else MaterialTheme.colorScheme.error
-    val warn = if (glass) Glass.colors.orange else MaterialTheme.colorScheme.tertiary
-    val colour = when (entry.level) {
-        'E', 'F' -> error
-        'W' -> warn
-        'D', 'V' -> muted
-        else -> base
-    }
-    val mono = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, lineHeight = 16.sp)
-    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
-        Text(LogBus.clock(entry.time).substring(0, 8), style = mono, color = muted, maxLines = 1)
-        Spacer(Modifier.width(8.dp))
-        if (showSource) {
-            val tone = sourceColor(entry.source, dark)
-            Text(
-                sourceName(entry.source),
-                style = mono.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                color = tone,
-                maxLines = 1,
-                overflow = TextOverflow.Clip,
-                modifier = Modifier.width(62.dp),
-            )
-            Spacer(Modifier.width(4.dp))
-        }
-        Text(entry.text, style = mono, color = colour)
-    }
 }
 
 @Composable
@@ -504,21 +283,21 @@ private fun NoirLogBody(
                 Spacer(Modifier.weight(1f))
             }
             NoirIconButton(
-                icon = GlassIcons.Copy,
+                icon = NoirIcons.Copy,
                 label = stringResource(Res.string.logs_copy),
                 onClick = onCopy,
                 size = 40.dp,
                 iconSize = 18.dp,
             )
             NoirIconButton(
-                icon = GlassIcons.Share,
+                icon = NoirIcons.Share,
                 label = stringResource(Res.string.logs_share),
                 onClick = onShare,
                 size = 40.dp,
                 iconSize = 18.dp,
             )
             NoirIconButton(
-                icon = GlassIcons.Trash,
+                icon = NoirIcons.Trash,
                 label = stringResource(Res.string.logs_clear),
                 onClick = onClear,
                 size = 40.dp,
@@ -610,7 +389,7 @@ private fun NoirLogBody(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(GlassIcons.Down, contentDescription = null, tint = c.onChalk, modifier = Modifier.size(14.dp))
+                    Icon(NoirIcons.Down, contentDescription = null, tint = c.onChalk, modifier = Modifier.size(14.dp))
                     Text(stringResource(Res.string.logs_jump_latest), style = NoirType.label(13.sp), color = c.onChalk)
                 }
             }

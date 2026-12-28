@@ -34,14 +34,17 @@ data class MasterDnsProfile(
             .filter { it.isNotEmpty() && !it.startsWith("#") }
             .joinToString("\n")
 
-    fun toToml(listenIp: String = "127.0.0.1"): String = buildString {
+    fun toToml(listenIp: String = "127.0.0.1", socksUser: String = "", socksPass: String = ""): String = buildString {
         appendLine("DOMAINS = ${domainsArray()}")
         appendLine("DATA_ENCRYPTION_METHOD = $encryptionMethod")
         appendLine("ENCRYPTION_KEY = ${tomlString(encryptionKey)}")
         appendLine("PROTOCOL_TYPE = \"SOCKS5\"")
         appendLine("LISTEN_IP = ${tomlString(listenIp)}")
         appendLine("LISTEN_PORT = $listenPort")
-        appendLine("SOCKS5_AUTH = false")
+        // 3.4.23: local SOCKS requires the per-session token.
+        appendLine("SOCKS5_AUTH = true")
+        appendLine("SOCKS5_USER = ${tomlString(socksUser)}")
+        appendLine("SOCKS5_PASS = ${tomlString(socksPass)}")
         appendLine("RESOLVER_BALANCING_STRATEGY = $balancingStrategy")
         appendLine("PACKET_DUPLICATION_COUNT = ${packetDuplication.coerceIn(1, 10)}")
         appendLine("UPLOAD_COMPRESSION_TYPE = $compression")

@@ -197,6 +197,8 @@ internal class NoirSceneState {
     var arc = 0f
     var cur: FloatArray? = null
     var scramble: FloatArray? = null
+    var cellDist: FloatArray? = null
+    var cellPhase: FloatArray? = null
     var lastScramble = -1.0
     var revealAt = 0.0
     var revealCode: String? = null
@@ -441,6 +443,20 @@ internal fun DrawScope.drawNoirFlag(
     val n = cols * rows
     val cur = s.cur?.takeIf { it.size == n * 3 } ?: FloatArray(n * 3) { 0.13f }.also { s.cur = it }
     val scr = s.scramble?.takeIf { it.size == n * 3 } ?: FloatArray(n * 3) { 0.13f }.also { s.scramble = it }
+    // Per-cell geometry is constant for a grid size; computing hypot and
+    // the phase base for all 360 cells on every frame was pure waste.
+    val dists = s.cellDist?.takeIf { it.size == n } ?: FloatArray(n).also { arr ->
+        for (j in 0 until rows) for (i in 0 until cols) {
+            val dx = i - (cols - 1) / 2f
+            val dy = (j - (rows - 1) / 2f) * 1.4f
+            arr[j * cols + i] = hypot(dx, dy)
+        }
+        s.cellDist = arr
+    }
+    val phases = s.cellPhase?.takeIf { it.size == n } ?: FloatArray(n).also { arr ->
+        for (j in 0 until rows) for (i in 0 until cols) arr[j * cols + i] = i * 0.42f + j * 0.1f
+        s.cellPhase = arr
+    }
     val flag = if (on) grids?.of(exitCode) else null
     val code = exitCode?.uppercase()
     if (on && code != s.revealCode) {
@@ -474,9 +490,7 @@ internal fun DrawScope.drawNoirFlag(
     for (j in 0 until rows) {
         for (i in 0 until cols) {
             val idx = j * cols + i
-            val dx = i - (cols - 1) / 2f
-            val dy = (j - (rows - 1) / 2f) * 1.4f
-            val dist = hypot(dx, dy)
+            val dist = dists[idx]
             val delay = if (live) dist * 0.035f else 0f
             var tr: Float
             var tg: Float
@@ -509,7 +523,7 @@ internal fun DrawScope.drawNoirFlag(
             cur[idx * 3] += (tr - cur[idx * 3]) * k
             cur[idx * 3 + 1] += (tg - cur[idx * 3 + 1]) * k
             cur[idx * 3 + 2] += (tb - cur[idx * 3 + 2]) * k
-            val ph = i * 0.42f + j * 0.1f - tf * 2.3f
+            val ph = phases[idx] - tf * 2.3f
             val wave = sin(ph)
             val shade = if (on) 0.8f + 0.2f * cos(ph) else 1f
             val x = gx + i * pitch

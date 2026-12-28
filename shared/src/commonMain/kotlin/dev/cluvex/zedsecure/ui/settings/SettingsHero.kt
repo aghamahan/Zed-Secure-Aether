@@ -6,6 +6,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -148,20 +151,14 @@ private fun HeroMark(reduceMotion: Boolean) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        MorphingBlob(
-            progress = progress,
-            brush = brush,
+        Image(
+            painterResource(Res.drawable.ic_z_security),
+            contentDescription = null,
+            contentScale = ContentScale.FillBounds,
             modifier = Modifier
                 .size(112.dp)
-                .graphicsLayer { rotationZ = spin.value },
-            startShape = HeroShapes[index],
-            endShape = HeroShapes[(index + 1) % HeroShapes.size],
-        )
-        Icon(
-            painterResource(Res.drawable.ic_zed_glyph),
-            contentDescription = null,
-            tint = cs.onPrimary,
-            modifier = Modifier.size(58.dp),
+                .graphicsLayer { rotationZ = spin.value }
+                .clip(RoundedCornerShape(26.dp)),
         )
     }
 }

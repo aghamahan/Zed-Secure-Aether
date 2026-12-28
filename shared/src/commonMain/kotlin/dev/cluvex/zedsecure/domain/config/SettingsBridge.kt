@@ -94,13 +94,16 @@ fun AppSettings.engineRemoteDns(): String =
         ?: XrayJsonBuilder.ENGINE_REMOTE_DNS
 
 fun AppSettings.lanShare(): XrayJsonBuilder.LanShare? =
-    if (!proxySharing) null
+    // LAN sharing is fail-closed: authentication is mandatory and a
+    // weak or missing password disables sharing instead of exposing
+    // an unauthenticated proxy on the local network.
+    if (!proxySharing || socksUsername.isBlank() || socksPassword.length < 16) null
     else XrayJsonBuilder.LanShare(
         port = effectiveLanSocksPort,
         username = socksUsername.trim(),
         password = socksPassword,
         udp = socksEnableUdp,
-        auth = lanShareAuth,
+        auth = true,
         http = appendHttpProxy,
     )
 

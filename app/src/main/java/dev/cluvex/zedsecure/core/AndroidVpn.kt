@@ -19,7 +19,11 @@ object AndroidVpn {
         val viaFile = configJson.length > INLINE_CONFIG_LIMIT
         val handoff = if (viaFile) {
             runCatching {
-                java.io.File(context.filesDir, "pending-config.json").apply { writeText(configJson) }
+                java.io.File(context.noBackupFilesDir, "pending-config.sealed").apply {
+                    writeText(SecretBox.seal(configJson, "pending-config"))
+                    setReadable(false, false); setReadable(true, true)
+                    setWritable(false, false); setWritable(true, true)
+                }
             }.getOrNull()
         } else {
             null

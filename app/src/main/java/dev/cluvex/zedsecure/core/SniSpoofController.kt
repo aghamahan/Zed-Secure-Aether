@@ -26,6 +26,15 @@ class SniSpoofController(
     val isRunning: Boolean get() = active.get()
 
     fun start(): Boolean {
+        // SECURITY FIX: strict validation before any root command;
+        // imported values never reach the shell unvalidated.
+        val hostOk = Regex("^[A-Za-z0-9.\\[\\]:-]{1,255}$").matches(connectTarget)
+        val sniOk = Regex("^[A-Za-z0-9.-]{1,253}$").matches(fakeSni)
+        val utlsOk = utls in setOf("firefox", "chrome", "safari", "edge", "random")
+        if (!hostOk || !sniOk || !utlsOk || listenPort !in 1..65535) {
+            Log.e(TAG, "sni-spoof parameters rejected")
+            return false
+        }
         if (!rootAvailable()) {
             Log.e(TAG, "root not available")
             return false

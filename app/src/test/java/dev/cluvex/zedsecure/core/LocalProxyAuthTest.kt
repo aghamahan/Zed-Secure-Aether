@@ -9,7 +9,7 @@ class LocalProxyAuthTest {
     @Test fun freshRandomTokenPerBegin() {
         val a = LocalProxyAuth.begin()
         val b = LocalProxyAuth.begin()
-        assertTrue(a.pass.length >= 24)
+        assertTrue(a.pass.length >= 44) // >=32 random bytes of entropy
         assertTrue(a.user != b.user || a.pass != b.pass)
         LocalProxyAuth.end()
     }

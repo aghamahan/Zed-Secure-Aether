@@ -42,7 +42,6 @@ import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.noir_live_routing
 import dev.cluvex.zedsecure.shared.resources.noir_live_routing_all
 import dev.cluvex.zedsecure.shared.resources.noir_live_routing_wait
-import dev.cluvex.zedsecure.ui.glass.GlassIcons
 import dev.cluvex.zedsecure.ui.home.NoirRoutePill
 import dev.cluvex.zedsecure.ui.home.connRouteLabel
 import dev.cluvex.zedsecure.ui.home.noirRouteTone
@@ -87,7 +86,7 @@ internal fun NoirLiveRouting(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(stringResource(Res.string.noir_live_routing_all), style = NoirType.label(13.sp), color = c.text)
-                    Icon(GlassIcons.ChevronRight, contentDescription = null, tint = c.text2, modifier = Modifier.size(12.dp))
+                    Icon(NoirIcons.ChevronRight, contentDescription = null, tint = c.text2, modifier = Modifier.size(12.dp))
                 }
             }
         }

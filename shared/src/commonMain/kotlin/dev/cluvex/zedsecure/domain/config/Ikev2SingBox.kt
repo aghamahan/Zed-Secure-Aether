@@ -29,7 +29,8 @@ object Ikev2SingBox {
     private val PRF = setOf("prfsha1", "prfsha256", "prfsha384", "prfsha512")
 
     private val GROUPS = setOf(
-        "modp1024", "modp2048", "modp3072", "modp4096", "ecp256", "ecp384", "ecp521", "curve25519", "x25519",
+        // SECURITY FIX: modp1024 rejected.
+        "modp2048", "modp3072", "modp4096", "ecp256", "ecp384", "ecp521", "curve25519", "x25519",
     )
 
     private val EXTRA_GROUP = Regex("ke[1-7]_(modp\\d{4}|ecp\\d{3}|curve25519|x25519|mlkem768|mlkem1024|none)")

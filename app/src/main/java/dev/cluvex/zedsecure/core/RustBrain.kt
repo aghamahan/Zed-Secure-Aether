@@ -18,6 +18,13 @@ object RustBrain {
     @JvmStatic
     private external fun buildAetherEnv(input: String): String?
 
+    @JvmStatic
+    private external fun nativeRootCheckImpl(): Boolean
+
+    /** Native root check (Rust); false if the library is absent. */
+    fun nativeRootCheck(): Boolean =
+        loaded && runCatching { nativeRootCheckImpl() }.getOrDefault(false)
+
     fun brainCall(op: String, input: String): String? =
         dev.cluvex.zedsecure.platform.rustBrainCall(op, input)
 
@@ -27,6 +34,7 @@ object RustBrain {
         socksPort: Int,
         httpPort: Int,
         upstreamSocksPort: Int?,
+        handshakeSocksPort: Int? = null,
     ): Map<String, String>? {
         if (!loaded) return null
         val input = buildString {
@@ -34,6 +42,7 @@ object RustBrain {
             appendLine("socksPort=$socksPort")
             appendLine("httpPort=$httpPort")
             appendLine("protocol=${profile.protocol}")
+            appendLine("protocolExplicit=${if (profile.protocolExplicit) 1 else 0}")
             appendLine("transport=${profile.transport}")
             appendLine("scanMode=${profile.scanMode}")
             appendLine("noize=${profile.noize}")
@@ -41,6 +50,8 @@ object RustBrain {
             appendLine("perfProfile=${profile.perfProfile}")
             appendLine("logLevel=${profile.logLevel}")
             appendLine("fragment=${if (profile.fragment) 1 else 0}")
+            appendLine("utlsProfile=${profile.utlsProfile}")
+            appendLine("ech=${if (profile.ech) 1 else 0}")
             appendLine("quickReconnect=${if (profile.quickReconnect) 1 else 0}")
             appendLine("endpoint=${profile.endpoint.trim()}")
             appendLine("wiwOuterPeer=${profile.wiwOuterPeer.trim()}")
@@ -52,6 +63,8 @@ object RustBrain {
             appendLine("accessClientId=${profile.accessClientId.trim()}")
             appendLine("accessClientSecret=${profile.accessClientSecret.trim()}")
             appendLine("gatewayProxy=${if (profile.gatewayProxy) 1 else 0}")
+            appendLine("exitCountry=${profile.exitCountry.trim()}")
+            handshakeSocksPort?.let { appendLine("handshakeSocksPort=$it") }
             upstreamSocksPort?.let { appendLine("upstreamSocksPort=$it") }
         }
         val output = runCatching { buildAetherEnv(input) }.getOrNull() ?: return null

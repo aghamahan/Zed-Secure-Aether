@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <!-- SPKI pinning for fixed first-party endpoints. Pins were
+         verified live on 2026-12-26; each set carries the leaf and
+         the issuing intermediate as backup so a leaf rotation under
+         the same intermediate does not brick the endpoint. The
+         expiration stops pinning instead of bricking after the
+         backup intermediate itself rotates; a core/app update must
+         refresh pins before then. MASQUE gateway pinning lives in
+         the Aether core (AETHER_TLS_VERIFY=1, always enforced).
+         User-chosen endpoints (subscriptions, DoH presets, AI,
+         IP APIs) cannot be pinned here and rely on system CA
+         validation; see SECURITY.md. -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">cloudflare-dns.com</domain>
+        <pin-set expiration="2028-01-01">
+            <pin digest="SHA-256">LthmteW0BvMC+26+NbWvJcHtEyU7R6ZzwZ0/VLMKU10=</pin>
+            <pin digest="SHA-256">NPRrBk96t64vay83a8Kf7kLV8Vmdi/17Qgpes328/Pk=</pin>
+        </pin-set>
+    </domain-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">api.cloudflareclient.com</domain>
+        <pin-set expiration="2027-09-01">
+            <pin digest="SHA-256">CeayRMJZQaJs6nfOpabrP9gGf7khOnr/yzRSyyQ8lOY=</pin>
+            <pin digest="SHA-256">s/tdAOmUzd8syaTuqfgGvFcn6DzA5Cmb+Vby1ST+U3Y=</pin>
+        </pin-set>
+    </domain-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

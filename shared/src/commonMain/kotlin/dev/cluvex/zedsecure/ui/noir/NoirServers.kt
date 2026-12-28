@@ -105,7 +105,6 @@ import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.*
 import dev.cluvex.zedsecure.ui.format.formatBytes
 import dev.cluvex.zedsecure.ui.format.ltrIsolate
-import dev.cluvex.zedsecure.ui.glass.GlassIcons
 import dev.cluvex.zedsecure.ui.onboarding.TourTargets
 import dev.cluvex.zedsecure.ui.onboarding.tourTarget
 import dev.cluvex.zedsecure.ui.platform.LocalPlatform
@@ -216,7 +215,7 @@ fun NoirServersTopBar(
             Spacer(Modifier.weight(1f))
             Box {
                 NoirIconButton(
-                    icon = if (testing) GlassIcons.Stop else GlassIcons.Bolt,
+                    icon = if (testing) NoirIcons.Stop else NoirIcons.Bolt,
                     label = stringResource(if (testing) Res.string.ping_stop else Res.string.ping_test),
                     onClick = onPing,
                     tint = if (testing) c.accent else c.text,
@@ -232,7 +231,7 @@ fun NoirServersTopBar(
             }
             Box {
                 NoirIconButton(
-                    icon = GlassIcons.More,
+                    icon = NoirIcons.More,
                     label = stringResource(Res.string.servers_actions),
                     onClick = onMore,
                     modifier = Modifier.tourTarget(TourTargets.SERVERS_MORE),
@@ -246,7 +245,7 @@ fun NoirServersTopBar(
                 )
             }
             NoirIconButton(
-                icon = GlassIcons.Plus,
+                icon = NoirIcons.Plus,
                 label = stringResource(Res.string.servers_add),
                 onClick = onAdd,
                 onLongClick = {
@@ -373,7 +372,7 @@ fun NoirServersSelectionBar(
                 height = 40.dp,
             )
             NoirIconButton(
-                icon = GlassIcons.Folder,
+                icon = NoirIcons.Folder,
                 label = stringResource(Res.string.groups_move),
                 onClick = onMove,
                 enabled = canMove && count > 0,
@@ -382,7 +381,7 @@ fun NoirServersSelectionBar(
                 outline = null,
             )
             NoirIconButton(
-                icon = GlassIcons.Trash,
+                icon = NoirIcons.Trash,
                 label = stringResource(Res.string.action_delete),
                 onClick = onDelete,
                 enabled = count > 0,
@@ -392,7 +391,7 @@ fun NoirServersSelectionBar(
                 outline = null,
             )
             NoirIconButton(
-                icon = GlassIcons.Close,
+                icon = NoirIcons.Close,
                 label = stringResource(Res.string.action_cancel),
                 onClick = onClose,
                 size = 42.dp,
@@ -640,7 +639,7 @@ fun NoirServersProviderCard(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(44.dp).clip(CircleShape).background(c.raised3), contentAlignment = Alignment.Center) {
-                Icon(GlassIcons.Link, contentDescription = null, tint = c.text, modifier = Modifier.size(20.dp))
+                Icon(NoirIcons.Link, contentDescription = null, tint = c.text, modifier = Modifier.size(20.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
@@ -663,7 +662,7 @@ fun NoirServersProviderCard(
                     NoirSpinner(size = 20.dp, color = c.text)
                 } else {
                     NoirIconButton(
-                        icon = GlassIcons.Refresh,
+                        icon = NoirIcons.Refresh,
                         label = stringResource(Res.string.subs_update),
                         onClick = onUpdate,
                         container = c.raised3,
@@ -708,7 +707,7 @@ fun NoirServersProviderCard(
                     label = stringResource(Res.string.subs_support),
                     selected = false,
                     onClick = { onOpenUrl(url) },
-                    leading = GlassIcons.Info,
+                    leading = NoirIcons.Info,
                 )
             }
             sub.webPageUrl?.let { url ->
@@ -716,14 +715,14 @@ fun NoirServersProviderCard(
                     label = stringResource(Res.string.subs_website),
                     selected = false,
                     onClick = { onOpenUrl(url) },
-                    leading = GlassIcons.Globe,
+                    leading = NoirIcons.Globe,
                 )
             }
             NoirChip(
                 label = stringResource(Res.string.noir_servers_manage),
                 selected = false,
                 onClick = onManage,
-                leading = GlassIcons.Sliders,
+                leading = NoirIcons.Sliders,
             )
         }
     }
@@ -769,7 +768,7 @@ fun NoirServersAutoCard(
     ) {
         Box(Modifier.size(44.dp).serversHalo(tone, live), contentAlignment = Alignment.Center) {
             Box(Modifier.matchParentSize().clip(CircleShape).background(tone))
-            Icon(GlassIcons.Bolt, contentDescription = null, tint = NoirPalette.onColor(tone), modifier = Modifier.size(20.dp))
+            Icon(NoirIcons.Bolt, contentDescription = null, tint = NoirPalette.onColor(tone), modifier = Modifier.size(20.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -788,7 +787,7 @@ fun NoirServersAutoCard(
             Text(line, style = NoirType.body(13.sp), color = c.text2, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         NoirIconButton(
-            icon = GlassIcons.Info,
+            icon = NoirIcons.Info,
             label = stringResource(Res.string.auto_details),
             onClick = onDetails,
             size = 40.dp,
@@ -830,7 +829,7 @@ fun NoirServersEmptyState(onAdd: () -> Unit, onPaste: () -> Unit, modifier: Modi
                 text = stringResource(Res.string.servers_add),
                 onClick = onAdd,
                 kind = NoirButtonKind.Accent,
-                icon = GlassIcons.Plus,
+                icon = NoirIcons.Plus,
                 modifier = Modifier.widthIn(max = 320.dp).fillMaxWidth(),
             )
             Spacer(Modifier.height(10.dp))
@@ -838,7 +837,7 @@ fun NoirServersEmptyState(onAdd: () -> Unit, onPaste: () -> Unit, modifier: Modi
                 text = stringResource(Res.string.servers_add_clipboard),
                 onClick = onPaste,
                 kind = NoirButtonKind.Secondary,
-                icon = GlassIcons.Clipboard,
+                icon = NoirIcons.Clipboard,
                 modifier = Modifier.widthIn(max = 320.dp).fillMaxWidth(),
             )
         }
@@ -886,6 +885,7 @@ fun NoirServersAddSheet(
     onProxyChain: () -> Unit,
     onCrossChain: () -> Unit,
     onSubscription: () -> Unit,
+    onGeph: () -> Unit = {},
 ) {
     val platform = LocalPlatform.current
     val free = stringResource(Res.string.add_free_badge)
@@ -899,54 +899,55 @@ fun NoirServersAddSheet(
             Res.string.add_group_import,
             free,
             buildList {
-                add(NoirServersAddEntry(GlassIcons.Clipboard, Res.string.servers_add_clipboard, onPasteLink))
-                add(NoirServersAddEntry(GlassIcons.Folder, Res.string.servers_add_file, onImportFile))
-                if (platform.supportsQrScan) add(NoirServersAddEntry(GlassIcons.QrFill, Res.string.servers_add_scan_qr, onScanQr))
-                add(NoirServersAddEntry(GlassIcons.Qr, Res.string.servers_add_scan_image, onScanQrImage))
-                add(NoirServersAddEntry(GlassIcons.Pencil, Res.string.servers_add_manual, onManual))
-                add(NoirServersAddEntry(GlassIcons.Code, Res.string.servers_add_custom, onCustom))
+                add(NoirServersAddEntry(NoirIcons.Clipboard, Res.string.servers_add_clipboard, onPasteLink))
+                add(NoirServersAddEntry(NoirIcons.Folder, Res.string.servers_add_file, onImportFile))
+                if (platform.supportsQrScan) add(NoirServersAddEntry(NoirIcons.QrFill, Res.string.servers_add_scan_qr, onScanQr))
+                add(NoirServersAddEntry(NoirIcons.Qr, Res.string.servers_add_scan_image, onScanQrImage))
+                add(NoirServersAddEntry(NoirIcons.Pencil, Res.string.servers_add_manual, onManual))
+                add(NoirServersAddEntry(NoirIcons.Code, Res.string.servers_add_custom, onCustom))
             },
         )
         ServersAddGroup(
             Res.string.add_group_tunnels,
             free,
             buildList {
-                add(NoirServersAddEntry(GlassIcons.Bolt, Res.string.psiphon_add_title, onPsiphon, free = true))
-                add(NoirServersAddEntry(GlassIcons.Layers, Res.string.tor_add_title, onTor, free = true))
-                add(NoirServersAddEntry(GlassIcons.Code, Res.string.ssh_add_title, onSsh))
-                add(NoirServersAddEntry(GlassIcons.Cloud, Res.string.warp_add_title, onWarp, free = true))
-                add(NoirServersAddEntry(GlassIcons.Bolt, Res.string.aether_add_title, onAether, free = true))
-                if (platform.supportsSniSpoof) add(NoirServersAddEntry(GlassIcons.Wand, Res.string.snispoof_add_title, onSniSpoof))
+                add(NoirServersAddEntry(NoirIcons.Bolt, Res.string.psiphon_add_title, onPsiphon, free = true))
+                add(NoirServersAddEntry(NoirIcons.Shield, Res.string.geph_add_title, onGeph, free = true))
+                add(NoirServersAddEntry(NoirIcons.Layers, Res.string.tor_add_title, onTor, free = true))
+                add(NoirServersAddEntry(NoirIcons.Code, Res.string.ssh_add_title, onSsh))
+                add(NoirServersAddEntry(NoirIcons.Cloud, Res.string.warp_add_title, onWarp, free = true))
+                add(NoirServersAddEntry(NoirIcons.Bolt, Res.string.aether_add_title, onAether, free = true))
+                if (platform.supportsSniSpoof) add(NoirServersAddEntry(NoirIcons.Wand, Res.string.snispoof_add_title, onSniSpoof))
             },
         )
         ServersAddGroup(
             Res.string.add_group_dns,
             free,
             listOf(
-                NoirServersAddEntry(GlassIcons.Globe, Res.string.dns_tunnel_add_title, onDnsTunnel),
-                NoirServersAddEntry(GlassIcons.Antenna, Res.string.master_dns_add_title, onMasterDns),
+                NoirServersAddEntry(NoirIcons.Globe, Res.string.dns_tunnel_add_title, onDnsTunnel),
+                NoirServersAddEntry(NoirIcons.Antenna, Res.string.master_dns_add_title, onMasterDns),
             ),
         )
         ServersAddGroup(
             Res.string.add_group_vpn,
             free,
             listOf(
-                NoirServersAddEntry(GlassIcons.LockShield, Res.string.openconnect_add_title, onOpenConnect),
-                NoirServersAddEntry(GlassIcons.Lock, Res.string.ikev2_add_title, onIkev2),
+                NoirServersAddEntry(NoirIcons.LockShield, Res.string.openconnect_add_title, onOpenConnect),
+                NoirServersAddEntry(NoirIcons.Lock, Res.string.ikev2_add_title, onIkev2),
             ),
         )
         ServersAddGroup(
             Res.string.add_group_chains,
             free,
             listOf(
-                NoirServersAddEntry(GlassIcons.Link, Res.string.proxychain_add_title, onProxyChain),
-                NoirServersAddEntry(GlassIcons.Merge, Res.string.crosschain_add_title, onCrossChain),
+                NoirServersAddEntry(NoirIcons.Link, Res.string.proxychain_add_title, onProxyChain),
+                NoirServersAddEntry(NoirIcons.Merge, Res.string.crosschain_add_title, onCrossChain),
             ),
         )
         ServersAddGroup(
             Res.string.add_group_subscription,
             free,
-            listOf(NoirServersAddEntry(GlassIcons.Subscriptions, Res.string.subs_add, onSubscription)),
+            listOf(NoirServersAddEntry(NoirIcons.Subscriptions, Res.string.subs_add, onSubscription)),
         )
         Spacer(Modifier.height(8.dp))
     }
@@ -1094,7 +1095,7 @@ private fun ServersSelectMark(selected: Boolean) {
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            GlassIcons.CheckBold,
+            NoirIcons.CheckBold,
             contentDescription = null,
             tint = c.onChalk,
             modifier = Modifier.size(13.dp).graphicsLayer {
@@ -1188,17 +1189,17 @@ private fun ServersDetails(
     val ping = profile.lastPingMs
     val tools = buildList {
         if (canPing) {
-            add(NoirServersTool(GlassIcons.Bolt, Res.string.ping_real, onPingReal))
-            add(NoirServersTool(GlassIcons.Speed, Res.string.ping_tcp, onPingTcp))
+            add(NoirServersTool(NoirIcons.Bolt, Res.string.ping_real, onPingReal))
+            add(NoirServersTool(NoirIcons.Speed, Res.string.ping_tcp, onPingTcp))
         }
         if (canShare) {
-            add(NoirServersTool(GlassIcons.Share, Res.string.action_share, onShare))
-            add(NoirServersTool(GlassIcons.Qr, Res.string.noir_servers_qr, onShareQr))
+            add(NoirServersTool(NoirIcons.Share, Res.string.action_share, onShare))
+            add(NoirServersTool(NoirIcons.Qr, Res.string.noir_servers_qr, onShareQr))
         }
-        if (profile.isEditable) add(NoirServersTool(GlassIcons.Sliders, Res.string.action_edit, onEdit))
-        add(NoirServersTool(GlassIcons.Pencil, Res.string.servers_rename, onRename))
-        if (onMoveGroup != null) add(NoirServersTool(GlassIcons.Folder, Res.string.noir_servers_move, onMoveGroup))
-        add(NoirServersTool(GlassIcons.Trash, Res.string.action_delete, onDelete, danger = true))
+        if (profile.isEditable) add(NoirServersTool(NoirIcons.Sliders, Res.string.action_edit, onEdit))
+        add(NoirServersTool(NoirIcons.Pencil, Res.string.servers_rename, onRename))
+        if (onMoveGroup != null) add(NoirServersTool(NoirIcons.Folder, Res.string.noir_servers_move, onMoveGroup))
+        add(NoirServersTool(NoirIcons.Trash, Res.string.action_delete, onDelete, danger = true))
     }
     val tech = if (profile.isCustom) {
         stringResource(Res.string.servers_custom_config)
@@ -1213,15 +1214,15 @@ private fun ServersDetails(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            serversEndpoint(profile)?.let { ServersInfo(ltrIsolate(it), GlassIcons.Globe) }
-            ServersInfo(NoirType.caps(tech), GlassIcons.Layers, mono = Noir.latin)
+            serversEndpoint(profile)?.let { ServersInfo(ltrIsolate(it), NoirIcons.Globe) }
+            ServersInfo(NoirType.caps(tech), NoirIcons.Layers, mono = Noir.latin)
             if (subscription != null) {
-                ServersInfo(subscription, GlassIcons.Subscriptions, mono = false)
+                ServersInfo(subscription, NoirIcons.Subscriptions, mono = false)
             }
             if (ping != null) {
                 ServersInfo(
                     text = if (ping > 0) ltrIsolate("$ping ms") else stringResource(Res.string.glass_timeout),
-                    icon = GlassIcons.Bolt,
+                    icon = NoirIcons.Bolt,
                     color = noirPingColor(if (ping > 0) ping else -1),
                     mono = ping > 0,
                 )
@@ -1287,7 +1288,7 @@ private fun ServersUse(active: Boolean, connection: ConnectionState, onUse: () -
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         ) {
-            Icon(GlassIcons.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+            Icon(NoirIcons.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
             Text(
                 stringResource(
                     if (connection == ConnectionState.Connected) Res.string.noir_servers_in_use else Res.string.noir_servers_badge_selected,
@@ -1419,7 +1420,7 @@ private fun ServersRadar(modifier: Modifier = Modifier) {
                 .border(1.dp, c.line2, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(GlassIcons.Server, contentDescription = null, tint = c.text, modifier = Modifier.size(24.dp))
+            Icon(NoirIcons.Server, contentDescription = null, tint = c.text, modifier = Modifier.size(24.dp))
         }
     }
 }
@@ -1498,6 +1499,6 @@ private fun ServersAddRow(entry: NoirServersAddEntry, free: String) {
         if (entry.free) {
             ServersTag(free, color = c.onAccent, container = c.accent)
         }
-        Icon(GlassIcons.ChevronRight, contentDescription = null, tint = c.text3, modifier = Modifier.size(13.dp))
+        Icon(NoirIcons.ChevronRight, contentDescription = null, tint = c.text3, modifier = Modifier.size(13.dp))
     }
 }

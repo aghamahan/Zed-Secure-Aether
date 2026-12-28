@@ -76,7 +76,6 @@ import dev.cluvex.zedsecure.domain.model.NoirNumbers
 import dev.cluvex.zedsecure.domain.model.NoirPrefs
 import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.*
-import dev.cluvex.zedsecure.ui.glass.GlassIcons
 import dev.cluvex.zedsecure.ui.navigation.TopDestination
 import dev.cluvex.zedsecure.ui.platform.LocalPlatform
 import dev.cluvex.zedsecure.ui.platform.appVerticalScroll
@@ -274,7 +273,7 @@ internal fun NoirCustomizePage(
                     onClick = { confirmReset = true },
                     modifier = Modifier.fillMaxWidth(),
                     kind = NoirButtonKind.Secondary,
-                    icon = GlassIcons.Refresh,
+                    icon = NoirIcons.Refresh,
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
@@ -769,7 +768,7 @@ private fun NoirCustomizeBlockRow(
         }
         Spacer(Modifier.width(8.dp))
         NoirIconButton(
-            icon = GlassIcons.Up,
+            icon = NoirIcons.Up,
             label = stringResource(Res.string.bento_move_earlier),
             onClick = { onMove(-1) },
             size = 36.dp,
@@ -781,7 +780,7 @@ private fun NoirCustomizeBlockRow(
         )
         Spacer(Modifier.width(6.dp))
         NoirIconButton(
-            icon = GlassIcons.Down,
+            icon = NoirIcons.Down,
             label = stringResource(Res.string.bento_move_later),
             onClick = { onMove(1) },
             size = 36.dp,
@@ -860,7 +859,7 @@ private fun NoirCustomizeMotion(p: NoirPrefs, set: NoirCustomizeSet) {
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(GlassIcons.Hand, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
+                Icon(NoirIcons.Hand, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(10.dp))
                 Text(stringResource(Res.string.noir_customize_tilt_demo), style = NoirType.label(15.sp), color = c.text)
             }

@@ -41,10 +41,20 @@ object LocalSecrets {
     private fun secret(ctx: Context, key: String): String {
         cache[key]?.let { return it }
         val prefs = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val value = prefs.getString(key, null)?.takeIf { it.length == 64 }
-            ?: ByteArray(32).also { SecureRandom().nextBytes(it) }
-                .joinToString("") { "%02x".format(it) }
-                .also { prefs.edit().putString(key, it).commit() }
+        val stored = prefs.getString(key, null)
+        val opened = stored?.let {
+            runCatching { SecretBox.open(it, "local-secret:$key") }.getOrNull()
+        }?.takeIf { it.length == 64 }
+        val value = opened ?: ByteArray(32).also { SecureRandom().nextBytes(it) }
+            .joinToString("") { "%02x".format(it) }
+        if (stored == null || !SecretBox.isSealed(stored) || opened == null) {
+            // Migrate legacy plaintext and fail closed if Keystore
+            // sealing is unavailable; never persist a new plaintext.
+            val sealed = SecretBox.seal(value, "local-secret:$key")
+            check(prefs.edit().putString(key, sealed).commit()) {
+                "could not persist sealed local secret"
+            }
+        }
         cache[key] = value
         return value
     }

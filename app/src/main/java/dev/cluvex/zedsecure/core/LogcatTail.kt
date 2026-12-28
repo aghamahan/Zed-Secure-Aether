@@ -58,6 +58,11 @@ object LogcatTail {
 
     private val XRAY_LEVEL = Regex("\\[(Debug|Info|Warning|Error)\\]")
 
+    // Psiphon notices arrive via GoLog as JSON with noticeType,
+    // logged at error level by the Go bridge regardless of the
+    // notice severity; without this, Info notices render red.
+    private val NOTICE_TYPE = Regex("\"noticeType\"\\s*:\\s*\"(Info|Warning|Error)\"")
+
     private val XRAY_STAMP = Regex("^\\d{4}/\\d\\d/\\d\\d \\d\\d:\\d\\d:\\d\\d(\\.\\d+)? ")
 
     private fun parse(line: String): LogEntry? {
@@ -78,6 +83,15 @@ object LogcatTail {
                 }
                 val text = r.groupValues[2].ifEmpty { r.groupValues[3] }.replace("\\\"", "\"") + r.groupValues[4]
                 return LogEntry(time, LogSource.DnsTunnel, lv, LogBus.clean(text.trim()))
+            }
+            val notice = NOTICE_TYPE.find(message)?.groupValues?.get(1)
+            if (notice != null) {
+                val lv = when (notice) {
+                    "Warning" -> 'W'
+                    "Error" -> 'E'
+                    else -> 'I'
+                }
+                return LogEntry(time, LogSource.Psiphon, lv, LogBus.clean(message))
             }
             val lv = when (XRAY_LEVEL.find(message)?.groupValues?.get(1)) {
                 "Debug" -> 'D'

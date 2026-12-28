@@ -45,7 +45,6 @@ import dev.cluvex.zedsecure.data.net.SpeedTestPhase
 import dev.cluvex.zedsecure.data.net.SpeedTestState
 import dev.cluvex.zedsecure.shared.resources.*
 import dev.cluvex.zedsecure.ui.format.ltrIsolate
-import dev.cluvex.zedsecure.ui.glass.GlassIcons
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 import java.util.Locale
@@ -123,9 +122,9 @@ internal fun NoirToolsSpeedTest(
                 modifier = Modifier.fillMaxWidth(),
                 kind = if (st.running) NoirButtonKind.Danger else NoirButtonKind.Accent,
                 icon = when {
-                    st.running -> GlassIcons.Stop
-                    st.hasResults -> GlassIcons.Refresh
-                    else -> GlassIcons.Play
+                    st.running -> NoirIcons.Stop
+                    st.hasResults -> NoirIcons.Refresh
+                    else -> NoirIcons.Play
                 },
                 height = 58.dp,
             )

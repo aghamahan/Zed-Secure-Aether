@@ -73,7 +73,10 @@ object DeepLinkParser {
 
     private fun payload(raw: String?, name: String?, rawFragment: String? = null): DeepLinkRequest? {
         val value = raw?.trim()?.let(::decodeIfEncoded)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        if (value.startsWith("http://", ignoreCase = true) || value.startsWith("https://", ignoreCase = true)) {
+        // Plain-http subscriptions are rejected: fetching one through the
+        // tunnel would expose it cleartext to the exit node (NSC does not
+        // cover raw SOCKS sockets).
+        if (value.startsWith("https://", ignoreCase = true)) {
             val url = value.substringBefore('#')
             val label = name ?: value.substringAfter('#', "").takeIf { it.isNotEmpty() }?.let(::decode)
             if (url.any(Char::isWhitespace) || url.length <= "https://".length) return null
@@ -151,6 +154,8 @@ data class DeepLinkPreview(
     val name: String?,
 
     val detail: String,
+    // SECURITY FIX: imported config disables certificate checks.
+    val insecure: Boolean = false,
 ) {
     companion object {
         fun of(request: DeepLinkRequest): DeepLinkPreview = when (request) {
@@ -179,16 +184,20 @@ data class DeepLinkPreview(
                 )
             }
             val parsed = runCatching { ConfigParser.parse(text) }.getOrNull()
+            val insecure = parsed?.tls?.allowInsecure == true ||
+                Regex("(?i)(allowInsecure|allow_insecure|insecure|skip-cert-verify)[=:][ ]*(1|true)").containsMatchIn(text)
             return DeepLinkPreview(
                 name = parsed?.remark?.takeIf { it.isNotBlank() },
                 detail = parsed?.let { c -> "${c.protocol.label} · ${c.address}:${c.port}" }
                     ?: text.substringBefore("://").uppercase(),
+                insecure = insecure,
             )
         }
 
         private fun sourceLabel(source: ProfileSource): String = when (source) {
             is ProfileSource.Psiphon -> "Psiphon"
             is ProfileSource.Aether -> "Aether"
+            is ProfileSource.Geph -> "Geph"
             is ProfileSource.DnsTunnel -> if (source.settings.isVaydns) "VayDNS" else "DNSTT"
             is ProfileSource.Tor -> "Tor"
             is ProfileSource.Ssh -> "SSH"

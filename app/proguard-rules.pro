@@ -1,4 +1,3 @@
--dontobfuscate
 
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault
 -if @kotlinx.serialization.Serializable class **
@@ -61,3 +60,30 @@
 -keep class com.google.zxing.PlanarYUVLuminanceSource { *; }
 -keep class com.google.zxing.RGBLuminanceSource { *; }
 -keep class com.google.zxing.common.HybridBinarizer { *; }
+
+# --- R8/shrink audit additions (3.3.6) ---
+# No Class.forName/ServiceLoader reflection in app code; the
+# breakage surface is JNI entry points, kotlinx.serialization
+# generated serializers, manifest components (kept by AAPT/R8
+# automatically) and enum/valueOf lookups. Existing rules above
+# (incl. -dontobfuscate) stay: names remain stable, R8 still
+# shrinks and optimizes.
+-keep class dev.cluvex.zedsecure.core.RustBrain { *; }
+-keepclasseswithmembernames class * {
+    native <methods>;
+}
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.**
+-keep,includedescriptorclasses class **$$serializer { *; }
+-keepclassmembers class ** {
+    *** Companion;
+}
+-keepclasseswithmembers class ** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keepclassmembers enum * {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile

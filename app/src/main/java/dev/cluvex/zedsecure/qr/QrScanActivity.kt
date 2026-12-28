@@ -58,6 +58,7 @@ class QrScanActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         surfaceView = SurfaceView(this)
         val hint = TextView(this).apply {
             text = getString(R.string.qr_scan_hint)

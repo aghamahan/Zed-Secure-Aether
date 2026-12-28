@@ -18,12 +18,9 @@ import dev.cluvex.zedsecure.R
 import dev.cluvex.zedsecure.core.platform.LocaleManager
 import dev.cluvex.zedsecure.data.net.NetworkInfoRepository
 import dev.cluvex.zedsecure.data.settings.SettingsRepository
-import dev.cluvex.zedsecure.domain.model.AppDesign
 import dev.cluvex.zedsecure.domain.model.AppSettings
 import dev.cluvex.zedsecure.domain.model.ConnectionState
 import dev.cluvex.zedsecure.domain.model.ThemeMode
-import dev.cluvex.zedsecure.ui.bento.BentoColors
-import dev.cluvex.zedsecure.ui.bento.BentoPalettes
 import dev.cluvex.zedsecure.ui.format.formatRate
 
 open class ZedWidgetProvider : AppWidgetProvider() {
@@ -244,25 +241,41 @@ open class ZedWidgetProvider : AppWidgetProvider() {
             val now: Palette get() = if (night) dark else light
         }
 
-        private fun fromBento(c: BentoColors) = Palette(
-            surface = c.surface.toArgb(),
-            ink = c.ink.toArgb(),
-            muted = c.muted.toArgb(),
-            stage = c.stage.toArgb(),
-            onStage = c.onStage.toArgb(),
-            chip = c.chipOnStage.toArgb(),
-            accent = c.lime.toArgb(),
-            onAccent = c.onLime.toArgb(),
-            tileA = c.blue.container.toArgb(),
-            onTileA = c.blue.content.toArgb(),
-            tileB = c.violet.container.toArgb(),
-            onTileB = c.violet.content.toArgb(),
-            good = c.good.toArgb(),
-            error = c.bad.toArgb(),
+        // Fixed fallback palettes (the former brand light/dark values),
+        // used only when settings are unavailable or palette() fails.
+        private val brandLight = Palette(
+            surface = 0xFFEAEAE2.toInt(),
+            ink = 0xFF16161C.toInt(),
+            muted = 0xFF55555F.toInt(),
+            stage = 0xFF2A1361.toInt(),
+            onStage = 0xFFF1EBFF.toInt(),
+            chip = 0x24FFFFFF,
+            accent = 0xFFC7F24E.toInt(),
+            onAccent = 0xFF1A2200.toInt(),
+            tileA = 0xFFD4E4FF.toInt(),
+            onTileA = 0xFF123A70.toInt(),
+            tileB = 0xFFE3DBFF.toInt(),
+            onTileB = 0xFF36268A.toInt(),
+            good = 0xFF16803F.toInt(),
+            error = 0xFFB3261E.toInt(),
         )
 
-        private val brandLight by lazy { fromBento(BentoPalettes.BrandLight) }
-        private val brandDark by lazy { fromBento(BentoPalettes.BrandDark) }
+        private val brandDark = Palette(
+            surface = 0xFF18161F.toInt(),
+            ink = 0xFFEEEAF6.toInt(),
+            muted = 0xFFA6A0B8.toInt(),
+            stage = 0xFF311B6B.toInt(),
+            onStage = 0xFFEFE8FF.toInt(),
+            chip = 0x1FFFFFFF,
+            accent = 0xFFC7F24E.toInt(),
+            onAccent = 0xFF1A2200.toInt(),
+            tileA = 0xFF15294A.toInt(),
+            onTileA = 0xFFCFE1FF.toInt(),
+            tileB = 0xFF2A2352.toInt(),
+            onTileB = 0xFFDDD5FF.toInt(),
+            good = 0xFF7BE495.toInt(),
+            error = 0xFFFF8A80.toInt(),
+        )
 
         private fun theme(ctx: Context): Theme {
             val systemNight = (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -285,9 +298,6 @@ open class ZedWidgetProvider : AppWidgetProvider() {
                 androidx.compose.ui.graphics.Color(ctx.getColor(android.R.color.system_accent1_500))
             } else {
                 dev.cluvex.zedsecure.ui.theme.accentSeed(settings.accentColor)
-            }
-            if (settings.appDesign == AppDesign.Bento) {
-                return fromBento(BentoPalettes.of(settings.bento.palette, night, seed, false))
             }
             val s = dev.cluvex.zedsecure.ui.theme.zedColorScheme(night, settings.accentColor, settings.colorStyle, settings.colorContrast)
             val primary = if (dynamic) seed else s.primary

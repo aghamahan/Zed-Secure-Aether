@@ -1,0 +1,482 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "application",
+      "name": "ZedSecure-Aether",
+      "version": "3.4.0"
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "name": "androidx.camera:camera-core",
+      "version": "1.5.3",
+      "purl": "pkg:maven/androidx.camera/camera-core@1.5.3"
+    },
+    {
+      "type": "library",
+      "name": "androidx.camera:camera-camera2",
+      "version": "1.5.3",
+      "purl": "pkg:maven/androidx.camera/camera-camera2@1.5.3"
+    },
+    {
+      "type": "library",
+      "name": "androidx.camera:camera-lifecycle",
+      "version": "1.5.3",
+      "purl": "pkg:maven/androidx.camera/camera-lifecycle@1.5.3"
+    },
+    {
+      "type": "library",
+      "name": "com.google.zxing:core",
+      "version": "3.5.3",
+      "purl": "pkg:maven/com.google.zxing/core@3.5.3"
+    },
+    {
+      "type": "library",
+      "name": "org.snakeyaml:snakeyaml-engine",
+      "version": "2.10",
+      "purl": "pkg:maven/org.snakeyaml/snakeyaml-engine@2.10"
+    },
+    {
+      "type": "library",
+      "name": "io.github.kdroidfilter:composenativetray",
+      "version": "1.3.3",
+      "purl": "pkg:maven/io.github.kdroidfilter/composenativetray@1.3.3"
+    },
+    {
+      "type": "library",
+      "name": "net.java.dev.jna:jna",
+      "version": "5.19.1",
+      "purl": "pkg:maven/net.java.dev.jna/jna@5.19.1"
+    },
+    {
+      "type": "library",
+      "name": "androidx.compose:compose-bom",
+      "version": "2026.09.00",
+      "purl": "pkg:maven/androidx.compose/compose-bom@2026.09.00"
+    },
+    {
+      "type": "library",
+      "name": "androidx.compose.ui:ui",
+      "version": "",
+      "purl": "pkg:maven/androidx.compose.ui/ui@"
+    },
+    {
+      "type": "library",
+      "name": "androidx.compose.ui:ui-graphics",
+      "version": "",
+      "purl": "pkg:maven/androidx.compose.ui/ui-graphics@"
+    },
+    {
+      "type": "library",
+      "name": "androidx.compose.ui:ui-tooling",
+      "version": "",
+      "purl": "pkg:maven/androidx.compose.ui/ui-tooling@"
+    },
+    {
+      "type": "library",
+      "name": "androidx.compose.ui:ui-tooling-preview",
+      "version": "",
+      "purl": "pkg:maven/androidx.compose.ui/ui-tooling-preview@"
+    },
+    {
+      "type": "library",
+      "name": "androidx.compose.ui:ui-test-manifest",
+      "version": "",
+      "purl": "pkg:maven/androidx.compose.ui/ui-test-manifest@"
+    },
+    {
+      "type": "library",
+      "name": "androidx.compose.ui:ui-test-junit4",
+      "version": "",
+      "purl": "pkg:maven/androidx.compose.ui/ui-test-junit4@"
+    },
+    {
+      "type": "library",
+      "name": "androidx.compose.animation:animation",
+      "version": "",
+      "purl": "pkg:maven/androidx.compose.animation/animation@"
+    },
+    {
+      "type": "library",
+      "name": "androidx.compose.material3:material3",
+      "version": "1.5.0-beta01",
+      "purl": "pkg:maven/androidx.compose.material3/material3@1.5.0-beta01"
+    },
+    {
+      "type": "library",
+      "name": "androidx.compose.material3:material3-adaptive-navigation-suite",
+      "version": "1.5.0-beta01",
+      "purl": "pkg:maven/androidx.compose.material3/material3-adaptive-navigation-suite@1.5.0-beta01"
+    },
+    {
+      "type": "library",
+      "name": "androidx.graphics:graphics-shapes",
+      "version": "1.1.0",
+      "purl": "pkg:maven/androidx.graphics/graphics-shapes@1.1.0"
+    },
+    {
+      "type": "library",
+      "name": "io.coil-kt.coil3:coil-compose",
+      "version": "3.6.0",
+      "purl": "pkg:maven/io.coil-kt.coil3/coil-compose@3.6.0"
+    },
+    {
+      "type": "library",
+      "name": "io.coil-kt.coil3:coil-svg",
+      "version": "3.6.0",
+      "purl": "pkg:maven/io.coil-kt.coil3/coil-svg@3.6.0"
+    },
+    {
+      "type": "library",
+      "name": "org.jetbrains.compose.runtime:runtime",
+      "version": "1.12.1",
+      "purl": "pkg:maven/org.jetbrains.compose.runtime/runtime@1.12.1"
+    },
+    {
+      "type": "library",
+      "name": "org.jetbrains.compose.foundation:foundation",
+      "version": "1.12.1",
+      "purl": "pkg:maven/org.jetbrains.compose.foundation/foundation@1.12.1"
+    },
+    {
+      "type": "library",
+      "name": "org.jetbrains.compose.ui:ui",
+      "version": "1.12.1",
+      "purl": "pkg:maven/org.jetbrains.compose.ui/ui@1.12.1"
+    },
+    {
+      "type": "library",
+      "name": "org.jetbrains.compose.animation:animation",
+      "version": "1.12.1",
+      "purl": "pkg:maven/org.jetbrains.compose.animation/animation@1.12.1"
+    },
+    {
+      "type": "library",
+      "name": "org.jetbrains.compose.components:components-resources",
+      "version": "1.12.1",
+      "purl": "pkg:maven/org.jetbrains.compose.components/components-resources@1.12.1"
+    },
+    {
+      "type": "library",
+      "name": "org.jetbrains.compose.material3:material3",
+      "version": "1.12.0-alpha03",
+      "purl": "pkg:maven/org.jetbrains.compose.material3/material3@1.12.0-alpha03"
+    },
+    {
+      "type": "library",
+      "name": "org.jetbrains.androidx.lifecycle:lifecycle-viewmodel-compose",
+      "version": "2.9.1",
+      "purl": "pkg:maven/org.jetbrains.androidx.lifecycle/lifecycle-viewmodel-compose@2.9.1"
+    },
+    {
+      "type": "library",
+      "name": "org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose",
+      "version": "2.9.1",
+      "purl": "pkg:maven/org.jetbrains.androidx.lifecycle/lifecycle-runtime-compose@2.9.1"
+    },
+    {
+      "type": "library",
+      "name": "org.jetbrains.kotlinx:kotlinx-coroutines-swing",
+      "version": "1.11.0",
+      "purl": "pkg:maven/org.jetbrains.kotlinx/kotlinx-coroutines-swing@1.11.0"
+    },
+    {
+      "type": "library",
+      "name": "com.materialkolor:material-kolor",
+      "version": "5.0.1",
+      "purl": "pkg:maven/com.materialkolor/material-kolor@5.0.1"
+    },
+    {
+      "type": "library",
+      "name": "sh.calvin.reorderable:reorderable",
+      "version": "3.1.0",
+      "purl": "pkg:maven/sh.calvin.reorderable/reorderable@3.1.0"
+    },
+    {
+      "type": "library",
+      "name": "io.github.kyant0:backdrop",
+      "version": "2.0.1",
+      "purl": "pkg:maven/io.github.kyant0/backdrop@2.0.1"
+    },
+    {
+      "type": "library",
+      "name": "com.github.mwiede:jsch",
+      "version": "2.27.7",
+      "purl": "pkg:maven/com.github.mwiede/jsch@2.27.7"
+    },
+    {
+      "type": "library",
+      "name": "androidx.core:core-ktx",
+      "version": "1.19.0",
+      "purl": "pkg:maven/androidx.core/core-ktx@1.19.0"
+    },
+    {
+      "type": "library",
+      "name": "androidx.core:core-splashscreen",
+      "version": "1.2.0",
+      "purl": "pkg:maven/androidx.core/core-splashscreen@1.2.0"
+    },
+    {
+      "type": "library",
+      "name": "androidx.activity:activity-compose",
+      "version": "1.13.0",
+      "purl": "pkg:maven/androidx.activity/activity-compose@1.13.0"
+    },
+    {
+      "type": "library",
+      "name": "androidx.lifecycle:lifecycle-runtime-ktx",
+      "version": "2.11.0",
+      "purl": "pkg:maven/androidx.lifecycle/lifecycle-runtime-ktx@2.11.0"
+    },
+    {
+      "type": "library",
+      "name": "androidx.lifecycle:lifecycle-runtime-compose",
+      "version": "2.11.0",
+      "purl": "pkg:maven/androidx.lifecycle/lifecycle-runtime-compose@2.11.0"
+    },
+    {
+      "type": "library",
+      "name": "androidx.lifecycle:lifecycle-viewmodel-compose",
+      "version": "2.11.0",
+      "purl": "pkg:maven/androidx.lifecycle/lifecycle-viewmodel-compose@2.11.0"
+    },
+    {
+      "type": "library",
+      "name": "androidx.lifecycle:lifecycle-service",
+      "version": "2.11.0",
+      "purl": "pkg:maven/androidx.lifecycle/lifecycle-service@2.11.0"
+    },
+    {
+      "type": "library",
+      "name": "androidx.navigation3:navigation3-runtime",
+      "version": "1.1.7",
+      "purl": "pkg:maven/androidx.navigation3/navigation3-runtime@1.1.7"
+    },
+    {
+      "type": "library",
+      "name": "androidx.navigation3:navigation3-ui",
+      "version": "1.1.7",
+      "purl": "pkg:maven/androidx.navigation3/navigation3-ui@1.1.7"
+    },
+    {
+      "type": "library",
+      "name": "androidx.datastore:datastore-preferences",
+      "version": "1.2.1",
+      "purl": "pkg:maven/androidx.datastore/datastore-preferences@1.2.1"
+    },
+    {
+      "type": "library",
+      "name": "org.jetbrains.kotlinx:kotlinx-coroutines-android",
+      "version": "1.11.0",
+      "purl": "pkg:maven/org.jetbrains.kotlinx/kotlinx-coroutines-android@1.11.0"
+    },
+    {
+      "type": "library",
+      "name": "org.jetbrains.kotlinx:kotlinx-serialization-json",
+      "version": "1.11.0",
+      "purl": "pkg:maven/org.jetbrains.kotlinx/kotlinx-serialization-json@1.11.0"
+    },
+    {
+      "type": "library",
+      "name": "org.bouncycastle:bcprov-jdk18on",
+      "version": "1.85.2",
+      "purl": "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.85.2"
+    },
+    {
+      "type": "library",
+      "name": "junit:junit",
+      "version": "4.13.2",
+      "purl": "pkg:maven/junit/junit@4.13.2"
+    },
+    {
+      "type": "library",
+      "name": "org.jetbrains.kotlinx:kotlinx-coroutines-test",
+      "version": "1.11.0",
+      "purl": "pkg:maven/org.jetbrains.kotlinx/kotlinx-coroutines-test@1.11.0"
+    },
+    {
+      "type": "library",
+      "name": "org.robolectric:robolectric",
+      "version": "4.16.1",
+      "purl": "pkg:maven/org.robolectric/robolectric@4.16.1"
+    },
+    {
+      "type": "library",
+      "name": "androidx.test.ext:junit",
+      "version": "1.3.0",
+      "purl": "pkg:maven/androidx.test.ext/junit@1.3.0"
+    },
+    {
+      "type": "library",
+      "name": "androidx.test.espresso:espresso-core",
+      "version": "3.7.0",
+      "purl": "pkg:maven/androidx.test.espresso/espresso-core@3.7.0"
+    },
+    {
+      "type": "library",
+      "name": "androidx.test:runner",
+      "version": "1.7.0",
+      "purl": "pkg:maven/androidx.test/runner@1.7.0"
+    },
+    {
+      "type": "library",
+      "name": "androidx.test:rules",
+      "version": "1.7.0",
+      "purl": "pkg:maven/androidx.test/rules@1.7.0"
+    },
+    {
+      "type": "library",
+      "name": "libaether.so",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "116ba398d5fd83fd95732293a233ba5a5c25753620f1678ccbd096501cef72a1"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libconjure.so",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "5afd76b41d6352de0d15fab7757b68add3805cdded9f57d7deac4e9e00bce45b"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libgeph.so",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "dbedb17df3186f1e9d55f5db30395cb2a98e3f1ba51210ad89ceff75e875a42e"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libhev-socks5-tunnel.so",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "3347892d4d0ec1481452c7564f89db912ec27c9a66880ffbecb9f07dc45ab6bb"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libobfs4proxy.so",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "158ff05b6aac80e5b8d0ed1dbfcb24422e0e8f578a653f72464ef30bd6040b4a"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libopenconnect.so",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "1307849ded78ad84cfe7fe4dbaccbb3fa52e528d910b53699c0cda523378e80e"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libsnispoof.so",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "7ede3de2419af02b8393e8a6129365bf763defdbc7e27b6977c789f27cd2967d"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libsnowflake.so",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a15907b88a7353482ea4d135de25bee5ee3da59280f6722be4ac6c6f18819236"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libtor.so",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "8527143c54cbe8fb87143be1b072d0711b246184fe579658955604b2dc3784ab"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libzedbrain.so",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "3a3a491c75a67796b5c20da784a34cb185c7dd15d3845239bdf56c93a752a6a8"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libzedscan.so",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "7c74e8236685508db9c33e45b445ca5cb881adbe239e9f4e49ae2b2c4a8c0d42"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libzedscan_cli.so",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "a03fda6e8c0e96ff1f2d2d01d867c753fa37e342b938e181cee660f4d815f5ea"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libzeptun-jni.so",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "b50e5d7653ae44f4d5ebd811621c5cdf08b168181920646eb51c4d0bde2bbe76"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "libzeptun.so",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "14d7e1df0d2af7c1e8c4bd4a9eb375dc059024b9b2cac35fc78b55029698b20f"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "zedcore.aar",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "766cddd208b696cebc17a10283b2fabe96cc17c3cde04e772fea9c73d811c443"
+        }
+      ]
+    }
+  ]
+}

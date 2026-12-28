@@ -11,8 +11,9 @@ object VaultImportBus {
     private val _pending = MutableStateFlow<Pending?>(null)
     val pending: StateFlow<Pending?> = _pending.asStateFlow()
 
+    // FIX: a second request never silently overwrites the first.
     fun request(bytes: ByteArray, metadata: ZsxMetadata) {
-        _pending.value = Pending(bytes, metadata)
+        _pending.compareAndSet(null, Pending(bytes, metadata))
     }
 
     fun clear() {

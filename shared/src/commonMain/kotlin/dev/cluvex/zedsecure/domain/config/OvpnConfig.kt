@@ -535,13 +535,14 @@ object OvpnConfig {
     )
 
     private val DATA_CIPHERS = setOf(
-        "BF-CBC", "DES-CBC", "DES-EDE-CBC", "DES-EDE3-CBC", "CAST5-CBC",
+        // SECURITY FIX: BF/DES/3DES/CAST5 rejected on import.
         "AES-128-CBC", "AES-192-CBC", "AES-256-CBC",
         "ARIA-128-CBC", "ARIA-192-CBC", "ARIA-256-CBC",
         "CAMELLIA-128-CBC", "CAMELLIA-192-CBC", "CAMELLIA-256-CBC",
         "SEED-CBC", "SM4-CBC",
-        "AES-128-GCM", "AES-192-GCM", "AES-256-GCM", "CHACHA20-POLY1305", "NONE",
+        "AES-128-GCM", "AES-192-GCM", "AES-256-GCM", "CHACHA20-POLY1305",
     )
 
-    private val DIGESTS = setOf("SHA1", "SHA224", "SHA256", "SHA384", "SHA512", "RIPEMD160", "MD5", "NONE")
+    // SECURITY FIX: MD5/NONE/RIPEMD160 digests rejected on import.
+    private val DIGESTS = setOf("SHA1", "SHA224", "SHA256", "SHA384", "SHA512")
 }

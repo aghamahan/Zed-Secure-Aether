@@ -44,8 +44,8 @@ fun screenTransition(
                 (slideOutHorizontally(tween(320)) { w -> -sign * w / 3 } + fadeOut(tween(180)))
 
         ScreenTransition.Push ->
-            (slideInHorizontally(tween(340)) { w -> sign * w } + fadeIn(tween(120))) togetherWith
-                (slideOutHorizontally(tween(340)) { w -> -sign * w / 3 } + fadeOut(tween(340)))
+            (slideInHorizontally(tween(240)) { w -> sign * w } + fadeIn(tween(120))) togetherWith
+                (slideOutHorizontally(tween(240)) { w -> -sign * w / 3 } + fadeOut(tween(240)))
 
         ScreenTransition.Depth -> if (forward) {
             (scaleIn(tween(300), initialScale = 0.88f) + fadeIn(tween(220))) togetherWith

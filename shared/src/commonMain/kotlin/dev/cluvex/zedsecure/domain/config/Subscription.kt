@@ -31,8 +31,18 @@ data class Subscription(
     val supportUrl: String? = null,
 
     val webPageUrl: String? = null,
+
+    /** Account-engine kind (e.g. [KIND_GEPH]); "" = plain feed/group. */
+    val kind: String = "",
 ) {
     val used: Long? get() = if (upload == null && download == null) null else (upload ?: 0L) + (download ?: 0L)
+
+    /** Geph: one geph5 account (secret sealed in the repository). */
+    val isGeph: Boolean get() = kind == KIND_GEPH
+
+    companion object {
+        const val KIND_GEPH = "geph"
+    }
 }
 
 object SubscriptionParser {

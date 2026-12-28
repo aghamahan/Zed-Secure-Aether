@@ -47,7 +47,7 @@ class DesktopTor(
         Thread {
             runCatching {
                 started.inputStream.bufferedReader().forEachLine { line ->
-                    println("[tor] $line")
+                    println("[tor] ${dev.cluvex.zedsecure.core.LogBus.clean(line)}")
                     if (line.isNotBlank()) {
                         dev.cluvex.zedsecure.core.LogBus.log(
                             dev.cluvex.zedsecure.core.LogSource.Tor,

@@ -7,15 +7,11 @@ package dev.cluvex.zedsecure.ui.settings
 
 import dev.cluvex.zedsecure.ui.platform.BackHandler
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -26,63 +22,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import kotlinx.coroutines.launch
 import dev.cluvex.zedsecure.ui.motion.transitionDecoration
-import dev.cluvex.zedsecure.ui.onboarding.TourTargets
-import dev.cluvex.zedsecure.ui.onboarding.tourTargetInPage
 import org.jetbrains.compose.resources.stringResource
-import androidx.compose.ui.text.intl.Locale
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.unit.sp
-import dev.cluvex.zedsecure.ui.glass.glassHighlight
 import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.*
-import dev.cluvex.zedsecure.platform.AppInfo
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.cluvex.zedsecure.ui.platform.AutomaticRendering
 import dev.cluvex.zedsecure.ui.platform.LocalPlatform
-import dev.cluvex.zedsecure.ui.theme.applyThemeProfile
 import dev.cluvex.zedsecure.domain.model.AppLanguage
-import dev.cluvex.zedsecure.data.update.Distribution
 import dev.cluvex.zedsecure.domain.model.AppSettings
 import dev.cluvex.zedsecure.domain.model.RenderingMode
-import dev.cluvex.zedsecure.domain.model.CardCornerStyle
-import dev.cluvex.zedsecure.domain.model.ConnectButtonStyle
-import dev.cluvex.zedsecure.domain.model.DomainStrategy
-import dev.cluvex.zedsecure.domain.model.ListDensity
 import dev.cluvex.zedsecure.domain.model.FragmentPackets
 import dev.cluvex.zedsecure.domain.model.HevLogLevel
 import dev.cluvex.zedsecure.domain.model.LogLevel
 import dev.cluvex.zedsecure.domain.model.NotifChip
 import dev.cluvex.zedsecure.domain.model.OutboundDomainResolve
 import dev.cluvex.zedsecure.domain.model.RunMode
-import dev.cluvex.zedsecure.domain.model.ThemeMode
-import dev.cluvex.zedsecure.domain.model.ColorContrast
-import dev.cluvex.zedsecure.domain.model.AppDesign
-import dev.cluvex.zedsecure.domain.model.TrafficCardStyle
-import dev.cluvex.zedsecure.domain.model.TrafficTileSize
 import dev.cluvex.zedsecure.domain.model.UiFontScale
 import dev.cluvex.zedsecure.domain.model.VpnBypassLan
 import dev.cluvex.zedsecure.domain.model.VpnInterfaceAddress
 import dev.cluvex.zedsecure.domain.model.SingBoxMuxProtocol
 import dev.cluvex.zedsecure.domain.model.SingBoxStack
 import dev.cluvex.zedsecure.domain.model.XudpQuic
-import dev.cluvex.zedsecure.ui.theme.argbLongToColor
 import dev.cluvex.zedsecure.ui.theme.toPersonalization
-import dev.cluvex.zedsecure.ui.theme.hasPersonalization
-import dev.cluvex.zedsecure.ui.theme.resetPersonalization
-import dev.cluvex.zedsecure.ui.update.ManualUpdateCheckHost
 import dev.cluvex.zedsecure.domain.config.LocalPorts
 import dev.cluvex.zedsecure.domain.config.SingBoxTuning
 import dev.cluvex.zedsecure.domain.config.effectiveLanSocksPort
 import dev.cluvex.zedsecure.domain.config.effectiveLocalProxyPort
 import dev.cluvex.zedsecure.platform.secureRandomToken
-import dev.cluvex.zedsecure.ui.platform.appVerticalScroll
 
 enum class SettingsPage {
     Root, Ui, Vpn, Core, Routing, PerApp, Mux, Fragment, Observatory, Advanced, Mode, Assets, SingBox,
@@ -122,6 +92,9 @@ fun SettingsScreen(
     configRepository: dev.cluvex.zedsecure.data.config.ConfigRepository? = null,
 ) {
     var page by rememberSaveable { mutableStateOf(SettingsPage.Root) }
+    val perAppProfiles = configRepository?.profiles?.let { flow ->
+        flow.collectAsState(emptyList()).value
+    } ?: emptyList()
 
     var noirFrom by rememberSaveable { mutableStateOf(SettingsPage.Root) }
 
@@ -160,11 +133,7 @@ fun SettingsScreen(
     val goBack: (() -> Unit)? = if (page == SettingsPage.Root) null else goUp
     dev.cluvex.zedsecure.ui.components.ProvidePageBack(goBack) {
     val sign = dev.cluvex.zedsecure.ui.motion.layoutSign()
-    val scrim = if (settings.appDesign == AppDesign.Glass) {
-        androidx.compose.ui.graphics.Color.Transparent
-    } else {
-        androidx.compose.material3.MaterialTheme.colorScheme.background
-    }
+    val scrim = androidx.compose.material3.MaterialTheme.colorScheme.background
     val statusBar = contentPadding.calculateTopPadding()
     androidx.compose.animation.SharedTransitionLayout(Modifier.statusBarScrim(scrim, statusBar)) {
     val sharedScope = this
@@ -195,59 +164,21 @@ fun SettingsScreen(
     ) {
     stateHolder.SaveableStateProvider(shown) {
         when (shown) {
-            SettingsPage.Root -> if (settings.appDesign == AppDesign.Noir) {
-                dev.cluvex.zedsecure.ui.noir.NoirSettingsRoot(
-                    settings = settings,
-                    contentPadding = contentPadding,
-                    modifier = modifier,
-                    onOpen = { page = it },
-                    onAbout = { page = SettingsPage.About },
-                    onCustomize = {
-                        noirFrom = SettingsPage.Root
-                        page = SettingsPage.NoirStyle
-                    },
-                    onReplayTour = onReplayTour,
-                    onReplaySetup = onReplaySetup,
-                    onOpenVault = onOpenVault,
-                    hasAi = ai != null,
-                )
-            } else if (settings.appDesign == AppDesign.Glass) {
-                GlassRoot(
-                    settings = settings,
-                    contentPadding = contentPadding,
-                    modifier = modifier,
-                    onOpen = { page = it },
-                    onAbout = { page = SettingsPage.About },
-                    onReplayTour = onReplayTour,
-                    onReplaySetup = onReplaySetup,
-                    onOpenVault = onOpenVault,
-                    hasAi = ai != null,
-                )
-            } else if (settings.appDesign == AppDesign.Bento) {
-                BentoRoot(
-                    settings = settings,
-                    contentPadding = contentPadding,
-                    modifier = modifier,
-                    onOpen = { page = it },
-                    onAbout = { page = SettingsPage.About },
-                    onReplayTour = onReplayTour,
-                    onReplaySetup = onReplaySetup,
-                    onOpenVault = onOpenVault,
-                    hasAi = ai != null,
-                    onUpdate = onUpdate,
-                )
-            } else {
-                RootPage(
-                    settings = settings,
-                    contentPadding = contentPadding,
-                    modifier = modifier,
-                    onOpen = { page = it },
-                    onAbout = { page = SettingsPage.About },
-                    onReplayTour = onReplayTour,
-                    onReplaySetup = onReplaySetup,
-                    hasAi = ai != null,
-                )
-            }
+            SettingsPage.Root -> dev.cluvex.zedsecure.ui.noir.NoirSettingsRoot(
+                settings = settings,
+                contentPadding = contentPadding,
+                modifier = modifier,
+                onOpen = { page = it },
+                onAbout = { page = SettingsPage.About },
+                onCustomize = {
+                    noirFrom = SettingsPage.Root
+                    page = SettingsPage.NoirStyle
+                },
+                onReplayTour = onReplayTour,
+                onReplaySetup = onReplaySetup,
+                onOpenVault = onOpenVault,
+                hasAi = ai != null,
+            )
             SettingsPage.Ui -> UiPage(settings, contentPadding, modifier, onUpdate, onLanguage) {
                 if (it == SettingsPage.NoirStyle) noirFrom = SettingsPage.Ui
                 page = it
@@ -263,7 +194,7 @@ fun SettingsScreen(
             SettingsPage.Advanced -> AdvancedPage(settings, contentPadding, modifier, onUpdate)
             SettingsPage.Mode -> ModePage(settings, contentPadding, modifier, onUpdate)
             SettingsPage.Routing -> RoutingScreen(settings, contentPadding, onUpdate, modifier, serverTargets, groupTargets)
-            SettingsPage.PerApp -> PerAppProxyScreen(settings, contentPadding, onUpdate, modifier)
+SettingsPage.PerApp -> PerAppProxyScreen(settings, contentPadding, onUpdate, modifier, perAppProfiles)
             SettingsPage.Assets -> AssetsScreen(settings, contentPadding, modifier, onUpdate)
             SettingsPage.DnsProtocols -> DnsProtocolsPage(settings, contentPadding, modifier, onUpdate) { page = SettingsPage.DnsScanner }
             SettingsPage.About -> AboutPage(contentPadding, modifier)
@@ -356,774 +287,6 @@ private fun pageDepth(page: SettingsPage): Int = when (page) {
     SettingsPage.Root -> 0
     SettingsPage.TorBridges, SettingsPage.NavBar, SettingsPage.NoirStyle -> 2
     else -> 1
-}
-
-@Composable
-private fun RootPage(
-    settings: AppSettings,
-    contentPadding: PaddingValues,
-    modifier: Modifier,
-    onOpen: (SettingsPage) -> Unit,
-    onAbout: () -> Unit,
-    onReplayTour: (() -> Unit)?,
-    onReplaySetup: (() -> Unit)?,
-
-    hasAi: Boolean,
-) {
-    val platform = LocalPlatform.current
-
-    var checkTrigger by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    var checking by androidx.compose.runtime.remember { mutableStateOf(false) }
-
-    androidx.compose.foundation.layout.Column(
-        modifier
-            .fillMaxWidth()
-            .appVerticalScroll(rememberScrollState(), contentPadding)
-            .padding(contentPadding),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        SettingsHero(
-            title = stringResource(Res.string.settings_title),
-            reduceMotion = settings.reduceMotion,
-        )
-
-        SettingsGroup(modifier = Modifier.tourTargetInPage(TourTargets.SETTINGS_SUPPORT)) {
-            SettingsBannerRow(
-                stringResource(Res.string.support_title),
-                stringResource(Res.string.support_subtitle),
-                art = SettingsArts.Support,
-            ) { onOpen(SettingsPage.Support) }
-        }
-
-        SettingsGroup(
-            stringResource(Res.string.settings_group_personal),
-            modifier = Modifier.tourTargetInPage(TourTargets.SETTINGS_LOOK),
-        ) {
-            SettingsMenuRow(
-                stringResource(Res.string.title_ui_settings),
-                stringResource(Res.string.summary_ui_settings),
-                art = SettingsArts.Appearance,
-            ) { onOpen(SettingsPage.Ui) }
-            SettingsMenuRow(
-                stringResource(Res.string.title_mode_settings),
-                stringResource(Res.string.summary_mode_settings),
-                art = SettingsArts.Mode,
-            ) { onOpen(SettingsPage.Mode) }
-            SettingsMenuRow(
-                stringResource(Res.string.monitor_title),
-                stringResource(Res.string.monitor_subtitle),
-                art = SettingsArts.Monitor,
-            ) { onOpen(SettingsPage.Monitor) }
-            if (hasAi) {
-                SettingsMenuRow(
-                    stringResource(Res.string.ai_title),
-                    stringResource(Res.string.ai_subtitle),
-                    art = SettingsArts.Ai,
-                ) { onOpen(SettingsPage.Ai) }
-            }
-            if (onReplayTour != null) {
-                SettingsMenuRow(
-                    stringResource(Res.string.tour_replay_title),
-                    stringResource(Res.string.tour_replay_subtitle),
-                    art = SettingsArts.Tour,
-                ) { onReplayTour() }
-            }
-            if (onReplaySetup != null) {
-                SettingsMenuRow(
-                    stringResource(Res.string.onb_replay_title),
-                    stringResource(Res.string.onb_replay_sub),
-                    art = SettingsArts.Setup,
-                ) { onReplaySetup() }
-            }
-        }
-
-        SettingsGroup(
-            stringResource(Res.string.routing_title),
-            modifier = Modifier.tourTargetInPage(TourTargets.SETTINGS_ROUTING),
-        ) {
-            SettingsMenuRow(
-                stringResource(Res.string.routing_title),
-                stringResource(Res.string.routing_subtitle),
-                art = SettingsArts.Routing,
-            ) { onOpen(SettingsPage.Routing) }
-            SettingsMenuRow(
-                stringResource(Res.string.per_app_title),
-                if (settings.perAppProxyEnabled) {
-                    stringResource(Res.string.per_app_selected, settings.perAppPackages.size)
-                } else {
-                    stringResource(Res.string.per_app_mode_off)
-                },
-                art = SettingsArts.PerApp,
-            ) { onOpen(SettingsPage.PerApp) }
-            SettingsMenuRow(
-                stringResource(Res.string.assets_title),
-                stringResource(Res.string.assets_subtitle),
-                art = SettingsArts.Assets,
-            ) { onOpen(SettingsPage.Assets) }
-        }
-
-        SettingsGroup(
-            stringResource(Res.string.title_tunnels_settings),
-            modifier = Modifier.tourTargetInPage(TourTargets.SETTINGS_TUNNELS),
-        ) {
-            SettingsMenuRow(
-                stringResource(Res.string.title_dns_protocols),
-                stringResource(Res.string.summary_dns_protocols),
-                art = SettingsArts.Dns,
-            ) { onOpen(SettingsPage.DnsProtocols) }
-            SettingsMenuRow(
-                stringResource(Res.string.title_tor_settings),
-                stringResource(Res.string.summary_tor_settings),
-                art = SettingsArts.Tor,
-            ) { onOpen(SettingsPage.Tor) }
-            SettingsMenuRow(
-                stringResource(Res.string.title_ssh_settings),
-                stringResource(Res.string.summary_ssh_settings),
-                art = SettingsArts.Ssh,
-            ) { onOpen(SettingsPage.Ssh) }
-        }
-
-        SettingsGroup(
-            stringResource(Res.string.title_core_settings),
-            modifier = Modifier.tourTargetInPage(TourTargets.SETTINGS_CORE),
-        ) {
-            SettingsMenuRow(
-                stringResource(Res.string.title_vpn_settings),
-                stringResource(Res.string.summary_vpn_settings),
-                art = SettingsArts.Vpn,
-            ) { onOpen(SettingsPage.Vpn) }
-            SettingsMenuRow(
-                stringResource(Res.string.title_core_settings),
-                stringResource(Res.string.summary_core_settings),
-                art = SettingsArts.Core,
-            ) { onOpen(SettingsPage.Core) }
-            SettingsMenuRow(
-                stringResource(Res.string.title_mux_settings),
-                stringResource(Res.string.summary_mux_settings),
-                art = SettingsArts.Mux,
-            ) { onOpen(SettingsPage.Mux) }
-            SettingsMenuRow(
-                stringResource(Res.string.title_fragment_settings),
-                stringResource(Res.string.summary_fragment_settings),
-                art = SettingsArts.Fragment,
-            ) { onOpen(SettingsPage.Fragment) }
-            SettingsMenuRow(
-                stringResource(Res.string.title_singbox_settings),
-                stringResource(Res.string.summary_singbox_settings),
-                art = SettingsArts.SingBox,
-            ) { onOpen(SettingsPage.SingBox) }
-            SettingsMenuRow(
-                stringResource(Res.string.title_observatory_settings),
-                stringResource(Res.string.summary_observatory_settings),
-                art = SettingsArts.Observatory,
-            ) { onOpen(SettingsPage.Observatory) }
-            SettingsMenuRow(
-                stringResource(Res.string.title_advanced),
-                stringResource(Res.string.summary_advanced),
-                art = SettingsArts.Advanced,
-            ) { onOpen(SettingsPage.Advanced) }
-        }
-
-        SettingsGroup(
-            stringResource(Res.string.settings_group_tools),
-            modifier = Modifier.tourTargetInPage(TourTargets.SETTINGS_TOOLS),
-        ) {
-            SettingsMenuRow(
-                stringResource(Res.string.map_title),
-                stringResource(Res.string.map_settings_sub),
-                art = SettingsArts.Map,
-            ) { onOpen(SettingsPage.Map) }
-            SettingsMenuRow(
-                stringResource(Res.string.title_speedtest),
-                stringResource(Res.string.summary_speedtest),
-                art = SettingsArts.SpeedTest,
-            ) { onOpen(SettingsPage.SpeedTest) }
-            SettingsMenuRow(
-                stringResource(Res.string.dnsscan_title),
-                stringResource(Res.string.dnsscan_subtitle),
-                art = SettingsArts.Scanner,
-            ) { onOpen(SettingsPage.DnsScanner) }
-        }
-
-        SettingsGroup(
-            stringResource(Res.string.settings_about),
-            modifier = Modifier.tourTargetInPage(TourTargets.SETTINGS_ABOUT),
-        ) {
-            val fromPlay = platform.distribution == Distribution.PlayStore
-            SettingsMenuRow(
-                stringResource(Res.string.update_check_title),
-                when {
-                    checking -> stringResource(Res.string.update_checking)
-                    fromPlay -> stringResource(Res.string.update_check_summary)
-                    else -> stringResource(Res.string.update_check_summary_github)
-                },
-                art = SettingsArts.Update,
-                trailing = if (checking) {
-                    { SettingsBusyIndicator() }
-                } else {
-                    null
-                },
-            ) { if (!checking) { checking = true; checkTrigger++ } }
-            SettingsMenuRow(
-                stringResource(if (fromPlay) Res.string.rate_title else Res.string.rate_title_github),
-                stringResource(if (fromPlay) Res.string.rate_summary else Res.string.rate_summary_github),
-                art = SettingsArts.Rate,
-            ) { platform.openStorePage() }
-            SettingsMenuRow(
-                stringResource(Res.string.privacy_title),
-                stringResource(Res.string.privacy_settings_sub),
-                art = SettingsArts.Privacy,
-            ) { onOpen(SettingsPage.Privacy) }
-            SettingsMenuRow(
-                stringResource(Res.string.settings_about),
-                AppInfo.versionName,
-                art = SettingsArts.About,
-            ) { onAbout() }
-        }
-
-        ManualUpdateCheckHost(
-            settings = settings,
-            trigger = checkTrigger,
-            onFinished = { checking = false },
-        )
-        Spacer(Modifier.height(28.dp))
-    }
-}
-
-private class GlassEntry(
-    val title: String,
-    val value: String?,
-    val art: SettingsArt,
-    val words: List<String>,
-    val busy: Boolean = false,
-    val onClick: () -> Unit,
-)
-
-@Composable
-private fun GlassRoot(
-    settings: AppSettings,
-    contentPadding: PaddingValues,
-    modifier: Modifier,
-    onOpen: (SettingsPage) -> Unit,
-    onAbout: () -> Unit,
-    onReplayTour: (() -> Unit)?,
-    onReplaySetup: (() -> Unit)?,
-    onOpenVault: (() -> Unit)?,
-    hasAi: Boolean,
-) {
-    val platform = LocalPlatform.current
-    var checkTrigger by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    var checking by androidx.compose.runtime.remember { mutableStateOf(false) }
-    val fromPlay = platform.distribution == Distribution.PlayStore
-    val query = dev.cluvex.zedsecure.ui.glass.LocalGlassSearch.current?.query?.trim().orEmpty()
-    val modeName = stringResource(
-        when (settings.runMode) {
-            dev.cluvex.zedsecure.domain.model.RunMode.Vpn -> Res.string.bento_live_mode_vpn
-            dev.cluvex.zedsecure.domain.model.RunMode.ProxyOnly -> Res.string.bento_live_mode_proxy
-            dev.cluvex.zedsecure.domain.model.RunMode.SystemProxy -> Res.string.bento_live_mode_system
-        },
-    )
-    val perAppValue = if (settings.perAppProxyEnabled) {
-        stringResource(Res.string.per_app_selected, settings.perAppPackages.size)
-    } else {
-        stringResource(Res.string.per_app_mode_off)
-    }
-    val groups = listOf(
-        listOf(
-            GlassEntry(stringResource(Res.string.title_mode_settings), modeName, SettingsArts.Mode, listOf(stringResource(Res.string.summary_mode_settings))) { onOpen(SettingsPage.Mode) },
-            GlassEntry(stringResource(Res.string.title_vpn_settings), null, SettingsArts.Vpn, listOf(stringResource(Res.string.summary_vpn_settings), "MTU", "IPv6", "TUN")) { onOpen(SettingsPage.Vpn) },
-            GlassEntry(stringResource(Res.string.title_core_settings), null, SettingsArts.Core, listOf(stringResource(Res.string.summary_core_settings))) { onOpen(SettingsPage.Core) },
-            GlassEntry(stringResource(Res.string.routing_title), null, SettingsArts.Routing, listOf(stringResource(Res.string.routing_subtitle))) { onOpen(SettingsPage.Routing) },
-            GlassEntry(stringResource(Res.string.title_dns_protocols), null, SettingsArts.Dns, listOf(stringResource(Res.string.summary_dns_protocols), "DNS")) { onOpen(SettingsPage.DnsProtocols) },
-            GlassEntry(stringResource(Res.string.per_app_title), perAppValue, SettingsArts.PerApp, emptyList()) { onOpen(SettingsPage.PerApp) },
-            GlassEntry(stringResource(Res.string.assets_title), null, SettingsArts.Assets, listOf(stringResource(Res.string.assets_subtitle))) { onOpen(SettingsPage.Assets) },
-        ),
-        listOf(
-            GlassEntry(stringResource(Res.string.title_mux_settings), null, SettingsArts.Mux, listOf(stringResource(Res.string.summary_mux_settings))) { onOpen(SettingsPage.Mux) },
-            GlassEntry(stringResource(Res.string.title_fragment_settings), null, SettingsArts.Fragment, listOf(stringResource(Res.string.summary_fragment_settings))) { onOpen(SettingsPage.Fragment) },
-            GlassEntry(stringResource(Res.string.title_singbox_settings), null, SettingsArts.SingBox, listOf(stringResource(Res.string.summary_singbox_settings))) { onOpen(SettingsPage.SingBox) },
-            GlassEntry(stringResource(Res.string.title_observatory_settings), null, SettingsArts.Observatory, listOf(stringResource(Res.string.summary_observatory_settings))) { onOpen(SettingsPage.Observatory) },
-            GlassEntry(stringResource(Res.string.title_tor_settings), null, SettingsArts.Tor, listOf(stringResource(Res.string.summary_tor_settings))) { onOpen(SettingsPage.Tor) },
-            GlassEntry(stringResource(Res.string.title_ssh_settings), null, SettingsArts.Ssh, listOf(stringResource(Res.string.summary_ssh_settings))) { onOpen(SettingsPage.Ssh) },
-            GlassEntry(stringResource(Res.string.title_advanced), null, SettingsArts.Advanced, listOf(stringResource(Res.string.summary_advanced))) { onOpen(SettingsPage.Advanced) },
-        ),
-        buildList {
-            add(GlassEntry(stringResource(Res.string.title_ui_settings), stringResource(Res.string.glass_design_name), SettingsArts.Appearance, listOf(stringResource(Res.string.summary_ui_settings), stringResource(Res.string.home_design_title))) { onOpen(SettingsPage.Ui) })
-            add(GlassEntry(stringResource(Res.string.nav_style_title), null, SettingsArts.Mode, listOf(navTabsSummary(settings))) { onOpen(SettingsPage.NavBar) })
-            add(GlassEntry(stringResource(Res.string.monitor_title), null, SettingsArts.Monitor, listOf(stringResource(Res.string.monitor_subtitle))) { onOpen(SettingsPage.Monitor) })
-            if (hasAi) add(GlassEntry(stringResource(Res.string.ai_title), null, SettingsArts.Ai, listOf(stringResource(Res.string.ai_subtitle))) { onOpen(SettingsPage.Ai) })
-            if (onReplayTour != null) add(GlassEntry(stringResource(Res.string.tour_replay_title), null, SettingsArts.Tour, listOf(stringResource(Res.string.tour_replay_subtitle))) { onReplayTour() })
-            if (onReplaySetup != null) add(GlassEntry(stringResource(Res.string.onb_replay_title), null, SettingsArts.Setup, listOf(stringResource(Res.string.onb_replay_sub))) { onReplaySetup() })
-        },
-        buildList {
-            add(GlassEntry(stringResource(Res.string.title_speedtest), null, SettingsArts.SpeedTest, listOf(stringResource(Res.string.summary_speedtest))) { onOpen(SettingsPage.SpeedTest) })
-            add(GlassEntry(stringResource(Res.string.map_title), null, SettingsArts.Map, listOf(stringResource(Res.string.map_settings_sub))) { onOpen(SettingsPage.Map) })
-            add(GlassEntry(stringResource(Res.string.dnsscan_title), null, SettingsArts.Scanner, listOf(stringResource(Res.string.dnsscan_subtitle), "DNS", "resolver")) { onOpen(SettingsPage.DnsScanner) })
-            if (onOpenVault != null) add(GlassEntry(stringResource(Res.string.nav_locked), null, SettingsArts.Vault, emptyList()) { onOpenVault() })
-        },
-        listOf(
-            GlassEntry(stringResource(Res.string.support_title), null, SettingsArts.Support, listOf(stringResource(Res.string.support_subtitle))) { onOpen(SettingsPage.Support) },
-            GlassEntry(
-                stringResource(Res.string.update_check_title),
-                if (checking) stringResource(Res.string.update_checking) else null,
-                SettingsArts.Update,
-                emptyList(),
-                busy = checking,
-            ) { if (!checking) { checking = true; checkTrigger++ } },
-            GlassEntry(
-                stringResource(if (fromPlay) Res.string.rate_title else Res.string.rate_title_github),
-                null,
-                SettingsArts.Rate,
-                emptyList(),
-            ) { platform.openStorePage() },
-            GlassEntry(stringResource(Res.string.privacy_title), null, SettingsArts.Privacy, listOf(stringResource(Res.string.privacy_settings_sub))) { onOpen(SettingsPage.Privacy) },
-            GlassEntry(stringResource(Res.string.settings_about), AppInfo.versionName, SettingsArts.About, emptyList()) { onAbout() },
-        ),
-    )
-    androidx.compose.foundation.layout.Column(
-        modifier
-            .fillMaxWidth()
-            .appVerticalScroll(rememberScrollState(), contentPadding)
-            .padding(contentPadding),
-    ) {
-        Spacer(Modifier.height(8.dp))
-        dev.cluvex.zedsecure.ui.glass.GlassLargeTitle(stringResource(Res.string.settings_title), Modifier.padding(top = 6.dp))
-        if (query.isEmpty()) {
-            Spacer(Modifier.height(16.dp))
-            dev.cluvex.zedsecure.ui.glass.GlassGroup {
-                GlassAppCard(onAbout)
-            }
-            groups.filter { it.isNotEmpty() }.forEach { group ->
-                Spacer(Modifier.height(28.dp))
-                dev.cluvex.zedsecure.ui.glass.GlassGroup(inset = 58.dp) {
-                    group.forEach { GlassEntryRow(it) }
-                }
-            }
-        } else {
-            val matches = groups.flatten().filter { entry ->
-                entry.title.contains(query, ignoreCase = true) || entry.words.any { it.contains(query, ignoreCase = true) }
-            }
-            Spacer(Modifier.height(16.dp))
-            if (matches.isEmpty()) {
-                dev.cluvex.zedsecure.ui.glass.GlassFooter(stringResource(Res.string.glass_no_results))
-            } else {
-                dev.cluvex.zedsecure.ui.glass.GlassGroup(inset = 58.dp) {
-                    matches.forEach { GlassEntryRow(it) }
-                }
-            }
-        }
-        ManualUpdateCheckHost(
-            settings = settings,
-            trigger = checkTrigger,
-            onFinished = { checking = false },
-        )
-        Spacer(Modifier.height(28.dp))
-    }
-}
-
-@Composable
-private fun GlassEntryRow(entry: GlassEntry) {
-    dev.cluvex.zedsecure.ui.glass.GlassRow(
-        title = entry.title,
-        value = entry.value,
-        leading = { dev.cluvex.zedsecure.ui.glass.GlassArtBadge(entry.art) },
-        trailing = if (entry.busy) ({ dev.cluvex.zedsecure.ui.glass.GlassBusy() }) else null,
-        chevron = !entry.busy,
-        onClick = entry.onClick,
-    )
-}
-
-@Composable
-private fun GlassAppCard(onClick: () -> Unit) {
-    val c = dev.cluvex.zedsecure.ui.glass.Glass.colors
-    val shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
-    androidx.compose.foundation.layout.Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(androidx.compose.runtime.remember { MutableInteractionSource() }, dev.cluvex.zedsecure.ui.glass.glassRowIndication(), onClick = onClick)
-            .heightIn(min = 76.dp)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        androidx.compose.foundation.layout.Box(
-            Modifier
-                .size(56.dp)
-                .clip(shape)
-                .background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        0f to androidx.compose.ui.graphics.Color(0xFFDDFB86),
-                        0.6f to androidx.compose.ui.graphics.Color(0xFFC7F24E),
-                        1f to androidx.compose.ui.graphics.Color(0xFFB6E23B),
-                    ),
-                )
-                .glassHighlight(shape, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.7f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            dev.cluvex.zedsecure.ui.glass.GlassZMark(androidx.compose.ui.graphics.Color(0xFF15170B), Modifier.size(36.dp))
-        }
-        androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
-            androidx.compose.material3.Text(
-                stringResource(Res.string.app_name),
-                style = dev.cluvex.zedsecure.ui.glass.GlassType.title2().copy(fontSize = 20.sp, lineHeight = 25.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-                color = c.label,
-            )
-            androidx.compose.material3.Text(
-                stringResource(Res.string.glass_app_sub, AppInfo.versionName),
-                style = dev.cluvex.zedsecure.ui.glass.GlassType.footnote(),
-                color = c.label2,
-            )
-        }
-        androidx.compose.material3.Icon(
-            dev.cluvex.zedsecure.ui.glass.GlassIcons.ChevronRight,
-            contentDescription = null,
-            tint = c.label3,
-            modifier = Modifier.size(15.dp),
-        )
-    }
-}
-
-@Composable
-private fun BentoRoot(
-    settings: AppSettings,
-    contentPadding: PaddingValues,
-    modifier: Modifier,
-    onOpen: (SettingsPage) -> Unit,
-    onAbout: () -> Unit,
-    onReplayTour: (() -> Unit)?,
-    onReplaySetup: (() -> Unit)?,
-    onOpenVault: (() -> Unit)?,
-    hasAi: Boolean,
-    onUpdate: ((AppSettings) -> AppSettings) -> Unit,
-) {
-    val platform = LocalPlatform.current
-    var checkTrigger by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    var checking by androidx.compose.runtime.remember { mutableStateOf(false) }
-    val live = settings.bento.liveTiles
-    val fromPlay = platform.distribution == Distribution.PlayStore
-    val designName = stringResource(
-        when (settings.appDesign) {
-            AppDesign.Bento -> Res.string.home_design_bento
-            AppDesign.Pixel -> Res.string.home_design_pixel
-            AppDesign.Old -> Res.string.home_design_old
-            AppDesign.Glass -> Res.string.glass_design_name
-            AppDesign.Noir -> Res.string.noir_settings_design_name
-        },
-    )
-    val paletteName = stringResource(
-        when (settings.bento.palette) {
-            dev.cluvex.zedsecure.domain.model.BentoPalette.Brand -> Res.string.bento_palette_brand
-            dev.cluvex.zedsecure.domain.model.BentoPalette.Accent -> Res.string.bento_palette_accent
-            dev.cluvex.zedsecure.domain.model.BentoPalette.Pastel -> Res.string.bento_palette_pastel
-            dev.cluvex.zedsecure.domain.model.BentoPalette.Vivid -> Res.string.bento_palette_vivid
-            dev.cluvex.zedsecure.domain.model.BentoPalette.Mono -> Res.string.bento_palette_mono
-            dev.cluvex.zedsecure.domain.model.BentoPalette.Citrus -> Res.string.bento_palette_citrus
-            dev.cluvex.zedsecure.domain.model.BentoPalette.Matcha -> Res.string.bento_palette_matcha
-            dev.cluvex.zedsecure.domain.model.BentoPalette.Neon -> Res.string.bento_palette_neon
-            dev.cluvex.zedsecure.domain.model.BentoPalette.Pistachio -> Res.string.bento_palette_pistachio
-            dev.cluvex.zedsecure.domain.model.BentoPalette.Ocean -> Res.string.bento_palette_ocean
-            dev.cluvex.zedsecure.domain.model.BentoPalette.Sunset -> Res.string.bento_palette_sunset
-            dev.cluvex.zedsecure.domain.model.BentoPalette.Berry -> Res.string.bento_palette_berry
-        },
-    )
-    val modeName = stringResource(
-        when (settings.runMode) {
-            dev.cluvex.zedsecure.domain.model.RunMode.Vpn -> Res.string.bento_live_mode_vpn
-            dev.cluvex.zedsecure.domain.model.RunMode.ProxyOnly -> Res.string.bento_live_mode_proxy
-            dev.cluvex.zedsecure.domain.model.RunMode.SystemProxy -> Res.string.bento_live_mode_system
-        },
-    )
-    val vpnLive = stringResource(Res.string.bento_live_vpn, settings.vpnMtu, if (settings.useZepTun) "zeptun" else "hev") +
-        if (settings.killSwitch) " · " + stringResource(Res.string.bento_live_kill) else ""
-    val ruleCount = dev.cluvex.zedsecure.domain.config.RoutingMigration.effectiveRulesets(settings).count { it.enabled }
-    val dnsLive = if (settings.remoteDnsMode == "custom" && settings.remoteDnsPrimary.isNotBlank()) {
-        settings.remoteDnsPrimary
-    } else {
-        stringResource(Res.string.summary_dns_protocols)
-    }
-    val torLive = stringResource(
-        when (settings.torBridgesMode) {
-            "default" -> Res.string.tor_bridges_default
-            "own" -> Res.string.tor_bridges_own
-            else -> Res.string.tor_bridges_none
-        },
-    )
-    val entries = buildList {
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "appearance",
-            title = stringResource(Res.string.title_ui_settings),
-            summary = if (live) listOfNotNull(designName, paletteName.takeIf { settings.appDesign == AppDesign.Bento }).joinToString(" · ")
-            else stringResource(Res.string.summary_ui_settings),
-            art = SettingsArts.Appearance,
-            keywords = listOf(
-                stringResource(Res.string.home_design_title),
-                stringResource(Res.string.bento_group_look),
-                stringResource(Res.string.bento_palette_title),
-                stringResource(Res.string.title_pref_dynamic_color),
-                stringResource(Res.string.title_pref_ui_mode_night),
-                stringResource(Res.string.title_pref_amoled),
-                stringResource(Res.string.title_pref_reduce_motion),
-                stringResource(Res.string.title_pref_live_notif),
-                stringResource(Res.string.title_pref_notif_chip),
-                stringResource(Res.string.title_pref_double_column_display),
-                stringResource(Res.string.title_pref_confirm_remove),
-                stringResource(Res.string.title_pref_home_after_select),
-                stringResource(Res.string.nav_style_title),
-            ),
-            tourKey = TourTargets.SETTINGS_LOOK,
-        ) { onOpen(SettingsPage.Ui) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "vpn",
-            title = stringResource(Res.string.title_vpn_settings),
-            summary = if (live) vpnLive else stringResource(Res.string.summary_vpn_settings),
-            art = SettingsArts.Vpn,
-            keywords = listOf(
-                stringResource(Res.string.kill_switch),
-                stringResource(Res.string.title_pref_vpn_mtu),
-                stringResource(Res.string.title_pref_ipv6_enabled),
-                stringResource(Res.string.title_pref_vpn_bypass_lan),
-                stringResource(Res.string.title_pref_vpn_dns),
-                stringResource(Res.string.title_pref_vpn_interface_address),
-                stringResource(Res.string.tun_engine_title),
-                stringResource(Res.string.battery_opt_title),
-                stringResource(Res.string.title_pref_local_dns_enabled),
-                stringResource(Res.string.title_pref_fake_dns_enabled),
-                stringResource(Res.string.bento_net_change_title),
-                "MTU", "IPv6", "TUN",
-            ),
-            tourKey = TourTargets.SETTINGS_CORE,
-        ) { onOpen(SettingsPage.Vpn) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "dns",
-            title = stringResource(Res.string.title_dns_protocols),
-            summary = if (live) dnsLive else stringResource(Res.string.summary_dns_protocols),
-            art = SettingsArts.Dns,
-            keywords = listOf(stringResource(Res.string.dns_override), "DNS", "DoH", "DoT"),
-            tourKey = TourTargets.SETTINGS_TUNNELS,
-        ) { onOpen(SettingsPage.DnsProtocols) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "routing",
-            title = stringResource(Res.string.routing_title),
-            summary = if (live) stringResource(Res.string.bento_live_rules, ruleCount) else stringResource(Res.string.routing_subtitle),
-            art = SettingsArts.Routing,
-            keywords = listOf("geoip", "geosite"),
-            tourKey = TourTargets.SETTINGS_ROUTING,
-        ) { onOpen(SettingsPage.Routing) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "tor",
-            title = stringResource(Res.string.title_tor_settings),
-            summary = if (live) torLive else stringResource(Res.string.summary_tor_settings),
-            art = SettingsArts.Tor,
-            keywords = listOf("Snowflake", "obfs4", "meek", "webtunnel"),
-        ) { onOpen(SettingsPage.Tor) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "speed-test",
-            title = stringResource(Res.string.title_speedtest),
-            summary = stringResource(Res.string.summary_speedtest),
-            art = SettingsArts.SpeedTest,
-        ) { onOpen(SettingsPage.SpeedTest) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "dns-scanner",
-            title = stringResource(Res.string.dnsscan_title),
-            summary = stringResource(Res.string.dnsscan_subtitle),
-            art = SettingsArts.Scanner,
-        ) { onOpen(SettingsPage.DnsScanner) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "monitor",
-            title = stringResource(Res.string.monitor_title),
-            summary = stringResource(Res.string.monitor_subtitle),
-            art = SettingsArts.Monitor,
-        ) { onOpen(SettingsPage.Monitor) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "per-app",
-            title = stringResource(Res.string.per_app_title),
-            summary = if (settings.perAppProxyEnabled) {
-                stringResource(Res.string.per_app_selected, settings.perAppPackages.size)
-            } else {
-                stringResource(Res.string.per_app_mode_off)
-            },
-            art = SettingsArts.PerApp,
-        ) { onOpen(SettingsPage.PerApp) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "core",
-            title = stringResource(Res.string.title_core_settings),
-            summary = stringResource(Res.string.summary_core_settings),
-            art = SettingsArts.Core,
-            keywords = listOf(
-                stringResource(Res.string.title_pref_sniffing_enabled),
-                stringResource(Res.string.title_pref_route_only_enabled),
-                stringResource(Res.string.title_pref_remote_dns),
-                stringResource(Res.string.title_pref_domestic_dns),
-                stringResource(Res.string.dns_region_title),
-                stringResource(Res.string.title_pref_dns_hosts),
-                stringResource(Res.string.title_pref_enable_local_proxy),
-                stringResource(Res.string.title_pref_local_proxy_port),
-                stringResource(Res.string.title_pref_proxy_sharing_enabled),
-                stringResource(Res.string.title_pref_lan_auth),
-                stringResource(Res.string.title_pref_use_system_ca),
-                stringResource(Res.string.bento_proxy_auth_title),
-            ),
-        ) { onOpen(SettingsPage.Core) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "mode",
-            title = stringResource(Res.string.title_mode_settings),
-            summary = if (live) modeName else stringResource(Res.string.summary_mode_settings),
-            art = SettingsArts.Mode,
-        ) { onOpen(SettingsPage.Mode) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "sing-box",
-            title = stringResource(Res.string.title_singbox_settings),
-            summary = stringResource(Res.string.summary_singbox_settings),
-            art = SettingsArts.SingBox,
-        ) { onOpen(SettingsPage.SingBox) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "ssh",
-            title = stringResource(Res.string.title_ssh_settings),
-            summary = stringResource(Res.string.summary_ssh_settings),
-            art = SettingsArts.Ssh,
-        ) { onOpen(SettingsPage.Ssh) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "map",
-            title = stringResource(Res.string.map_title),
-            summary = stringResource(Res.string.map_settings_sub),
-            art = SettingsArts.Map,
-            tourKey = TourTargets.SETTINGS_TOOLS,
-        ) { onOpen(SettingsPage.Map) })
-        onOpenVault?.let { open ->
-            add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-                key = "vault",
-                title = stringResource(Res.string.vault_title),
-                summary = stringResource(Res.string.vault_intro_title),
-                art = SettingsArts.Vault,
-            ) { open() })
-        }
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "mux",
-            title = stringResource(Res.string.title_mux_settings),
-            summary = stringResource(Res.string.summary_mux_settings),
-            art = SettingsArts.Mux,
-            keywords = listOf(
-                stringResource(Res.string.title_pref_mux_enabled),
-                stringResource(Res.string.title_pref_mux_concurrency),
-                stringResource(Res.string.title_pref_mux_xudp_concurrency),
-            ),
-        ) { onOpen(SettingsPage.Mux) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "fragment",
-            title = stringResource(Res.string.title_fragment_settings),
-            summary = stringResource(Res.string.summary_fragment_settings),
-            art = SettingsArts.Fragment,
-            keywords = listOf(
-                stringResource(Res.string.title_pref_fragment_enabled),
-                stringResource(Res.string.title_pref_fragment_packets),
-                stringResource(Res.string.title_pref_fragment_length),
-                stringResource(Res.string.title_pref_fragment_interval),
-            ),
-        ) { onOpen(SettingsPage.Fragment) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "observatory",
-            title = stringResource(Res.string.title_observatory_settings),
-            summary = stringResource(Res.string.summary_observatory_settings),
-            art = SettingsArts.Observatory,
-        ) { onOpen(SettingsPage.Observatory) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "advanced",
-            title = stringResource(Res.string.title_advanced),
-            summary = stringResource(Res.string.summary_advanced),
-            art = SettingsArts.Advanced,
-            keywords = listOfNotNull(
-                stringResource(if (platform.isComputer) Res.string.auto_connect_at_start_title else Res.string.title_pref_is_booted),
-                if (platform.isComputer) stringResource(Res.string.start_in_tray_title) else null,
-                stringResource(Res.string.title_pref_delay_test_url),
-                stringResource(Res.string.title_pref_real_ping_concurrency),
-                stringResource(Res.string.title_pref_ip_api_url),
-                stringResource(Res.string.title_pref_auto_test_after_update),
-                stringResource(Res.string.title_pref_auto_remove_invalid),
-                stringResource(Res.string.title_pref_auto_sort_after_test),
-                stringResource(Res.string.bento_detect_location_title),
-            ),
-        ) { onOpen(SettingsPage.Advanced) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "assets",
-            title = stringResource(Res.string.assets_title),
-            summary = stringResource(Res.string.assets_subtitle),
-            art = SettingsArts.Assets,
-            keywords = listOf(stringResource(Res.string.title_pref_geo_files_source)),
-        ) { onOpen(SettingsPage.Assets) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "support",
-            title = stringResource(Res.string.support_title),
-            summary = stringResource(Res.string.support_subtitle),
-            art = SettingsArts.Support,
-            tourKey = TourTargets.SETTINGS_SUPPORT,
-        ) { onOpen(SettingsPage.Support) })
-        if (hasAi) {
-            add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-                key = "ai",
-                title = stringResource(Res.string.ai_title),
-                summary = stringResource(Res.string.ai_subtitle),
-                art = SettingsArts.Ai,
-            ) { onOpen(SettingsPage.Ai) })
-        }
-        if (onReplayTour != null) {
-            add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-                key = "tour",
-                title = stringResource(Res.string.tour_replay_title),
-                summary = stringResource(Res.string.tour_replay_subtitle),
-                art = SettingsArts.Tour,
-            ) { onReplayTour() })
-        }
-        if (onReplaySetup != null) {
-            add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-                key = "setup",
-                title = stringResource(Res.string.onb_replay_title),
-                summary = stringResource(Res.string.onb_replay_sub),
-                art = SettingsArts.Setup,
-                keywords = listOf(stringResource(Res.string.onb_region_change), stringResource(Res.string.onb_region_title)),
-            ) { onReplaySetup() })
-        }
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "update",
-            title = stringResource(Res.string.update_check_title),
-            summary = when {
-                checking -> stringResource(Res.string.update_checking)
-                fromPlay -> stringResource(Res.string.update_check_summary)
-                else -> stringResource(Res.string.update_check_summary_github)
-            },
-            art = SettingsArts.Update,
-        ) { if (!checking) { checking = true; checkTrigger++ } })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "rate",
-            title = stringResource(if (fromPlay) Res.string.rate_title else Res.string.rate_title_github),
-            summary = stringResource(if (fromPlay) Res.string.rate_summary else Res.string.rate_summary_github),
-            art = SettingsArts.Rate,
-        ) { platform.openStorePage() })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "privacy",
-            title = stringResource(Res.string.privacy_title),
-            summary = stringResource(Res.string.privacy_settings_sub),
-            art = SettingsArts.Privacy,
-        ) { onOpen(SettingsPage.Privacy) })
-        add(dev.cluvex.zedsecure.ui.bento.BentoHubEntry(
-            key = "about",
-            title = stringResource(Res.string.settings_about),
-            summary = AppInfo.versionName,
-            art = SettingsArts.About,
-            tourKey = TourTargets.SETTINGS_ABOUT,
-        ) { onAbout() })
-    }
-    dev.cluvex.zedsecure.ui.bento.BentoHub(
-        entries = entries,
-        layoutCode = settings.bento.tiles,
-        onLayoutChange = { code -> onUpdate { it.copy(bento = it.bento.copy(tiles = code)) } },
-        contentPadding = contentPadding,
-        modifier = modifier,
-    )
-    ManualUpdateCheckHost(
-        settings = settings,
-        trigger = checkTrigger,
-        onFinished = { checking = false },
-    )
 }
 
 @Composable
@@ -1493,50 +656,22 @@ private fun UiPage(
         contentPadding = contentPadding,
         modifier = modifier,
     ) {
-        val dynamicActive = s.dynamicColor && LocalPlatform.current.supportsDynamicColor
-        val oldHome = s.appDesign == AppDesign.Old
-        val glassDesign = s.appDesign == AppDesign.Glass
-        val bentoDesign = s.appDesign == AppDesign.Bento
-        val pixelFamily = s.appDesign == AppDesign.Pixel || oldHome
-        val bentoSeeded = bentoDesign && s.bento.palette in BentoSeededPalettes
-        val noirDesign = s.appDesign == AppDesign.Noir
-        SettingsGroup(title = if (glassDesign || noirDesign) stringResource(Res.string.home_design_title) else null) {
+        SettingsGroup(title = stringResource(Res.string.home_design_title)) {
             AppDesignPicker(
                 selected = s.appDesign,
                 onSelect = { v -> onUpdate { it.copy(appDesign = v) } },
             )
-            if (!glassDesign) {
-                SettingsInfoRow(
-                    title = stringResource(Res.string.home_design_title),
-                    body = stringResource(Res.string.design_settings_note),
-                )
-            }
+            SettingsInfoRow(
+                title = stringResource(Res.string.home_design_title),
+                body = stringResource(Res.string.design_settings_note),
+            )
         }
-        if (glassDesign) {
-            dev.cluvex.zedsecure.ui.glass.GlassFooter(stringResource(Res.string.design_settings_note))
-            dev.cluvex.zedsecure.ui.glass.GlassAppearanceSection(s, onUpdate)
-            dev.cluvex.zedsecure.ui.glass.GlassLookSection(s, onUpdate)
-        } else if (noirDesign) {
-            SettingsGroup {
-                SettingsMenuRow(
-                    title = stringResource(Res.string.noir_settings_customize_title),
-                    subtitle = stringResource(Res.string.noir_settings_customize_sub),
-                    art = SettingsArts.Appearance,
-                ) { onOpen(SettingsPage.NoirStyle) }
-            }
-        } else {
-            DesignColors(s, onUpdate, dynamicActive, pixelFamily, bentoSeeded)
-        }
-        if (bentoDesign) {
-            dev.cluvex.zedsecure.ui.bento.BentoLookSection(s, onUpdate)
-            SettingsGroup {
-                SettingsSwitchRow(
-                    title = stringResource(Res.string.personalize_show_ping),
-                    summary = stringResource(Res.string.personalize_show_ping_sub),
-                    checked = s.showServerPing,
-                    onCheckedChange = { v -> onUpdate { it.copy(showServerPing = v) } },
-                )
-            }
+        SettingsGroup {
+            SettingsMenuRow(
+                title = stringResource(Res.string.noir_settings_customize_title),
+                subtitle = stringResource(Res.string.noir_settings_customize_sub),
+                art = SettingsArts.Appearance,
+            ) { onOpen(SettingsPage.NoirStyle) }
         }
 
         if (LocalPlatform.current.hasStatusNotification) {
@@ -1560,22 +695,6 @@ private fun UiPage(
                     enabled = s.liveNotification,
                     onSelected = { v -> onUpdate { it.copy(notifChip = v) } },
                 )
-                SettingsListRow(
-                    title = stringResource(Res.string.notif_style_title),
-                    options = listOf(
-                        dev.cluvex.zedsecure.domain.model.NotifStyle.Bento to stringResource(Res.string.notif_style_bento),
-                        dev.cluvex.zedsecure.domain.model.NotifStyle.System to stringResource(Res.string.notif_style_system),
-                    ),
-                    selected = s.notifStyle,
-                    enabled = !s.liveNotification,
-                    onSelected = { v -> onUpdate { it.copy(notifStyle = v) } },
-                )
-                if (s.liveNotification) {
-                    SettingsInfoRow(
-                        title = stringResource(Res.string.notif_style_title),
-                        body = stringResource(Res.string.notif_style_note),
-                    )
-                }
                 SettingsSwitchRow(
                     title = stringResource(Res.string.title_pref_speed_enabled),
                     summary = stringResource(Res.string.summary_pref_speed_enabled),
@@ -1611,7 +730,6 @@ private fun UiPage(
                 selected = s.uiFontScale,
                 onSelected = { v -> onUpdate { it.copy(uiFontScale = v) } },
             )
-            if (!noirDesign) FontPicker(s.uiFont) { font -> onUpdate { it.copy(uiFont = font) } }
             ScaleRow(s.uiScale) { scale -> onUpdate { it.copy(uiScale = scale) } }
             SettingsSwitchRow(
                 title = stringResource(Res.string.title_pref_reduce_motion),
@@ -1661,186 +779,9 @@ private fun UiPage(
                 art = SettingsArts.Mode,
                 onClick = { onOpen(SettingsPage.NavBar) },
             )
-            if (oldHome) {
-                SettingsSegment {
-                    ConnectStyleRow(
-                        label = stringResource(Res.string.connect_style_title),
-                        subtitle = stringResource(Res.string.connect_style_sub),
-                        selected = s.connectButtonStyle,
-                        nameOf = { style -> stringResource(style.labelRes()) },
-                        onSelect = { style -> onUpdate { it.copy(connectButtonStyle = style) } },
-                    )
-                }
-                if (s.connectButtonStyle == ConnectButtonStyle.Hero) {
-                    SettingsInfoRow(
-                        title = stringResource(Res.string.connect_style_hero),
-                        body = stringResource(Res.string.connect_style_hero_note),
-                    )
-                }
-            }
+
         }
 
-        if (oldHome) {
-            SettingsGroup(title = stringResource(Res.string.personalize_tiles_title)) {
-                val cs = androidx.compose.material3.MaterialTheme.colorScheme
-                PersonalizeColorRow(
-                    title = stringResource(Res.string.personalize_download),
-                    subtitle = stringResource(Res.string.personalize_download_sub),
-                    stored = s.customDownloadColor,
-                    default = cs.primary,
-                    preview = { c -> TrafficTilePreview(Res.drawable.ic_download, stringResource(Res.string.home_download), c) },
-                    onChange = { v -> onUpdate { it.copy(customDownloadColor = v) } },
-                )
-                PersonalizeColorRow(
-                    title = stringResource(Res.string.personalize_download_tile),
-                    subtitle = stringResource(Res.string.personalize_download_tile_sub),
-                    stored = s.customDownloadTileColor,
-                    default = cs.surfaceContainerHigh,
-                    preview = { c ->
-                        TrafficTilePreview(
-                            Res.drawable.ic_download,
-                            stringResource(Res.string.home_download),
-                            accent = s.customDownloadColor?.argbLongToColor() ?: cs.primary,
-                            container = c,
-                        )
-                    },
-                    onChange = { v -> onUpdate { it.copy(customDownloadTileColor = v) } },
-                )
-                PersonalizeColorRow(
-                    title = stringResource(Res.string.personalize_upload),
-                    subtitle = stringResource(Res.string.personalize_upload_sub),
-                    stored = s.customUploadColor,
-                    default = cs.tertiary,
-                    preview = { c -> TrafficTilePreview(Res.drawable.ic_upload, stringResource(Res.string.home_upload), c) },
-                    onChange = { v -> onUpdate { it.copy(customUploadColor = v) } },
-                )
-                PersonalizeColorRow(
-                    title = stringResource(Res.string.personalize_upload_tile),
-                    subtitle = stringResource(Res.string.personalize_upload_tile_sub),
-                    stored = s.customUploadTileColor,
-                    default = cs.surfaceContainerHigh,
-                    preview = { c ->
-                        TrafficTilePreview(
-                            Res.drawable.ic_upload,
-                            stringResource(Res.string.home_upload),
-                            accent = s.customUploadColor?.argbLongToColor() ?: cs.tertiary,
-                            container = c,
-                        )
-                    },
-                    onChange = { v -> onUpdate { it.copy(customUploadTileColor = v) } },
-                )
-            }
-
-            SettingsGroup(title = stringResource(Res.string.personalize_title)) {
-                val cs = androidx.compose.material3.MaterialTheme.colorScheme
-                PersonalizeColorRow(
-                    title = stringResource(Res.string.personalize_connect),
-                    subtitle = stringResource(Res.string.personalize_connect_sub),
-                    stored = s.customConnectColor,
-                    default = cs.primary,
-                    preview = { c -> ConnectButtonPreview(c) },
-                    onChange = { v -> onUpdate { it.copy(customConnectColor = v) } },
-                )
-                PersonalizeColorRow(
-                    title = stringResource(Res.string.personalize_connected),
-                    subtitle = stringResource(Res.string.personalize_connected_sub),
-                    stored = s.customConnectedColor,
-                    default = cs.secondaryContainer,
-                    preview = { c -> ConnectButtonPreview(c) },
-                    onChange = { v -> onUpdate { it.copy(customConnectedColor = v) } },
-                )
-                PersonalizeColorRow(
-                    title = stringResource(Res.string.personalize_config_card),
-                    subtitle = stringResource(Res.string.personalize_config_card_sub),
-                    stored = s.customConfigCardColor,
-                    default = cs.primaryContainer,
-                    preview = { c -> ServerCardPreview(c, active = true) },
-                    onChange = { v -> onUpdate { it.copy(customConfigCardColor = v) } },
-                )
-                PersonalizeColorRow(
-                    title = stringResource(Res.string.personalize_config_card_text),
-                    subtitle = stringResource(Res.string.personalize_config_card_text_sub),
-                    stored = s.customConfigCardTextColor,
-                    default = cs.onPrimaryContainer,
-                    preview = { c -> TapHintPreview(c) },
-                    onChange = { v -> onUpdate { it.copy(customConfigCardTextColor = v) } },
-                )
-                PersonalizeColorRow(
-                    title = stringResource(Res.string.personalize_tap_hint),
-                    subtitle = stringResource(Res.string.personalize_tap_hint_sub),
-                    stored = s.customTapHintColor,
-                    default = cs.onPrimaryContainer.copy(alpha = 0.75f),
-                    preview = { c -> TapHintPreview(c) },
-                    onChange = { v -> onUpdate { it.copy(customTapHintColor = v) } },
-                )
-            }
-        }
-        if (pixelFamily) {
-            SettingsGroup(title = stringResource(Res.string.personalize_servers_title)) {
-                val cs = androidx.compose.material3.MaterialTheme.colorScheme
-                PersonalizeColorRow(
-                    title = stringResource(Res.string.personalize_server_card),
-                    subtitle = stringResource(Res.string.personalize_server_card_sub),
-                    stored = s.customServerCardColor,
-                    default = cs.surfaceContainerHigh,
-                    preview = { c -> ServerCardPreview(c, active = false) },
-                    onChange = { v -> onUpdate { it.copy(customServerCardColor = v) } },
-                )
-                PersonalizeColorRow(
-                    title = stringResource(Res.string.personalize_server_active),
-                    subtitle = stringResource(Res.string.personalize_server_active_sub),
-                    stored = s.customServerActiveColor,
-                    default = cs.primaryContainer,
-                    preview = { c -> ServerCardPreview(c, active = true) },
-                    onChange = { v -> onUpdate { it.copy(customServerActiveColor = v) } },
-                )
-                SettingsSwitchRow(
-                    title = stringResource(Res.string.personalize_show_ping),
-                    summary = stringResource(Res.string.personalize_show_ping_sub),
-                    checked = s.showServerPing,
-                    onCheckedChange = { v -> onUpdate { it.copy(showServerPing = v) } },
-                )
-                SettingsSwitchRow(
-                    title = stringResource(Res.string.personalize_show_usage),
-                    summary = stringResource(Res.string.personalize_show_usage_sub),
-                    checked = s.showServerUsage,
-                    onCheckedChange = { v -> onUpdate { it.copy(showServerUsage = v) } },
-                )
-                SettingsSwitchRow(
-                    title = stringResource(Res.string.personalize_monospace),
-                    summary = stringResource(Res.string.personalize_monospace_sub),
-                    checked = s.monospaceAddress,
-                    onCheckedChange = { v -> onUpdate { it.copy(monospaceAddress = v) } },
-                )
-            }
-            SettingsGroup(title = stringResource(Res.string.personalize_shape_title)) {
-                SettingsListRow(
-                    title = stringResource(Res.string.personalize_corner),
-                    options = listOf(
-                        CardCornerStyle.Squared to stringResource(Res.string.personalize_corner_squared),
-                        CardCornerStyle.Rounded to stringResource(Res.string.personalize_corner_rounded),
-                        CardCornerStyle.Pill to stringResource(Res.string.personalize_corner_pill),
-                    ),
-                    selected = s.cardCornerStyle,
-                    onSelected = { v -> onUpdate { it.copy(cardCornerStyle = v) } },
-                )
-                SettingsListRow(
-                    title = stringResource(Res.string.personalize_density),
-                    options = listOf(
-                        ListDensity.Comfortable to stringResource(Res.string.personalize_density_comfortable),
-                        ListDensity.Compact to stringResource(Res.string.personalize_density_compact),
-                    ),
-                    selected = s.listDensity,
-                    onSelected = { v -> onUpdate { it.copy(listDensity = v) } },
-                )
-                SettingsActionRow(
-                    title = stringResource(Res.string.personalize_reset_all),
-                    summary = stringResource(Res.string.personalize_reset_all_sub),
-                    enabled = s.hasPersonalization,
-                    onClick = { onUpdate { it.resetPersonalization() } },
-                )
-            }
-        }
         SettingsGroup(title = stringResource(Res.string.settings_group_behaviour)) {
             SettingsSwitchRow(
                 title = stringResource(Res.string.title_pref_confirm_remove),
@@ -1866,139 +807,7 @@ private fun UiPage(
                 checked = s.homeAfterSelect,
                 onCheckedChange = { v -> onUpdate { it.copy(homeAfterSelect = v) } },
             )
-            if (oldHome) {
-                SettingsSwitchRow(
-                    title = stringResource(Res.string.title_pref_traffic_tiles),
-                    summary = stringResource(Res.string.summary_pref_traffic_tiles),
-                    checked = s.showTrafficTiles,
-                    onCheckedChange = { v -> onUpdate { it.copy(showTrafficTiles = v) } },
-                )
-                SettingsSwitchRow(
-                    title = stringResource(Res.string.title_pref_traffic_tiles_top),
-                    summary = stringResource(Res.string.summary_pref_traffic_tiles_top),
-                    checked = s.trafficTilesAboveHero,
-                    enabled = s.showTrafficTiles,
-                    onCheckedChange = { v -> onUpdate { it.copy(trafficTilesAboveHero = v) } },
-                )
-                SettingsListRow(
-                    title = stringResource(Res.string.title_pref_traffic_card_style),
-                    options = listOf(
-                        TrafficCardStyle.Cards to stringResource(Res.string.card_style_cards),
-                        TrafficCardStyle.Duo to stringResource(Res.string.card_style_duo),
-                        TrafficCardStyle.Rings to stringResource(Res.string.card_style_rings),
-                        TrafficCardStyle.Minimal to stringResource(Res.string.card_style_minimal),
-                        TrafficCardStyle.Graph to stringResource(Res.string.card_style_graph),
-                    ),
-                    selected = s.trafficCardStyle,
-                    enabled = s.showTrafficTiles,
-                    onSelected = { v -> onUpdate { it.copy(trafficCardStyle = v) } },
-                )
-                SettingsListRow(
-                    title = stringResource(Res.string.title_pref_traffic_tile_size),
-                    options = listOf(
-                        TrafficTileSize.Small to stringResource(Res.string.tile_size_small),
-                        TrafficTileSize.Normal to stringResource(Res.string.tile_size_normal),
-                        TrafficTileSize.Large to stringResource(Res.string.tile_size_large),
-                    ),
-                    selected = s.trafficTileSize,
-                    enabled = s.showTrafficTiles,
-                    onSelected = { v -> onUpdate { it.copy(trafficTileSize = v) } },
-                )
-            }
-        }
-    }
-}
 
-private val BentoSeededPalettes = setOf(
-    dev.cluvex.zedsecure.domain.model.BentoPalette.Accent,
-    dev.cluvex.zedsecure.domain.model.BentoPalette.Pastel,
-    dev.cluvex.zedsecure.domain.model.BentoPalette.Vivid,
-    dev.cluvex.zedsecure.domain.model.BentoPalette.Mono,
-)
-
-@Composable
-private fun DesignColors(
-    s: AppSettings,
-    onUpdate: ((AppSettings) -> AppSettings) -> Unit,
-    dynamicActive: Boolean,
-    pixelFamily: Boolean,
-    bentoSeeded: Boolean,
-) {
-    SettingsGroup(title = stringResource(Res.string.settings_group_colors)) {
-        SettingsChoiceRow(
-            title = stringResource(Res.string.title_pref_ui_mode_night),
-            summary = null,
-            options = listOf(
-                ThemeMode.System to stringResource(Res.string.settings_theme_system),
-                ThemeMode.Light to stringResource(Res.string.settings_theme_light),
-                ThemeMode.Dark to stringResource(Res.string.settings_theme_dark),
-            ),
-            selected = s.themeMode,
-            icons = listOf(Res.drawable.ic_fill_brightness_auto, Res.drawable.ic_fill_light_mode, Res.drawable.ic_fill_dark_mode),
-            onSelected = { v -> onUpdate { it.copy(themeMode = v) } },
-        )
-        if (pixelFamily || bentoSeeded) {
-            SettingsSwitchRow(
-                title = stringResource(Res.string.title_pref_dynamic_color),
-                summary = stringResource(Res.string.summary_pref_dynamic_color),
-                checked = s.dynamicColor,
-                enabled = LocalPlatform.current.supportsDynamicColor,
-                onCheckedChange = { v -> onUpdate { it.copy(dynamicColor = v) } },
-            )
-        }
-        if (!dynamicActive && bentoSeeded) {
-            AccentPicker(
-                selected = s.accentColor,
-                onSelect = { idx -> onUpdate { it.copy(accentColor = idx) } },
-            )
-        }
-        if (!dynamicActive && pixelFamily) {
-            ColorStylePicker(
-                selected = s.colorStyle,
-                accent = s.accentColor,
-                contrast = s.colorContrast,
-                onSelect = { style -> onUpdate { it.copy(colorStyle = style) } },
-            )
-            AccentPicker(
-                selected = s.accentColor,
-                onSelect = { idx -> onUpdate { it.copy(accentColor = idx) } },
-            )
-            SettingsChoiceRow(
-                title = stringResource(Res.string.contrast_title),
-                summary = null,
-                options = listOf(
-                    ColorContrast.Standard to stringResource(Res.string.contrast_standard),
-                    ColorContrast.Medium to stringResource(Res.string.contrast_medium),
-                    ColorContrast.High to stringResource(Res.string.contrast_high),
-                ),
-                selected = s.colorContrast,
-                onSelected = { v -> onUpdate { it.copy(colorContrast = v) } },
-            )
-        }
-        SettingsSwitchRow(
-            title = stringResource(Res.string.title_pref_amoled),
-            summary = stringResource(Res.string.summary_pref_amoled),
-            checked = s.amoledBlack,
-            onCheckedChange = { v -> onUpdate { it.copy(amoledBlack = v) } },
-        )
-    }
-
-    if (pixelFamily) {
-        SettingsGroup {
-            SettingsSegment {
-                ThemeProfileRow(
-                    label = stringResource(Res.string.theme_profile_title),
-                    subtitle = stringResource(Res.string.theme_profile_sub),
-                    defaultLabel = stringResource(Res.string.theme_profile_none),
-                    selectedId = s.themeProfileId,
-                    onSelect = { profile ->
-                        onUpdate {
-                            if (profile == null) it.resetPersonalization()
-                            else it.applyThemeProfile(profile)
-                        }
-                    },
-                )
-            }
         }
     }
 }
@@ -2061,11 +870,73 @@ private fun VpnPage(
                     onClick = { batteryPlatform.openBatteryOptimizationSettings() },
                 )
             }
+            var confirmEphemeral by remember { mutableStateOf(false) }
+            SettingsSwitchRow(
+                title = stringResource(Res.string.ephemeral_mode),
+                summary = stringResource(Res.string.ephemeral_mode_sum),
+                checked = s.ephemeralMode,
+                onCheckedChange = { v ->
+                    if (v) confirmEphemeral = true
+                    else onUpdate { it.copy(ephemeralMode = false) }
+                },
+            )
+            if (confirmEphemeral) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { confirmEphemeral = false },
+                    title = { androidx.compose.material3.Text(stringResource(Res.string.ephemeral_mode)) },
+                    text = { androidx.compose.material3.Text(stringResource(Res.string.ephemeral_mode_sum)) },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            confirmEphemeral = false
+                            onUpdate { it.copy(ephemeralMode = true) }
+                        }) { androidx.compose.material3.Text("OK") }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { confirmEphemeral = false }) {
+                            androidx.compose.material3.Text("Cancel")
+                        }
+                    },
+                )
+            }
+            SettingsSwitchRow(
+                title = stringResource(Res.string.chain_fallback),
+                summary = stringResource(Res.string.chain_fallback_sum),
+                checked = s.chainFallbackEnabled,
+                onCheckedChange = { v -> onUpdate { it.copy(chainFallbackEnabled = v) } },
+            )
+            var confirmKillSwitchOff by remember { mutableStateOf(false) }
             SettingsSwitchRow(
                 title = stringResource(Res.string.kill_switch),
                 summary = stringResource(Res.string.kill_switch_sum),
                 checked = s.killSwitch,
-                onCheckedChange = { v -> onUpdate { it.copy(killSwitch = v) } },
+                onCheckedChange = { v ->
+                    if (v) onUpdate { it.copy(killSwitch = true) }
+                    else confirmKillSwitchOff = true
+                },
+            )
+            if (confirmKillSwitchOff) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { confirmKillSwitchOff = false },
+                    title = { androidx.compose.material3.Text(stringResource(Res.string.kill_switch)) },
+                    text = { androidx.compose.material3.Text(stringResource(Res.string.kill_switch_sum)) },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            confirmKillSwitchOff = false
+                            onUpdate { it.copy(killSwitch = false) }
+                        }) { androidx.compose.material3.Text("OK") }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { confirmKillSwitchOff = false }) {
+                            androidx.compose.material3.Text("Cancel")
+                        }
+                    },
+                )
+            }
+            SettingsSwitchRow(
+                title = stringResource(Res.string.allow_screenshots),
+                summary = stringResource(Res.string.allow_screenshots_sum),
+                checked = s.allowScreenshots,
+                onCheckedChange = { v -> onUpdate { it.copy(allowScreenshots = v) } },
             )
             if (!batteryPlatform.isComputer) {
                 SettingsSwitchRow(
@@ -2337,8 +1208,8 @@ private fun CorePage(
             SettingsSwitchRow(
                 title = stringResource(Res.string.title_pref_lan_auth),
                 summary = stringResource(Res.string.summary_pref_lan_auth),
-                checked = s.lanShareAuth,
-                enabled = sharing,
+                checked = true,
+                enabled = false,
                 onCheckedChange = { v ->
                     onUpdate {
                         if (v && (it.socksUsername.isBlank() || it.socksPassword.isBlank())) {
@@ -2356,7 +1227,7 @@ private fun CorePage(
             SettingsEditRow(
                 title = stringResource(Res.string.title_pref_lan_username),
                 value = s.socksUsername,
-                enabled = sharing && s.lanShareAuth,
+                enabled = sharing,
                 onValueChanged = { v ->
                     if (v.isBlank()) platform.toast(credentialRequired)
                     else onUpdate { it.copy(socksUsername = v.trim()) }
@@ -2365,10 +1236,10 @@ private fun CorePage(
             SettingsEditRow(
                 title = stringResource(Res.string.title_pref_lan_password),
                 value = s.socksPassword,
-                enabled = sharing && s.lanShareAuth,
+                enabled = sharing,
                 isPassword = true,
                 onValueChanged = { v ->
-                    if (v.isBlank()) platform.toast(credentialRequired)
+                    if (v.length < 16) platform.toast(credentialRequired)
                     else onUpdate { it.copy(socksPassword = v) }
                 },
             )
@@ -2880,24 +1751,81 @@ private fun SettingsBackupGroup(s: AppSettings, onUpdate: ((AppSettings) -> AppS
     val imported = stringResource(Res.string.settings_imported)
     val invalid = stringResource(Res.string.settings_import_invalid)
     val repository = LocalBackupRepository.current
+    var backupPassword by remember { mutableStateOf("") }
+    var askExportPassword by remember { mutableStateOf(false) }
+    var pendingRestoreText by remember { mutableStateOf<String?>(null) }
+    if (askExportPassword || pendingRestoreText != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { askExportPassword = false; pendingRestoreText = null; backupPassword = "" },
+            title = { androidx.compose.material3.Text(stringResource(Res.string.backup_all_title)) },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = backupPassword,
+                    onValueChange = { backupPassword = it },
+                    label = { androidx.compose.material3.Text("Password (12+)") },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    enabled = backupPassword.length >= 12,
+                    onClick = {
+                        val password = backupPassword.toCharArray()
+                        backupPassword = ""
+                        if (askExportPassword) {
+                            askExportPassword = false
+                            scope.launch {
+                                val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                    dev.cluvex.zedsecure.crypto.BackupCrypto.encrypt(
+                                        dev.cluvex.zedsecure.data.config.AppBackup.export(
+                                            settings = s,
+                                            subscriptions = repository!!.subscriptions.value,
+                                            profiles = repository.profiles.value,
+                                            activeId = repository.activeId.value,
+                                        ),
+                                        password,
+                                    ).encodeToByteArray()
+                                }
+                                platform.saveFile(dev.cluvex.zedsecure.data.config.AppBackup.FILE_NAME, "application/json", bytes)
+                            }
+                        } else {
+                            val text = pendingRestoreText.orEmpty()
+                            pendingRestoreText = null
+                            scope.launch {
+                                val plain = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                    dev.cluvex.zedsecure.crypto.BackupCrypto.decrypt(text, password)
+                                }
+                                val backup = plain?.let { dev.cluvex.zedsecure.data.config.AppBackup.read(it) }
+                                if (backup == null || repository == null) {
+                                    platform.toast(invalid)
+                                } else {
+                                    val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                        repository.restoreBackup(backup.subscriptions, backup.profiles, backup.activeId)
+                                    }
+                                    backup.settings?.let { restored -> onUpdate { restored } }
+                                    platform.toast(
+                                        org.jetbrains.compose.resources.getString(Res.string.backup_restored, result.servers, result.subscriptions),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                ) { androidx.compose.material3.Text("OK") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    askExportPassword = false; pendingRestoreText = null; backupPassword = ""
+                }) { androidx.compose.material3.Text("Cancel") }
+            },
+        )
+    }
     SettingsGroup(stringResource(Res.string.settings_backup_group)) {
         if (repository != null) {
             SettingsActionRow(
                 title = stringResource(Res.string.backup_all_title),
                 summary = stringResource(Res.string.backup_all_sum),
-                onClick = {
-                    scope.launch {
-                        val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                            dev.cluvex.zedsecure.data.config.AppBackup.export(
-                                settings = s,
-                                subscriptions = repository.subscriptions.value,
-                                profiles = repository.profiles.value,
-                                activeId = repository.activeId.value,
-                            ).encodeToByteArray()
-                        }
-                        platform.saveFile(dev.cluvex.zedsecure.data.config.AppBackup.FILE_NAME, "application/json", bytes)
-                    }
-                },
+                onClick = { askExportPassword = true },
             )
             SettingsActionRow(
                 title = stringResource(Res.string.backup_restore_title),
@@ -2906,6 +1834,10 @@ private fun SettingsBackupGroup(s: AppSettings, onUpdate: ((AppSettings) -> AppS
                     scope.launch {
                         val pick = platform.pickFileBytes() ?: return@launch
                         val text = pick.bytes.decodeToString()
+                        if (dev.cluvex.zedsecure.crypto.BackupCrypto.isEncrypted(text)) {
+                            pendingRestoreText = text
+                            return@launch
+                        }
                         val backup = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                             dev.cluvex.zedsecure.data.config.AppBackup.read(text)
                         }

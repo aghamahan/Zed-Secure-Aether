@@ -28,7 +28,7 @@ import dev.cluvex.zedsecure.ui.platform.LocalPlatform
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
-private const val POLICY_URL = "https://cluvexstudio.github.io/ZedSecure-PrivacyPolicy/"
+private const val POLICY_URL = "https://github.com/aghamahan/Zed-Secure-Aether/blob/main/SECURITY.md"
 
 @Composable
 fun PrivacyPage(
@@ -99,6 +99,11 @@ fun PrivacyPage(
                 stringResource(Res.string.privacy_deviceid_body),
             )
             Section(
+                stringResource(Res.string.privacy_leak_title),
+                stringResource(Res.string.privacy_leak_body) +
+                    (platform.privateDnsServerName()?.let { "\n\n⚠ Private DNS: $it" } ?: ""),
+            )
+            Section(
                 stringResource(Res.string.privacy_limits_title),
                 stringResource(Res.string.privacy_limits_body),
             )
@@ -144,7 +149,7 @@ fun PrivacyPage(
 private fun Section(title: String, body: String) {
     Surface(
         shape = MaterialTheme.shapes.largeIncreased,
-        color = dev.cluvex.zedsecure.ui.glass.glassSurface(MaterialTheme.colorScheme.surfaceContainerHigh),
+        color = dev.cluvex.zedsecure.ui.noir.noirSurface(MaterialTheme.colorScheme.surfaceContainerHigh),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -76,6 +76,16 @@ sealed interface ProfileSource {
     @Serializable
     @SerialName("sing_box_config")
     data class SingBoxConfig(val json: String) : ProfileSource
+
+    // Geph (geph5 core). [settings] carries only the exit pin: the
+    // account secret is sealed in ConfigRepository keyed by the
+    // subscription id, never in the profile, so it cannot leak into
+    // share links, exports or the plain profile store. Geph has no
+    // upstream-proxy setting: direct only, never a chain inner or
+    // carrier in this app.
+    @Serializable
+    @SerialName("geph")
+    data class Geph(val settings: GephProfile = GephProfile()) : ProfileSource
 }
 
 @Serializable
@@ -133,6 +143,8 @@ data class VpnProfile(
 
     val isSingBoxConfig: Boolean get() = source is ProfileSource.SingBoxConfig
 
+    val isGeph: Boolean get() = source is ProfileSource.Geph
+
     val engineLabel: String
         get() = engineLabelOf(source)
 
@@ -163,13 +175,15 @@ data class VpnProfile(
 
     val isManagedTunnel: Boolean
         get() = isPsiphon || isAether || isDnsTunnel || isMasterDns || isTor || isSsh || isSniSpoof ||
-            isOpenConnect || isSystemIkev2 || isCrossChain || isSingBoxConfig
+            isOpenConnect || isSystemIkev2 || isCrossChain || isSingBoxConfig || isGeph
 
     val isDnsBasedTunnel: Boolean get() = isDnsTunnel || isMasterDns
 
     fun psiphonSettings(): PsiphonProfile? = (source as? ProfileSource.Psiphon)?.settings
 
     fun aetherSettings(): AetherProfile? = (source as? ProfileSource.Aether)?.settings
+
+    fun gephSettings(): GephProfile? = (source as? ProfileSource.Geph)?.settings
 
     fun dnsTunnelSettings(): DnsTunnelProfile? = (source as? ProfileSource.DnsTunnel)?.settings
 
@@ -183,6 +197,9 @@ data class VpnProfile(
 
     val isCrossChain: Boolean get() = source is ProfileSource.CrossChain
 
+    // Geph is deliberately absent from canCarryChain,
+    // canDialThroughProxy and carrierRelaysUdp: the geph5 core has
+    // no upstream-proxy setting and this app wires it direct only.
     val canCarryChain: Boolean
         get() = when (source) {
             is ProfileSource.Link, is ProfileSource.RawJson, is ProfileSource.Sealed,
@@ -248,6 +265,10 @@ data class VpnProfile(
 
         is ProfileSource.SingBox -> src.link ?: src.json
         is ProfileSource.SingBoxConfig -> src.json
+
+        // Account engine: no share link/export. The Geph secret is a
+        // credential and is not in the profile anyway.
+        is ProfileSource.Geph -> null
     }
 
     fun toXrayConfigJson(
@@ -279,6 +300,7 @@ data class VpnProfile(
 
         is ProfileSource.Psiphon -> throw IllegalStateException("Psiphon profiles do not build Xray config")
         is ProfileSource.Aether -> throw IllegalStateException("Aether profiles do not build Xray config")
+        is ProfileSource.Geph -> throw IllegalStateException("Geph profiles do not build Xray config")
         is ProfileSource.DnsTunnel -> throw IllegalStateException("DNS-tunnel profiles do not build Xray config")
         is ProfileSource.MasterDns -> throw IllegalStateException("MasterDNS profiles do not build Xray config")
         is ProfileSource.OpenConnect -> throw IllegalStateException("OpenConnect profiles do not build Xray config")
@@ -331,6 +353,7 @@ data class VpnProfile(
         const val ENGINE_SINGBOX = "sing-box"
         const val ENGINE_CHAIN = "Chain"
         const val ENGINE_AUTO = "Auto"
+        const val ENGINE_GEPH = "Geph"
 
         private const val IKE_PORT = 500
 
@@ -358,7 +381,7 @@ data class VpnProfile(
             name: String,
         ): VpnProfile = VpnProfile(
             id = id,
-            name = name.ifBlank { "WARP · Aether" },
+            name = name.ifBlank { "Aether" },
             protocol = "AETHER",
             address = settings.endpoint.ifBlank { "warp" },
             port = 0,
@@ -369,6 +392,28 @@ data class VpnProfile(
             },
             source = ProfileSource.Aether(settings),
             addedAt = addedAt,
+        )
+
+        fun fromGeph(
+            settings: GephProfile,
+            id: String,
+            addedAt: Long,
+            name: String,
+            subscriptionId: String = "",
+        ): VpnProfile = VpnProfile(
+            id = id,
+            name = name.ifBlank { "Geph · ${settings.exitLabel}" },
+            protocol = "GEPH",
+            address = "geph",
+            port = 0,
+            transportLabel = "Geph · ${settings.exitLabel}",
+            // The secret never lives in the profile (sealed in the
+            // repository) and allow_direct is always off; strip both
+            // defensively at the factory door.
+            source = ProfileSource.Geph(settings.copy(secret = "", allowDirect = false)),
+            addedAt = addedAt,
+            subscriptionId = subscriptionId,
+            countryCode = settings.exitCountry.takeIf { it.length == 2 }?.uppercase(),
         )
 
         fun fromDnsTunnel(
@@ -579,6 +624,7 @@ data class VpnProfile(
             is ProfileSource.Tor -> "Tor"
             is ProfileSource.Psiphon -> "Psiphon"
             is ProfileSource.Aether -> "Aether"
+            is ProfileSource.Geph -> ENGINE_GEPH
             is ProfileSource.DnsTunnel -> if (src.settings.isVaydns) "VayDNS" else "DNSTT"
             is ProfileSource.MasterDns -> "MasterDNS"
             is ProfileSource.Ssh -> "SSH"

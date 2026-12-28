@@ -5,6 +5,7 @@ import dev.cluvex.zedsecure.domain.model.ConnectionState
 import dev.cluvex.zedsecure.platform.currentTimeMillis
 import dev.cluvex.zedsecure.platform.dnsOverTcp
 import dev.cluvex.zedsecure.platform.httpGetViaSocks
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -281,9 +282,9 @@ class IpDetailsRepository(
     suspend fun fetch(): IpDetails = coroutineScope {
         val port = VpnManager.activeSocksPort
         val tunnel = port != null || VpnManager.status.value.state == ConnectionState.Connected
-        val who = async(Dispatchers.IO) { runCatching { IpDetailsParser.ipwho(get(IPWHOIS_URL)) }.getOrNull() }
-        val api = async(Dispatchers.IO) { runCatching { IpDetailsParser.ipapi(get(IPAPI_IS_URL)) }.getOrNull() }
-        val v6 = async(Dispatchers.IO) { runCatching { get(IPV6_URL).trim().takeIf { ':' in it } }.getOrNull() }
+        val who = async(Dispatchers.IO) { try { IpDetailsParser.ipwho(get(IPWHOIS_URL)) } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
+        val api = async(Dispatchers.IO) { try { IpDetailsParser.ipapi(get(IPAPI_IS_URL)) } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
+        val v6 = async(Dispatchers.IO) { try { get(IPV6_URL).trim().takeIf { ':' in it } } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
         val dns = async(Dispatchers.IO) { if (tunnel) dnsCheck(port) else null }
 
         val merged = IpDetailsParser.merge(who.await(), api.await())
@@ -345,13 +346,19 @@ class IpDetailsRepository(
         private const val TIMEOUT_MS = 7_000
         private const val DNS_TIMEOUT_MS = 7_000
 
-        private suspend fun detailsGet(url: String): String = httpGetViaSocks(
+        private suspend fun detailsGet(url: String): String {
+            val socks = VpnManager.activeSocksPort
+            if (socks == null && (VpnManager.status.value.state == dev.cluvex.zedsecure.domain.model.ConnectionState.Connected || VpnManager.deviceVpnActive())) {
+                throw IllegalStateException("ip details blocked: VPN active without tunnel SOCKS")
+            }
+            return httpGetViaSocks(
             url,
-            socksPort = VpnManager.activeSocksPort,
+            socksPort = socks,
             userAgent = "ZedSecure",
             connectTimeoutMs = TIMEOUT_MS,
             readTimeoutMs = TIMEOUT_MS,
             closeConnection = true,
-        )
+            )
+        }
     }
 }

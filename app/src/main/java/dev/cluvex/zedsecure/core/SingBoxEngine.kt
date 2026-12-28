@@ -295,7 +295,7 @@ class SingBoxEngine(
     private fun openTunInterface(options: TunOptions): Int {
         if (VpnService.prepare(service) != null) throw IOException("the VPN permission was revoked")
         val builder = service.Builder()
-            .setSession(session.ifBlank { "ZedSecure" })
+            .setSession(session.ifBlank { "Z Security" })
             .setMtu(options.mtu)
 
         options.inet4Address.forEach { builder.addAddress(it.address(), it.prefix()) }
@@ -345,8 +345,12 @@ class SingBoxEngine(
 
     private fun applyAppLists(builder: VpnService.Builder, include: List<String>, exclude: List<String>) {
         val self = service.packageName
-        val userInclude = settings.perAppProxyEnabled && !settings.perAppBypassMode
-        val userExclude = settings.perAppProxyEnabled && settings.perAppBypassMode
+        // Per-app config routing needs every app inside the TUN so
+        // package_name rules can pick its exit; the old
+        // include/exclude list must not keep apps out of the tunnel.
+        val perAppConfig = settings.perAppConfigEnabled && settings.perAppConfigRoutes.isNotEmpty()
+        val userInclude = !perAppConfig && settings.perAppProxyEnabled && !settings.perAppBypassMode
+        val userExclude = !perAppConfig && settings.perAppProxyEnabled && settings.perAppBypassMode
         val allowed = (include + if (userInclude) settings.perAppPackages else emptySet())
             .distinct()
             .filter { it != self }
@@ -447,6 +451,7 @@ class SingBoxEngine(
         val manager = service.getSystemService(NotificationManager::class.java) ?: return
         val built = NotificationCompat.Builder(service, VpnNotifications.CHANNEL_ID)
             .setSmallIcon(dev.cluvex.zedsecure.R.drawable.ic_tile_zed)
+            .setLargeIcon(android.graphics.BitmapFactory.decodeResource(service.resources, dev.cluvex.zedsecure.R.drawable.ic_z_security))
             .setContentTitle(notification.title)
             .setContentText(notification.body.ifBlank { notification.subtitle })
             .setStyle(NotificationCompat.BigTextStyle().bigText(notification.body))
