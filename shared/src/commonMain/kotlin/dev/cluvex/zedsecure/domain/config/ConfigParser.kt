@@ -28,6 +28,13 @@ object ConfigParser {
     private val UNSUPPORTED_SS_METHODS = setOf("none", "plain")
 
     fun parse(link: String): ServerConfig {
+        rustBrainCall("config_parse", link)?.let { out ->
+            decodeServerWire(out)?.let { return it }
+        }
+        return parseFallback(link)
+    }
+
+    private fun parseFallback(link: String): ServerConfig {
         val parsed = parseScheme(link)
         return if (parsed.runOnSingBox && (!parsed.protocol.sharedWithSingBox || parsed.isWarp)) parsed.copy(runOnSingBox = false) else parsed
     }
@@ -58,7 +65,7 @@ object ConfigParser {
     }
 
     private fun parseVless(link: String): ServerConfig {
-        val p = parseLink(link.removePrefix("vless://"))
+        val p = parseLinkFallback(link.removePrefix("vless://"))
         if (p.userInfo.isBlank() || p.host.isBlank()) throw ConfigParseException("Invalid vless link")
         val q = p.query
         val flow = q["flow"].orEmpty()
@@ -141,7 +148,7 @@ object ConfigParser {
     }
 
     private fun parseVmessStd(payload: String): ServerConfig {
-        val p = parseLink(payload)
+        val p = parseLinkFallback(payload)
         if (p.userInfo.isBlank() || p.host.isBlank()) throw ConfigParseException("Invalid vmess link")
         val q = p.query
         return ServerConfig(
@@ -162,7 +169,7 @@ object ConfigParser {
     }
 
     private fun parseTrojan(link: String): ServerConfig {
-        val p = parseLink(link.removePrefix("trojan://"))
+        val p = parseLinkFallback(link.removePrefix("trojan://"))
         if (p.userInfo.isBlank() || p.host.isBlank()) throw ConfigParseException("Invalid trojan link")
         val q = p.query
 
@@ -190,7 +197,7 @@ object ConfigParser {
         var password = ""
         val p: LinkParts
         if (body.contains('@')) {
-            p = parseLink(body)
+            p = parseLinkFallback(body)
             val decoded = runCatching { decodeBase64Utf8(p.userInfo) }.getOrDefault(p.userInfo)
             if (decoded.contains(':')) {
                 method = decoded.substringBefore(':')
@@ -199,7 +206,7 @@ object ConfigParser {
             }
         } else {
             val decoded = decodeBase64Utf8(body.substringBefore('?'))
-            p = parseLink(decoded + body.substringAfter('?', "").let { if (it.isEmpty()) "" else "?$it" })
+            p = parseLinkFallback(decoded + body.substringAfter('?', "").let { if (it.isEmpty()) "" else "?$it" })
 
             val creds = decoded.substringBeforeLast('@')
             if (creds.contains(':')) {
@@ -298,7 +305,7 @@ object ConfigParser {
         if (protocol == Protocol.HTTP && hasPath(body)) {
             throw ConfigParseException("A web address, not an HTTP proxy")
         }
-        val p = parseLink(body)
+        val p = parseLinkFallback(body)
         if (p.host.isBlank()) throw ConfigParseException("Invalid ${protocol.id} link")
 
         var user = ""
@@ -337,7 +344,7 @@ object ConfigParser {
 
     private fun parseHysteria(link: String): ServerConfig {
         val body = link.substringAfter("://")
-        val p = parseLink(body)
+        val p = parseLinkFallback(body)
         if (p.host.isBlank()) throw ConfigParseException("Invalid hysteria link")
         val portSpec = rawPortSpec(body)
         val multiPort = portSpec?.takeIf { spec -> spec.any { it == '-' || it == ',' } }
@@ -370,7 +377,7 @@ object ConfigParser {
     }
 
     private fun parseMasque(link: String): ServerConfig {
-        val p = parseLink(link.substringAfter("://"))
+        val p = parseLinkFallback(link.substringAfter("://"))
         if (p.host.isBlank()) throw ConfigParseException("Invalid masque link")
         val q = p.query
         val user = if (p.userInfo.contains(':')) p.userInfo.substringBefore(':') else p.userInfo
@@ -401,7 +408,7 @@ object ConfigParser {
     }
 
     private fun parseWireguard(link: String, protocol: Protocol = Protocol.WIREGUARD): ServerConfig {
-        val p = parseLink(link.substringAfter("://"))
+        val p = parseLinkFallback(link.substringAfter("://"))
         if (p.host.isBlank()) throw ConfigParseException("Invalid wireguard link")
         val param = { names: List<String> ->
             names.firstNotNullOfOrNull { name ->
@@ -438,7 +445,17 @@ object ConfigParser {
         )
     }
 
+    @OptIn(ExperimentalEncodingApi::class)
     fun parseWireguardConf(text: String, remark: String = ""): ServerConfig {
+        val input = "remarkB64=${Base64.encode(remark.encodeToByteArray())}" +
+            "\ntextB64=${Base64.encode(text.encodeToByteArray())}"
+        rustBrainCall("config_parse_wg_conf", input)?.let { out ->
+            decodeServerWire(out)?.let { return it }
+        }
+        return parseWireguardConfFallback(text, remark)
+    }
+
+    private fun parseWireguardConfFallback(text: String, remark: String = ""): ServerConfig {
         var section = ""
         var peers = 0
         val iface = LinkedHashMap<String, String>()
@@ -479,7 +496,7 @@ object ConfigParser {
         val awg = AwgConfig.from(iface + peer)
         return ServerConfig(
             protocol = if (awg.isEmpty) Protocol.WIREGUARD else Protocol.AMNEZIAWG,
-            remark = remark.ifBlank { wireguardConfName(text) }.ifBlank { host },
+            remark = remark.ifBlank { wireguardConfNameFallback(text) }.ifBlank { host },
             address = host,
             port = portText.toIntOrNull() ?: 51820,
             secretKey = iface["privatekey"].orEmpty(),
@@ -488,7 +505,7 @@ object ConfigParser {
             localAddresses = iface["address"]?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty(),
             dnsServers = iface["dns"]?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty(),
             wireguardMtu = iface["mtu"]?.toIntOrNull(),
-            wireguardKeepalive = keepaliveSeconds(peer["persistentkeepalive"]),
+            wireguardKeepalive = keepaliveSecondsFallback(peer["persistentkeepalive"]),
             allowedIps = peer["allowedips"]?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty(),
             awg = awg,
         )
@@ -498,11 +515,25 @@ object ConfigParser {
 
     private fun linkKey(raw: String): String = raw.trim().lowercase().replace("_", "").replace("-", "")
 
-    fun keepaliveSeconds(value: String?): Int? =
+    fun keepaliveSeconds(value: String?): Int? {
+        if (value == null) return keepaliveSecondsFallback(value)
+        val out = rustBrainCall("config_keepalive", value)
+            ?: return keepaliveSecondsFallback(value)
+        if (!out.startsWith("ok\n")) return keepaliveSecondsFallback(value)
+        val payload = out.substring(3)
+        if (payload.isEmpty()) return null
+        return payload.toIntOrNull() ?: keepaliveSecondsFallback(value)
+    }
+
+    private fun keepaliveSecondsFallback(value: String?): Int? =
         value?.trim()?.substringBefore('-')?.trim()?.toIntOrNull()?.takeIf { it > 0 }
 
     fun looksLikeWireguardConf(text: String): Boolean {
-        rustBrainBool("wg_conf_like", text)?.let { return it }
+        rustBrainBool("config_wg_conf_like", text)?.let { return it }
+        return looksLikeWireguardConfFallback(text)
+    }
+
+    private fun looksLikeWireguardConfFallback(text: String): Boolean {
         var iface = false
         var peer = false
         text.lineSequence().forEach { raw ->
@@ -514,7 +545,14 @@ object ConfigParser {
         return iface && peer
     }
 
-    fun wireguardConfName(text: String): String = text.lineSequence()
+    fun wireguardConfName(text: String): String {
+        rustBrainCall("config_wg_conf_name", text)?.let { out ->
+            okB64Payload(out)?.let { return it }
+        }
+        return wireguardConfNameFallback(text)
+    }
+
+    private fun wireguardConfNameFallback(text: String): String = text.lineSequence()
         .map { it.trim().trim(BOM) }
         .filter { it.startsWith("#") || it.startsWith(";") }
         .firstNotNullOfOrNull { line ->
@@ -582,6 +620,13 @@ object ConfigParser {
         body.substringBefore('#').substringBefore('?').substringAfterLast('@').substringAfter('/', "").isNotEmpty()
 
     fun parseLink(input: String): LinkParts {
+        rustBrainCall("config_parse_link", input)?.let { out ->
+            decodeLinkWire(out)?.let { return it }
+        }
+        return parseLinkFallback(input)
+    }
+
+    private fun parseLinkFallback(input: String): LinkParts {
         var rest = input
         val fragment = if (rest.contains('#')) decodeRemark(rest.substringAfter('#')) else ""
         rest = rest.substringBefore('#')
@@ -628,7 +673,13 @@ object ConfigParser {
     private fun decodeRemark(s: String): String = percentDecode(s)
 
     fun percentDecode(s: String): String {
-        rustBrainCall("percent_decode", s)?.let { return it }
+        rustBrainCall("config_percent_decode", s)?.let { out ->
+            okB64Payload(out)?.let { return it }
+        }
+        return percentDecodeFallback(s)
+    }
+
+    private fun percentDecodeFallback(s: String): String {
         if (!s.contains('%')) return s
         val out = ArrayList<Byte>(s.length)
         var i = 0
@@ -648,7 +699,14 @@ object ConfigParser {
 
     @OptIn(ExperimentalEncodingApi::class)
     fun decodeBase64Utf8(raw: String): String {
-        rustBrainCall("base64_decode_utf8", raw)?.let { return it }
+        rustBrainCall("config_base64_decode_utf8", raw)?.let { out ->
+            okB64Payload(out)?.let { return it }
+        }
+        return decodeBase64Utf8Fallback(raw)
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private fun decodeBase64Utf8Fallback(raw: String): String {
         val cleaned = raw.trim().replace('-', '+').replace('_', '/').filterNot { it == '\n' || it == '\r' }
         val padded = when (cleaned.length % 4) {
             2 -> "$cleaned=="
@@ -660,4 +718,256 @@ object ConfigParser {
 
     private fun kotlinx.serialization.json.JsonPrimitive.contentOrNull(): String? =
         if (this.isString) this.content else this.content.ifBlank { null }
+
+    // ----- Rust brain wire (config_parse and friends) -----
+    // "ok" + key=value lines, string values base64, nullable fields
+    // omitted when null; "err" + kind/reason/message for the exact
+    // exception the Kotlin parser would throw. Anything malformed
+    // returns null and the caller runs the Kotlin fallback, so a
+    // wire skew can never silently change a parsed config.
+
+    private class WireBad : Exception()
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private fun wireB64(value: String): String =
+        try {
+            Base64.decode(value).decodeToString()
+        } catch (e: Exception) {
+            throw WireBad()
+        }
+
+    private fun okB64Payload(out: String): String? {
+        if (!out.startsWith("ok\n")) return null
+        return try {
+            wireB64(out.substring(3))
+        } catch (e: WireBad) {
+            null
+        }
+    }
+
+    private fun wireFields(lines: List<String>): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        for (line in lines) {
+            val i = line.indexOf('=')
+            if (i <= 0) throw WireBad()
+            if (map.put(line.substring(0, i), line.substring(i + 1)) != null) throw WireBad()
+        }
+        return map
+    }
+
+    private fun decodeServerWire(out: String): ServerConfig? {
+        val lines = out.split('\n')
+        if (lines.isEmpty()) return null
+        if (lines[0] == "err") {
+            val m = try {
+                wireFields(lines.drop(1))
+            } catch (e: WireBad) {
+                return null
+            }
+            if (m.keys != setOf("kind", "reason", "message")) return null
+            val message = try {
+                wireB64(m.getValue("message"))
+            } catch (e: WireBad) {
+                return null
+            }
+            when (m["kind"]) {
+                "config" -> throw ConfigParseException(
+                    message,
+                    when (m["reason"]) {
+                        "" -> null
+                        "UnsupportedSsCipher" -> ConfigParseException.Reason.UnsupportedSsCipher
+                        "MissingSsCipher" -> ConfigParseException.Reason.MissingSsCipher
+                        "UnsupportedSsPlugin" -> ConfigParseException.Reason.UnsupportedSsPlugin
+                        else -> return null
+                    },
+                )
+                "illegal_argument" -> {
+                    if (m["reason"] != "") return null
+                    throw IllegalArgumentException(message)
+                }
+                else -> return null
+            }
+        }
+        if (lines[0] != "ok") return null
+        return try {
+            serverFromWire(wireFields(lines.drop(1)))
+        } catch (e: WireBad) {
+            null
+        }
+    }
+
+    private fun serverFromWire(m: Map<String, String>): ServerConfig {
+        fun req(key: String): String = m[key] ?: throw WireBad()
+        fun str(key: String): String = wireB64(req(key))
+        fun optStr(key: String): String? = m[key]?.let { wireB64(it) }
+        fun int(key: String): Int = req(key).toIntOrNull() ?: throw WireBad()
+        fun optInt(key: String): Int? = m[key]?.let { it.toIntOrNull() ?: throw WireBad() }
+        fun bool(key: String): Boolean = when (req(key)) {
+            "0" -> false
+            "1" -> true
+            else -> throw WireBad()
+        }
+        fun count(key: String): Int {
+            val n = int("$key.count")
+            if (n < 0 || n > 100000) throw WireBad()
+            return n
+        }
+        fun list(key: String): List<String> {
+            val n = count(key)
+            for (k in m.keys) {
+                if (k.startsWith("$key.")) {
+                    val suffix = k.substring(key.length + 1)
+                    if (suffix != "count" && (suffix.toIntOrNull() == null || suffix.toInt() >= n)) {
+                        throw WireBad()
+                    }
+                }
+            }
+            return List(n) { str("$key.$it") }
+        }
+        fun awg(): AwgConfig {
+            val n = count("awg")
+            val values = LinkedHashMap<String, String>()
+            for (i in 0 until n) {
+                if (values.put(str("awg.$i.key"), str("awg.$i.value")) != null) throw WireBad()
+            }
+            for (k in m.keys) {
+                if (k.startsWith("awg.") && k != "awg.count") {
+                    val index = k.substring(4).substringBefore('.').toIntOrNull()
+                    if (index == null || index >= n ||
+                        !(k.endsWith(".key") || k.endsWith(".value"))
+                    ) {
+                        throw WireBad()
+                    }
+                }
+            }
+            return AwgConfig(values)
+        }
+        val allowed = setOf(
+            "protocol", "remark", "address", "port", "userId", "alterId",
+            "encryption", "vmessSecurity", "flow", "shadowsocksMethod",
+            "transport.network", "transport.headerType", "transport.host",
+            "transport.path", "transport.seed", "transport.quicSecurity",
+            "transport.quicKey", "transport.mode", "transport.serviceName",
+            "transport.authority", "transport.xhttpExtra", "transport.kcpMtu",
+            "transport.kcpTti", "transport.finalMask", "transport.headers",
+            "transport.xdriveSettings",
+            "tls.security", "tls.sni", "tls.fingerprint", "tls.alpn",
+            "tls.publicKey", "tls.shortId", "tls.spiderX", "tls.echConfigList",
+            "tls.cipherSuites", "tls.verifyPeerCertByName", "tls.mldsa65Verify",
+            "tls.allowInsecure",
+            "username", "secretKey", "peerPublicKey", "preSharedKey", "reserved",
+            "wireguardMtu", "awg.count", "obfsPassword", "portHopping",
+            "hopInterval", "pinnedCertSha256", "localAddresses.count",
+            "dnsServers.count", "wireguardKeepalive", "allowedIps.count",
+            "bandwidthUp", "bandwidthDown", "runOnSingBox",
+        )
+        for (k in m.keys) {
+            if (k in allowed) continue
+            val listKey = listOf("localAddresses.", "dnsServers.", "allowedIps.", "awg.")
+                .any { k.startsWith(it) }
+            if (!listKey) throw WireBad()
+        }
+        val protocol = try {
+            Protocol.valueOf(req("protocol"))
+        } catch (e: IllegalArgumentException) {
+            throw WireBad()
+        }
+        return ServerConfig(
+            protocol = protocol,
+            remark = str("remark"),
+            address = str("address"),
+            port = int("port"),
+            userId = str("userId"),
+            alterId = optInt("alterId"),
+            encryption = str("encryption"),
+            vmessSecurity = str("vmessSecurity"),
+            flow = optStr("flow"),
+            shadowsocksMethod = optStr("shadowsocksMethod"),
+            transport = TransportConfig(
+                network = str("transport.network"),
+                headerType = optStr("transport.headerType"),
+                host = optStr("transport.host"),
+                path = optStr("transport.path"),
+                seed = optStr("transport.seed"),
+                quicSecurity = optStr("transport.quicSecurity"),
+                quicKey = optStr("transport.quicKey"),
+                mode = optStr("transport.mode"),
+                serviceName = optStr("transport.serviceName"),
+                authority = optStr("transport.authority"),
+                xhttpExtra = optStr("transport.xhttpExtra"),
+                kcpMtu = optInt("transport.kcpMtu"),
+                kcpTti = optInt("transport.kcpTti"),
+                finalMask = optStr("transport.finalMask"),
+                headers = optStr("transport.headers"),
+                xdriveSettings = optStr("transport.xdriveSettings"),
+            ),
+            tls = SecurityConfig(
+                security = str("tls.security"),
+                sni = optStr("tls.sni"),
+                fingerprint = optStr("tls.fingerprint"),
+                alpn = optStr("tls.alpn"),
+                publicKey = optStr("tls.publicKey"),
+                shortId = optStr("tls.shortId"),
+                spiderX = optStr("tls.spiderX"),
+                echConfigList = optStr("tls.echConfigList"),
+                cipherSuites = optStr("tls.cipherSuites"),
+                verifyPeerCertByName = optStr("tls.verifyPeerCertByName"),
+                mldsa65Verify = optStr("tls.mldsa65Verify"),
+                allowInsecure = bool("tls.allowInsecure"),
+            ),
+            username = str("username"),
+            secretKey = str("secretKey"),
+            peerPublicKey = str("peerPublicKey"),
+            preSharedKey = optStr("preSharedKey"),
+            reserved = optStr("reserved"),
+            wireguardMtu = optInt("wireguardMtu"),
+            awg = awg(),
+            obfsPassword = optStr("obfsPassword"),
+            portHopping = optStr("portHopping"),
+            hopInterval = optStr("hopInterval"),
+            pinnedCertSha256 = optStr("pinnedCertSha256"),
+            localAddresses = list("localAddresses"),
+            dnsServers = list("dnsServers"),
+            wireguardKeepalive = optInt("wireguardKeepalive"),
+            allowedIps = list("allowedIps"),
+            bandwidthUp = optStr("bandwidthUp"),
+            bandwidthDown = optStr("bandwidthDown"),
+            runOnSingBox = bool("runOnSingBox"),
+        )
+    }
+
+    private fun decodeLinkWire(out: String): LinkParts? {
+        val lines = out.split('\n')
+        if (lines.isEmpty() || lines[0] != "ok") return null
+        return try {
+            val m = wireFields(lines.drop(1))
+            fun req(key: String): String = m[key] ?: throw WireBad()
+            val count = req("query.count").toIntOrNull() ?: throw WireBad()
+            if (count < 0 || count > 100000) throw WireBad()
+            val query = LinkedHashMap<String, String>()
+            for (i in 0 until count) {
+                val key = wireB64(req("query.$i.key"))
+                if (query.put(key, wireB64(req("query.$i.value"))) != null) throw WireBad()
+            }
+            for (k in m.keys) {
+                if (k in setOf("userInfo", "host", "port", "fragment", "query.count")) continue
+                if (!k.startsWith("query.")) throw WireBad()
+                val index = k.substring(6).substringBefore('.').toIntOrNull()
+                if (index == null || index >= count ||
+                    !(k.endsWith(".key") || k.endsWith(".value"))
+                ) {
+                    throw WireBad()
+                }
+            }
+            LinkParts(
+                userInfo = wireB64(req("userInfo")),
+                host = wireB64(req("host")),
+                port = m["port"]?.let { it.toIntOrNull() ?: throw WireBad() },
+                query = query,
+                fragment = wireB64(req("fragment")),
+            )
+        } catch (e: WireBad) {
+            null
+        }
+    }
 }

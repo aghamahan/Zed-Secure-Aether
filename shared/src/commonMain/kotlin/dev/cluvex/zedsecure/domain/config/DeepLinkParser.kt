@@ -1,5 +1,7 @@
 package dev.cluvex.zedsecure.domain.config
 
+import dev.cluvex.zedsecure.platform.rustBrainCall
+
 sealed interface DeepLinkRequest {
     data class Subscription(val url: String, val name: String?) : DeepLinkRequest
 
@@ -23,6 +25,19 @@ object DeepLinkParser {
     private val NAME_KEYS = listOf("name", "remarks", "remark", "title")
 
     fun parse(uri: String): DeepLinkRequest? {
+        rustBrainCall("deep_link_parse", uri)?.let { out ->
+            if (out.isEmpty()) return null
+            val kind = out.substringBefore('\n')
+            val body = out.substringAfter('\n', "")
+            return when (kind) {
+                "config" -> DeepLinkRequest.ConfigText(body)
+                "sub" -> DeepLinkRequest.Subscription(
+                    body.substringBefore('\n'),
+                    body.substringAfter('\n', "").takeIf { it.isNotEmpty() },
+                )
+                else -> null
+            }
+        }
         val link = uri.trim()
         if (link.isEmpty() || link.length > MAX_LENGTH) return null
         val sep = link.indexOf("://")

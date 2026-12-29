@@ -1,5 +1,6 @@
 package dev.cluvex.zedsecure.domain.config
 
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import dev.cluvex.zedsecure.platform.secureRandomToken
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -37,6 +38,39 @@ object SingBoxConfigs {
 
         lan: XrayJsonBuilder.LanShare? = null,
     ): Prepared {
+        // Rust brain first (brain.rs singbox_prepare_device, which
+        // also mirrors ImportedListeners.singBox closing); framed
+        // fields in, framed json/socksPort/addedTun out. Any null
+        // or malformed wire falls through to the original Kotlin
+        // body below, which also reproduces the throw for a
+        // non-object config.
+        rustBrainCall(
+            "singbox_prepare_device",
+            frameFields(
+                listOf(
+                    json,
+                    socksPort.toString(),
+                    if (ipv6) "1" else "0",
+                    device.stack,
+                    if (device.strictRoute) "1" else "0",
+                    device.mtu.toString(),
+                    if (device.storeCache) "1" else "0",
+                    device.ntpServer,
+                ) + lanFields(lan),
+            ),
+        )?.let { wire ->
+            parseFramed(wire, 3)?.let { fields ->
+                val port = fields[1]?.toIntOrNull()
+                val addedTun = when (fields[2]) {
+                    "1" -> true
+                    "0" -> false
+                    else -> null
+                }
+                if (fields[0] != null && port != null && addedTun != null) {
+                    return Prepared(fields[0]!!, port, addedTun)
+                }
+            }
+        }
         val given = SingBoxJson.parse(json) as? JsonObject
             ?: throw IllegalArgumentException("the sing-box config is not a JSON object")
         val localPort = openLocalPort(given)
@@ -82,6 +116,24 @@ object SingBoxConfigs {
         clashApiPort: Int,
         lan: XrayJsonBuilder.LanShare? = null,
     ): PreparedDesktop {
+        // Rust brain first (brain.rs singbox_prepare_desktop);
+        // framed fields in, framed json/socksPort/clashApi/
+        // clashSecret out. Generated secrets come from the OS
+        // random source in Rust; if it is unavailable the op
+        // returns null and the original Kotlin body below runs.
+        rustBrainCall(
+            "singbox_prepare_desktop",
+            frameFields(
+                listOf(json, socksPort.toString(), clashApiPort.toString()) + lanFields(lan),
+            ),
+        )?.let { wire ->
+            parseFramed(wire, 4)?.let { fields ->
+                val port = fields[1]?.toIntOrNull()
+                if (fields[0] != null && port != null && fields[2] != null) {
+                    return PreparedDesktop(fields[0]!!, port, fields[2]!!, fields[3])
+                }
+            }
+        }
         val given = SingBoxJson.parse(json) as? JsonObject
             ?: throw IllegalArgumentException("the sing-box config is not a JSON object")
         val localPort = openLocalPort(given)
@@ -139,6 +191,14 @@ object SingBoxConfigs {
     }
 
     fun localPortOf(json: String): Int? {
+        // Rust brain first (brain.rs singbox_local_port); one
+        // framed field in, one framed port-or-null out.
+        rustBrainCall("singbox_local_port", frameFields(listOf(json)))?.let { wire ->
+            parseFramed(wire, 1)?.let { fields ->
+                if (fields[0] == null) return null
+                fields[0]?.toIntOrNull()?.let { return it }
+            }
+        }
         val inbounds = (SingBoxJson.parse(json) as? JsonObject)?.let(::inboundsOf).orEmpty()
         return inbounds.firstOrNull { it.string("tag") == LOCAL_TAG }?.int("listen_port") ?: openLocalPort(inbounds)
     }
@@ -244,6 +304,16 @@ object SingBoxConfigs {
     }
 
     fun guardForDevice(json: String): String {
+        // Rust brain first (brain.rs singbox_guard_device); one
+        // framed field in, one framed field out. Generated
+        // secrets come from the OS random source in Rust; if it
+        // is unavailable the op returns null and the original
+        // Kotlin body below runs.
+        rustBrainCall("singbox_guard_device", frameFields(listOf(json)))?.let { wire ->
+            parseFramed(wire, 1)?.let { fields ->
+                fields[0]?.let { return it }
+            }
+        }
         val root = SingBoxJson.parse(json) as? JsonObject ?: return json
         val route = root["route"] as? JsonObject
         val rules = (route?.get("rules") as? JsonArray).orEmpty()
@@ -311,4 +381,51 @@ object SingBoxConfigs {
 
     private fun JsonObject.int(key: String): Int? =
         (this[key] as? JsonPrimitive)?.let { it.intOrNull ?: it.contentOrNull?.toIntOrNull() }
+
+    // Rust-brain wire framing, same as CustomConfig: each field is
+    // "-1\n" (null) or "<length>\n<chars>\n" (Kotlin String length).
+    private fun frameFields(fields: List<String?>): String = buildString {
+        fields.forEach { field ->
+            if (field == null) {
+                append("-1\n")
+            } else {
+                append(field.length).append('\n').append(field).append('\n')
+            }
+        }
+    }
+
+    private fun lanFields(lan: XrayJsonBuilder.LanShare?): List<String?> =
+        if (lan == null) {
+            listOf(null, null, null, null, null, null)
+        } else {
+            listOf(
+                lan.port.toString(),
+                lan.username,
+                lan.password,
+                if (lan.udp) "1" else "0",
+                if (lan.auth) "1" else "0",
+                if (lan.http) "1" else "0",
+            )
+        }
+
+    private fun parseFramed(wire: String, count: Int): List<String?>? {
+        val fields = ArrayList<String?>(count)
+        var at = 0
+        repeat(count) {
+            val newline = wire.indexOf('\n', at)
+            if (newline < 0) return null
+            val length = wire.substring(at, newline).toIntOrNull() ?: return null
+            at = newline + 1
+            if (length < 0) {
+                fields += null
+            } else {
+                if (at + length > wire.length) return null
+                fields += wire.substring(at, at + length)
+                at += length
+                if (at >= wire.length || wire[at] != '\n') return null
+                at++
+            }
+        }
+        return if (at == wire.length) fields else null
+    }
 }

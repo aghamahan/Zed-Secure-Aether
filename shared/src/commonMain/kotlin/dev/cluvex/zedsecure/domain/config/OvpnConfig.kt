@@ -1,5 +1,6 @@
 package dev.cluvex.zedsecure.domain.config
 
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
@@ -8,6 +9,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 object OvpnConfig {
     enum class Reason {
@@ -37,6 +40,17 @@ object OvpnConfig {
     )
 
     fun looksLikeOvpn(text: String): Boolean {
+        // Rust brain first (brain.rs ovpn_looks_like); the profile
+        // text rides base64 so it survives the bridge exactly. Any
+        // malformed wire falls through to the Kotlin body below.
+        when (rustBrainCall("ovpn_looks_like", "textB64=${wireEncode(text)}")) {
+            "1" -> return true
+            "0" -> return false
+        }
+        return looksLikeOvpnFallback(text)
+    }
+
+    private fun looksLikeOvpnFallback(text: String): Boolean {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || trimmed.startsWith("{") || trimmed.startsWith("[")) return false
         if (trimmed.startsWith("[Interface]", ignoreCase = true)) return false
@@ -47,6 +61,16 @@ object OvpnConfig {
     }
 
     fun inspect(text: String): Info {
+        // Rust brain first (brain.rs ovpn_inspect); string fields
+        // ride base64 both ways. A wire "err" rethrows the exact
+        // UnsupportedException; malformed wire falls through.
+        rustBrainCall("ovpn_inspect", "textB64=${wireEncode(text)}")?.let { wire ->
+            decodeInspectWire(wire)?.let { return it }
+        }
+        return inspectFallback(text)
+    }
+
+    private fun inspectFallback(text: String): Info {
         val directives = directives(text)
         val blocks = blocks(text)
         refuseWhatCannotRun(directives, blocks)
@@ -63,6 +87,32 @@ object OvpnConfig {
     }
 
     fun toSingBoxFragment(
+        text: String,
+        name: String? = null,
+        username: String? = null,
+        password: String? = null,
+    ): String {
+        // Rust brain first (brain.rs ovpn_fragment). Every string,
+        // credentials included, rides base64 with a Present flag so
+        // null, empty and edge whitespace stay exact; the fragment
+        // returns base64 too. Malformed wire falls through to the
+        // original Kotlin body below.
+        val input = buildString {
+            append("textB64=").append(wireEncode(text))
+            append("\nnamePresent=").append(if (name == null) 0 else 1)
+            append("\nnameB64=").append(name?.let(::wireEncode).orEmpty())
+            append("\nusernamePresent=").append(if (username == null) 0 else 1)
+            append("\nusernameB64=").append(username?.let(::wireEncode).orEmpty())
+            append("\npasswordPresent=").append(if (password == null) 0 else 1)
+            append("\npasswordB64=").append(password?.let(::wireEncode).orEmpty())
+        }
+        rustBrainCall("ovpn_fragment", input)?.let { wire ->
+            decodeFragmentWire(wire)?.let { return it }
+        }
+        return toSingBoxFragmentFallback(text, name, username, password)
+    }
+
+    private fun toSingBoxFragmentFallback(
         text: String,
         name: String? = null,
         username: String? = null,
@@ -545,4 +595,85 @@ object OvpnConfig {
 
     // SECURITY FIX: MD5/NONE/RIPEMD160 digests rejected on import.
     private val DIGESTS = setOf("SHA1", "SHA224", "SHA256", "SHA384", "SHA512")
+
+    // ----- Rust brain wire (ovpn_inspect / ovpn_fragment) -----
+    // "ok" + key=value lines with string values base64, or "err" +
+    // reason/detail for the exact UnsupportedException the Kotlin
+    // fallback would throw. Anything malformed returns null and
+    // the caller runs the fallback, so a wire skew can never
+    // silently change an imported profile.
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private fun wireEncode(value: String): String =
+        Base64.encode(value.encodeToByteArray())
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private fun wireDecode(value: String): String? = try {
+        Base64.decode(value).decodeToString()
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun wireFields(lines: List<String>): Map<String, String>? {
+        val map = LinkedHashMap<String, String>()
+        for (line in lines) {
+            val i = line.indexOf('=')
+            if (i <= 0) return null
+            if (map.put(line.substring(0, i), line.substring(i + 1)) != null) return null
+        }
+        return map
+    }
+
+    private fun wireBool(value: String): Boolean? = when (value) {
+        "0" -> false
+        "1" -> true
+        else -> null
+    }
+
+    /** Throws the wire error; returns only when it is malformed. */
+    private fun throwWireError(lines: List<String>) {
+        val m = wireFields(lines) ?: return
+        if (m.keys != setOf("reason", "detail")) return
+        val detail = wireDecode(m.getValue("detail")) ?: return
+        val reason = when (m.getValue("reason")) {
+            "NoRemote" -> Reason.NoRemote
+            "Tap" -> Reason.Tap
+            "ExternalFiles" -> Reason.ExternalFiles
+            "UnsupportedCredentials" -> Reason.UnsupportedCredentials
+            else -> return
+        }
+        throw UnsupportedException(reason, detail)
+    }
+
+    private fun decodeInspectWire(wire: String): Info? {
+        val lines = wire.split('\n')
+        if (lines.isEmpty()) return null
+        if (lines[0] == "err") throwWireError(lines.drop(1))
+        if (lines[0] != "ok") return null
+        val m = wireFields(lines.drop(1)) ?: return null
+        if (m.keys != setOf(
+                "host", "port", "network",
+                "needsCredentials", "hasInlineCredentials", "name",
+            )
+        ) {
+            return null
+        }
+        val host = wireDecode(m.getValue("host")) ?: return null
+        val port = m.getValue("port").toIntOrNull() ?: return null
+        val network = wireDecode(m.getValue("network"))
+            ?.takeIf { it == "udp" || it == "tcp" } ?: return null
+        val needsCredentials = wireBool(m.getValue("needsCredentials")) ?: return null
+        val hasInlineCredentials = wireBool(m.getValue("hasInlineCredentials")) ?: return null
+        val name = wireDecode(m.getValue("name")) ?: return null
+        return Info(host, port, network, needsCredentials, hasInlineCredentials, name)
+    }
+
+    private fun decodeFragmentWire(wire: String): String? {
+        val lines = wire.split('\n')
+        if (lines.size == 2 && lines[0] == "ok") {
+            return wireDecode(lines[1])?.takeIf { it.isNotEmpty() }
+        }
+        if (lines.isNotEmpty() && lines[0] == "err") throwWireError(lines.drop(1))
+        return null
+    }
 }

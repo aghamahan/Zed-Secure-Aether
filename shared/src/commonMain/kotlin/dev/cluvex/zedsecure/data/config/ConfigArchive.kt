@@ -1,8 +1,11 @@
 package dev.cluvex.zedsecure.data.config
 
+import dev.cluvex.zedsecure.platform.rustBrainBool
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.charset.Charset
+import java.util.Base64
 import java.util.zip.ZipInputStream
 
 object ConfigArchive {
@@ -16,18 +19,92 @@ object ConfigArchive {
     )
 
     class Entry(val path: String, val text: String) {
-        val baseName: String get() = path.substringAfterLast('/').substringBeforeLast('.').trim()
-        val isOvpn: Boolean get() = path.endsWith(".ovpn", ignoreCase = true)
+        val baseName: String
+            get() {
+                // Rust brain first (brain.rs archive_entry_meta):
+                // "<isOvpn 0/1>\n" then one framed field.
+                rustBrainCall("archive_entry_meta", path)?.let { wire ->
+                    parseMeta(wire)?.let { return it.second }
+                }
+                return path.substringAfterLast('/').substringBeforeLast('.').trim()
+            }
+        val isOvpn: Boolean
+            get() {
+                rustBrainCall("archive_entry_meta", path)?.let { wire ->
+                    parseMeta(wire)?.let { return it.first }
+                }
+                return path.endsWith(".ovpn", ignoreCase = true)
+            }
     }
 
-    fun isZip(bytes: ByteArray): Boolean =
-        bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
+    private fun parseMeta(wire: String): Pair<Boolean, String>? {
+        val newline = wire.indexOf('\n')
+        if (newline < 0) return null
+        val isOvpn = when (wire.substring(0, newline)) {
+            "0" -> false
+            "1" -> true
+            else -> return null
+        }
+        val rest = wire.substring(newline + 1)
+        val fields = parseFramed(rest, 1) ?: return null
+        val baseName = fields[0] ?: return null
+        return isOvpn to baseName
+    }
+
+    private fun parseFramed(wire: String, count: Int): List<String?>? {
+        val fields = ArrayList<String?>(count)
+        var at = 0
+        repeat(count) {
+            val newline = wire.indexOf('\n', at)
+            if (newline < 0) return null
+            val length = wire.substring(at, newline).toIntOrNull() ?: return null
+            at = newline + 1
+            if (length < 0) {
+                fields += null
+            } else {
+                if (at + length > wire.length) return null
+                fields += wire.substring(at, at + length)
+                at += length
+                if (at >= wire.length || wire[at] != '\n') return null
+                at++
+            }
+        }
+        return if (at == wire.length) fields else null
+    }
+
+    fun isZip(bytes: ByteArray): Boolean {
+        // Only the magic prefix crosses the text bridge.
+        val head = Base64.getEncoder().encodeToString(bytes.copyOf(minOf(bytes.size, 4)))
+        rustBrainBool("archive_is_zip", head)?.let { return it }
+        return bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
             bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()
+    }
 
     fun entries(bytes: ByteArray): List<Entry> {
+        // Rust brain first (brain.rs archive_entries): archive bytes
+        // as base64 in, "<count>\n" + framed path/text pairs out.
+        // Any malformed wire falls through to the original body.
+        rustBrainCall("archive_entries", Base64.getEncoder().encodeToString(bytes))?.let { wire ->
+            parseEntries(wire)?.let { return it }
+        }
         val utf8 = runCatching { read(bytes, Charsets.UTF_8) }.getOrNull()
         if (utf8 != null) return utf8
         return runCatching { read(bytes, Charsets.ISO_8859_1) }.getOrDefault(emptyList())
+    }
+
+    private fun parseEntries(wire: String): List<Entry>? {
+        val newline = wire.indexOf('\n')
+        if (newline < 0) return null
+        val count = wire.substring(0, newline).toIntOrNull() ?: return null
+        if (count < 0 || count > MAX_ENTRIES) return null
+        val fields = parseFramed(wire.substring(newline + 1), count * 2) ?: return null
+        val entries = ArrayList<Entry>(count)
+        for (i in 0 until count) {
+            val path = fields[i * 2] ?: return null
+            val text = fields[i * 2 + 1] ?: return null
+            entries += Entry(path, text)
+        }
+        return entries
     }
 
     private fun read(bytes: ByteArray, names: Charset): List<Entry> {

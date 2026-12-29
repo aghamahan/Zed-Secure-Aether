@@ -1,5 +1,7 @@
 package dev.cluvex.zedsecure.domain.config
 
+import dev.cluvex.zedsecure.platform.rustBrainCall
+
 data class AwgConfig(val values: Map<String, String> = emptyMap()) {
     operator fun get(key: String): String = values[key].orEmpty()
 
@@ -55,7 +57,8 @@ data class AwgConfig(val values: Map<String, String> = emptyMap()) {
             KEYS.associateBy { it.replace("_", "") }
 
         fun canonicalKey(raw: String): String? =
-            BY_NORMALIZED[raw.trim().lowercase().replace("_", "").replace("-", "")]
+            rustBrainCall("awg_canonical_key", raw)?.takeIf { it.isNotEmpty() }
+                ?: BY_NORMALIZED[raw.trim().lowercase().replace("_", "").replace("-", "")]
 
         fun amneziaDefaults(junkPacketCount: Int = (4..6).random()): AwgConfig = AwgConfig(
             linkedMapOf(
@@ -72,6 +75,14 @@ data class AwgConfig(val values: Map<String, String> = emptyMap()) {
         )
 
         fun from(raw: Map<String, String>): AwgConfig {
+            if (raw.keys.none { '\n' in it } && raw.values.none { '\n' in it }) {
+                rustBrainCall("awg_from", raw.entries.joinToString("\n") { "${it.key}=${it.value}" })
+                    ?.let { out ->
+                        return AwgConfig(if (out.isEmpty()) emptyMap() else out.lineSequence()
+                            .mapNotNull { l -> l.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }
+                            .toMap())
+                    }
+            }
             val out = LinkedHashMap<String, String>()
             for (k in KEYS) {
                 raw.entries.firstOrNull { canonicalKey(it.key) == k }

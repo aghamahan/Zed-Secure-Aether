@@ -158,7 +158,8 @@ class ZedVpnService : VpnService() {
         notifications.createChannel()
         watchScreen()
 
-        XrayController.warmUp(this)
+        // 3.4.34: no Xray warm-up in onCreate; the core loads lazily
+        // when the selected connection actually needs it.
         XrayController.onCoreShutdown = { disconnectLog("XRAY_CORE_SHUTDOWN"); onTunnelFailed(null) }
         FrontCore.onLost = { disconnectLog("FRONT_CORE_LOST"); onTunnelFailed(null) }
     }
@@ -306,6 +307,17 @@ class ZedVpnService : VpnService() {
             LogBus.append("I/Disconnect came before the tunnel started; not starting it")
             VpnManager.onDisconnected(keepError = true)
             return
+        }
+        // 3.4.34 single-core guarantee: whatever a previous session
+        // left running stops here, before the engaged core starts.
+        // The holding/previous TUN is untouched, so traffic stays
+        // captured (fail-closed) across the switch: no direct
+        // window between stopping the old core and the new TUN.
+        stopEngines()
+        if (kind != VpnManager.KIND_CROSS_CHAIN) {
+            LogBus.append(
+                "I/" + EngagedCores.forKind(kind, proxyOnly).logLine(),
+            )
         }
         val settings = SettingsRepository(this).settings.value
         EphemeralMode.enabled = settings.ephemeralMode
@@ -486,7 +498,7 @@ class ZedVpnService : VpnService() {
                 writeProxyOutbound(xray, "127.0.0.1", listenPort)
 
                 val port = freePairFor(socksPort)
-                if (!XrayController.start(ported(xray.toString(), port))) {
+                if (!XrayController.start(this@ZedVpnService, ported(xray.toString(), port))) {
                     VpnManager.onError(coreStartError())
                     stopEverything(); return@launch
                 }
@@ -759,6 +771,14 @@ class ZedVpnService : VpnService() {
      */
     private fun startPerAppLocalCores() {
         if (perAppLocalCores.isEmpty()) return
+        // Explicit per-app routing the user configured: each
+        // assigned profile is its own named exit beside sing-box.
+        // Counted in the log, never a hidden extra core.
+        LogBus.append(
+            "I/cores engaged=sing_box+" +
+                perAppLocalCores.joinToString("+") { it.kind } +
+                " (explicit per-app exits)",
+        )
         synchronized(perAppCoreStops) { if (perAppCoreStops.isNotEmpty()) return }
         for (core in perAppLocalCores) {
             runCatching {
@@ -887,7 +907,7 @@ class ZedVpnService : VpnService() {
         connectAttemptActive = false
         VpnManager.setActiveKind(kind)
         advance(VpnNotifications.Stage.Engine)
-        if (!XrayController.start(ported(configJson, socksPort))) {
+        if (!XrayController.start(this, ported(configJson, socksPort))) {
             VpnManager.onError(coreStartError())
             stopEverything()
             return
@@ -906,7 +926,7 @@ class ZedVpnService : VpnService() {
 
     private fun startXray(configJson: String, preferredPort: Int, descriptor: ParcelFileDescriptor, tunMtu: Int) {
         val socksPort = freePairFor(preferredPort)
-        if (!XrayController.start(ported(configJson, socksPort))) {
+        if (!XrayController.start(this, ported(configJson, socksPort))) {
             VpnManager.onError(coreStartError())
             stopEverything()
             return
@@ -1937,7 +1957,7 @@ class ZedVpnService : VpnService() {
             VpnManager.KIND_SNISPOOF -> "Xray · SNI"
 
             VpnManager.KIND_CROSS_CHAIN ->
-                "${engineLabel(crossInnerKind)} → ${engineLabel(crossOuterKind)}"
+                "${engineLabel(crossInnerKind)} exit via ${engineLabel(crossOuterKind)} carrier"
             else -> engineName
         }
         return if (proxyOnly) "$label · Proxy" else label
@@ -2029,9 +2049,9 @@ class ZedVpnService : VpnService() {
         swappingCore = true
         val started = try {
             val config = (plan as StartPlanner.Plan.Start).let { ported(it.configJson, it.socksPort) }
-            XrayController.start(config) || run {
+            XrayController.start(this, config) || run {
                 Thread.sleep(SWAP_RETRY_MS)
-                XrayController.start(config)
+                XrayController.start(this, config)
             }
         } finally {
             swappingCore = false
@@ -2089,7 +2109,7 @@ class ZedVpnService : VpnService() {
         }
         swappingCore = true
         val started = try {
-            (plan as StartPlanner.Plan.Start).let { XrayController.start(ported(it.configJson, it.socksPort)) }
+            (plan as StartPlanner.Plan.Start).let { XrayController.start(this, ported(it.configJson, it.socksPort)) }
         } finally {
             swappingCore = false
         }
@@ -2118,7 +2138,7 @@ class ZedVpnService : VpnService() {
         }
         swappingCore = true
         val started = try {
-            (plan as StartPlanner.Plan.Start).let { XrayController.start(ported(it.configJson, it.socksPort)) }
+            (plan as StartPlanner.Plan.Start).let { XrayController.start(this, ported(it.configJson, it.socksPort)) }
         } finally {
             swappingCore = false
         }
@@ -2949,7 +2969,12 @@ class ZedVpnService : VpnService() {
         val outerConfig = parsed.optString("outer")
         crossInnerKind = innerKind
         crossOuterKind = outerKind
-        Log.i(TAG, "cross chain: $innerKind through $outerKind")
+        // 3.4.34: chain is the sole two-core exception; name the
+        // carrier and the final exit explicitly, no third core.
+        LogBus.append(
+            "I/chain " + EngagedCores.forChain(innerKind, outerKind).logLine(),
+        )
+        Log.i(TAG, "cross chain: exit=$innerKind carrier=$outerKind")
 
         startCrossOuter(outerKind, outerConfig, settings) { carrierPort ->
             if (carrierPort <= 0) {
@@ -3100,7 +3125,7 @@ class ZedVpnService : VpnService() {
                 }
                 val onFront = crossInnerKind !in ENGINE_INNERS
                 carrierOnFront = onFront
-                val started = if (onFront) FrontCore.start(this, carrier) else XrayController.start(carrier)
+                val started = if (onFront) FrontCore.start(this, carrier) else XrayController.start(this, carrier)
                 if (!started) {
                     VpnManager.onError(coreStartError(if (onFront) FrontCore.lastError else XrayController.lastError))
                     onReady(-1)
@@ -3228,7 +3253,7 @@ class ZedVpnService : VpnService() {
                     VpnManager.onError(getString(R.string.config_invalid)); stopEverything(); return
                 }
                 val port = freePairFor(localProxyPort)
-                if (!XrayController.start(ported(patched, port))) {
+                if (!XrayController.start(this, ported(patched, port))) {
                     VpnManager.onError(coreStartError()); stopEverything(); return
                 }
 

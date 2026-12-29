@@ -1,5 +1,6 @@
 package dev.cluvex.zedsecure.domain.config
 
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlinx.serialization.Serializable
@@ -105,6 +106,21 @@ object PsiphonConfigBuilder {
         tunnelPoolSize: Int = 1,
         limitProtocols: List<String>? = null,
     ): String {
+        rustBrainCall(
+            "psiphon_config",
+            buildString {
+                appendLine("dataDir=$dataDirPath")
+                appendLine("socksPort=$socksPort")
+                appendLine("httpPort=$httpPort")
+                appendLine("workers=$connectionWorkerPoolSize")
+                appendLine("tunnels=$tunnelPoolSize")
+                appendLine("country=${profile.country.trim()}")
+                appendLine("mode=${mode(profile.mode)}")
+                appendLine("cdnIps=${ipCandidates(profile.cdnIps).joinToString(" ")}")
+                appendLine("cdnSni=${sniCandidates(profile.cdnSni).joinToString(" ")}")
+                if (limitProtocols != null) appendLine("limitProtocols=${limitProtocols.joinToString(",")}")
+            },
+        )?.takeIf { it.startsWith("{") }?.let { return it }
         val region = profile.country.trim().uppercase()
         val config = buildJsonObject {
             put("PropagationChannelId", PROPAGATION_CHANNEL_ID)

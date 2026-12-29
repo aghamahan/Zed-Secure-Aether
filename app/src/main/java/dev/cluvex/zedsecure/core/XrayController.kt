@@ -28,14 +28,20 @@ object XrayController {
     var lastError: String? = null
         private set
 
+    /** True once the gojni core has actually been loaded (lazy). */
+    val isInitialized: Boolean get() = initialized
+
     fun runtimeReport(limit: Int = 12): String =
-        runCatching { Libv2ray.runtimeReport(limit.toLong()) }.getOrElse { "unavailable: ${it.message}" }
+        if (!initialized) "unavailable: core not loaded"
+        else runCatching { Libv2ray.runtimeReport(limit.toLong()) }.getOrElse { "unavailable: ${it.message}" }
 
     fun cryptoAcceleration(): String =
-        runCatching { Libv2ray.cryptoAcceleration() }.getOrElse { "" }
+        if (!initialized) ""
+        else runCatching { Libv2ray.cryptoAcceleration() }.getOrElse { "" }
 
     @Synchronized
     fun init(context: Context) {
+        appContext = context.applicationContext
         if (initialized) return
 
         CoreCrashLog.install(context)
@@ -52,13 +58,11 @@ object XrayController {
         initialized = true
     }
 
-    fun warmUp(context: Context) {
-        appContext = context.applicationContext
-        if (initialized) return
-        val app = context.applicationContext
-        Thread({ runCatching { init(app) } }, "zed-core-init").apply { isDaemon = true }.start()
-    }
-
+    // 3.4.34: no warmUp. The gojni core loads only when an Xray
+    // path (or the SOCKS-engine routing front) is actually
+    // selected; opening the app or connecting Aether/Geph/Tor
+    // alone must not pull Xray into RAM first. init() is called
+    // from start(context, ...) / FrontCore.start at that point.
     private fun ready(): CoreController? {
         if (!initialized) appContext?.let { runCatching { init(it) } }
         return controller
@@ -66,6 +70,12 @@ object XrayController {
 
     val isRunning: Boolean
         get() = controller?.isRunning ?: false
+
+    /** Lazy entry: loads the core on first real Xray use only. */
+    fun start(context: Context, configJson: String): Boolean {
+        runCatching { init(context) }
+        return start(configJson)
+    }
 
     fun start(configJson: String): Boolean {
         val c = ready() ?: return false

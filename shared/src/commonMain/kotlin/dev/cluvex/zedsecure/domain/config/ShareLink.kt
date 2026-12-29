@@ -1,5 +1,6 @@
 package dev.cluvex.zedsecure.domain.config
 
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -10,7 +11,19 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 
 @OptIn(ExperimentalEncodingApi::class)
 object ShareLink {
-    fun build(s: ServerConfig): String = when (s.protocol) {
+    fun build(s: ServerConfig): String {
+        // Rust brain first (brain.rs share_link_build); the config
+        // rides the same base64 field wire ConfigParser reads, and
+        // any malformed wire keeps the Kotlin fallback below.
+        serverWire(s)?.let { wire ->
+            rustBrainCall("share_link_build", wire)?.let { out ->
+                okB64Payload(out)?.takeIf { it.isNotEmpty() }?.let { return it }
+            }
+        }
+        return buildFallback(s)
+    }
+
+    private fun buildFallback(s: ServerConfig): String = when (s.protocol) {
         Protocol.VMESS -> buildVmess(s)
         Protocol.VLESS -> buildUri("vless", s.userId, s)
         Protocol.TROJAN -> buildUri("trojan", s.userId, s)
@@ -200,6 +213,17 @@ object ShareLink {
     }
 
     fun enc(value: String): String {
+        // Rust brain first (brain.rs share_link_enc); an unpaired
+        // surrogate cannot ride UTF-8, so it keeps the fallback.
+        if (!hasUnpairedSurrogate(value)) {
+            rustBrainCall("share_link_enc", Base64.encode(value.encodeToByteArray()))?.let { out ->
+                okB64Payload(out)?.let { return it }
+            }
+        }
+        return encFallback(value)
+    }
+
+    private fun encFallback(value: String): String {
         val unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~"
         val sb = StringBuilder()
         for (byte in value.encodeToByteArray()) {
@@ -214,4 +238,123 @@ object ShareLink {
     }
 
     private const val HEX = "0123456789ABCDEF"
+
+    // ----- Rust brain wire (share_link_build) -----
+    // Same field names ConfigParser's serverFromWire reads:
+    // key=value lines, string values base64, nullable fields omitted
+    // when null, ints plain, bools 0/1, lists as <name>.count +
+    // <name>.<i>, the raw AWG map as awg.count + awg.<i>.key/value,
+    // protocol as the enum name. Null when any string carries an
+    // unpaired surrogate, which cannot ride UTF-8 exactly.
+
+    private fun serverWire(s: ServerConfig): String? {
+        val lines = ArrayList<String>()
+        var bad = false
+        fun str(key: String, value: String) {
+            if (hasUnpairedSurrogate(value)) bad = true
+            lines.add("$key=${Base64.encode(value.encodeToByteArray())}")
+        }
+        fun optStr(key: String, value: String?) {
+            if (value != null) str(key, value)
+        }
+        fun int(key: String, value: Int) {
+            lines.add("$key=$value")
+        }
+        fun optInt(key: String, value: Int?) {
+            if (value != null) int(key, value)
+        }
+        fun bool(key: String, value: Boolean) {
+            lines.add("$key=${if (value) 1 else 0}")
+        }
+        fun list(key: String, values: List<String>) {
+            int("$key.count", values.size)
+            values.forEachIndexed { i, value -> str("$key.$i", value) }
+        }
+        lines.add("protocol=${s.protocol.name}")
+        str("remark", s.remark)
+        str("address", s.address)
+        int("port", s.port)
+        str("userId", s.userId)
+        optInt("alterId", s.alterId)
+        str("encryption", s.encryption)
+        str("vmessSecurity", s.vmessSecurity)
+        optStr("flow", s.flow)
+        optStr("shadowsocksMethod", s.shadowsocksMethod)
+        str("transport.network", s.transport.network)
+        optStr("transport.headerType", s.transport.headerType)
+        optStr("transport.host", s.transport.host)
+        optStr("transport.path", s.transport.path)
+        optStr("transport.seed", s.transport.seed)
+        optStr("transport.quicSecurity", s.transport.quicSecurity)
+        optStr("transport.quicKey", s.transport.quicKey)
+        optStr("transport.mode", s.transport.mode)
+        optStr("transport.serviceName", s.transport.serviceName)
+        optStr("transport.authority", s.transport.authority)
+        optStr("transport.xhttpExtra", s.transport.xhttpExtra)
+        optInt("transport.kcpMtu", s.transport.kcpMtu)
+        optInt("transport.kcpTti", s.transport.kcpTti)
+        optStr("transport.finalMask", s.transport.finalMask)
+        optStr("transport.headers", s.transport.headers)
+        optStr("transport.xdriveSettings", s.transport.xdriveSettings)
+        str("tls.security", s.tls.security)
+        optStr("tls.sni", s.tls.sni)
+        optStr("tls.fingerprint", s.tls.fingerprint)
+        optStr("tls.alpn", s.tls.alpn)
+        optStr("tls.publicKey", s.tls.publicKey)
+        optStr("tls.shortId", s.tls.shortId)
+        optStr("tls.spiderX", s.tls.spiderX)
+        optStr("tls.echConfigList", s.tls.echConfigList)
+        optStr("tls.cipherSuites", s.tls.cipherSuites)
+        optStr("tls.verifyPeerCertByName", s.tls.verifyPeerCertByName)
+        optStr("tls.mldsa65Verify", s.tls.mldsa65Verify)
+        bool("tls.allowInsecure", s.tls.allowInsecure)
+        str("username", s.username)
+        str("secretKey", s.secretKey)
+        str("peerPublicKey", s.peerPublicKey)
+        optStr("preSharedKey", s.preSharedKey)
+        optStr("reserved", s.reserved)
+        optInt("wireguardMtu", s.wireguardMtu)
+        int("awg.count", s.awg.values.size)
+        s.awg.values.entries.forEachIndexed { i, (key, value) ->
+            str("awg.$i.key", key)
+            str("awg.$i.value", value)
+        }
+        optStr("obfsPassword", s.obfsPassword)
+        optStr("portHopping", s.portHopping)
+        optStr("hopInterval", s.hopInterval)
+        optStr("pinnedCertSha256", s.pinnedCertSha256)
+        list("localAddresses", s.localAddresses)
+        list("dnsServers", s.dnsServers)
+        optInt("wireguardKeepalive", s.wireguardKeepalive)
+        list("allowedIps", s.allowedIps)
+        optStr("bandwidthUp", s.bandwidthUp)
+        optStr("bandwidthDown", s.bandwidthDown)
+        bool("runOnSingBox", s.runOnSingBox)
+        return if (bad) null else lines.joinToString("\n")
+    }
+
+    private fun okB64Payload(out: String): String? {
+        if (!out.startsWith("ok\n")) return null
+        return try {
+            Base64.decode(out.substring(3)).decodeToString()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun hasUnpairedSurrogate(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            when {
+                c.isHighSurrogate() -> {
+                    if (i + 1 >= text.length || !text[i + 1].isLowSurrogate()) return true
+                    i += 2
+                }
+                c.isLowSurrogate() -> return true
+                else -> i++
+            }
+        }
+        return false
+    }
 }

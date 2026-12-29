@@ -1,6 +1,8 @@
 package dev.cluvex.zedsecure.domain.config
 
 import dev.cluvex.zedsecure.domain.model.RulesetPresets
+import dev.cluvex.zedsecure.platform.hasAesGcmHardware
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -161,6 +163,10 @@ object XrayJsonBuilder {
         options: BuildOptions = BuildOptions(),
         forSpeedtest: Boolean = false,
     ): String {
+        xjString(xjFields {
+            add("build"); xjServer(server); xjInt(socksPort); xjOptions(options)
+            xjBool(forSpeedtest); xjEnv()
+        })?.let { return it }
         val net = server.transport.network.lowercase()
         if (net in REMOVED_NETWORKS) throw UnsupportedTransportException(net)
 
@@ -180,6 +186,10 @@ object XrayJsonBuilder {
         options: BuildOptions = BuildOptions(),
         remoteDns: String = ENGINE_REMOTE_DNS,
     ): String {
+        xjString(xjFields {
+            add("engine_front"); xjInt(front.port); xjBool(front.onion); xjInt(socksPort)
+            xjOptions(options); add(remoteDns); xjEnv()
+        })?.let { return it }
         val frontOptions = options.copy(
             carrier = false,
             localDns = true,
@@ -194,6 +204,7 @@ object XrayJsonBuilder {
     const val ENGINE_REMOTE_DNS = "8.8.8.8"
 
     fun streamDns(address: String): String {
+        xjString(xjFields { add("stream_dns"); add(address); xjEnv() })?.let { return it }
         val value = address.trim().ifEmpty { ENGINE_REMOTE_DNS }
         val scheme = value.substringBefore("://", "").lowercase()
         if (scheme.isNotEmpty() && scheme != "udp") return value
@@ -215,6 +226,9 @@ object XrayJsonBuilder {
     }
 
     fun withSocksPort(config: String, from: Int, to: Int): String {
+        xjString(xjFields {
+            add("with_socks_port"); add(config); xjInt(from); xjInt(to); xjEnv()
+        })?.let { return it }
         if (from == to) return config
         val root = runCatching { leanJson.parseToJsonElement(Jsonc.strip(config)) as? JsonObject }.getOrNull() ?: return config
         val inbounds = root["inbounds"] as? JsonArray ?: return config
@@ -266,8 +280,14 @@ object XrayJsonBuilder {
         options: BuildOptions = BuildOptions(),
         forSpeedtest: Boolean = false,
         socksPort: Int = LocalProxy.SOCKS_PORT,
-    ): String = assemble(socksPort, options, forSpeedtest) {
-        add(singBoxOutbound(fragment, carrier, "proxy", entryDialer(options), options.singBox))
+    ): String {
+        xjString(xjFields {
+            add("singbox"); add(fragment); add(carrier); xjOptions(options)
+            xjBool(forSpeedtest); xjInt(socksPort); xjEnv()
+        })?.let { return it }
+        return assemble(socksPort, options, forSpeedtest) {
+            add(singBoxOutbound(fragment, carrier, "proxy", entryDialer(options), options.singBox))
+        }
     }
 
     internal fun singBoxOutbound(
@@ -277,6 +297,10 @@ object XrayJsonBuilder {
         dialerProxy: String?,
         tuning: SingBoxTuning = SingBoxTuning(),
     ): JsonObject {
+        xjString(xjFields {
+            add("singbox_outbound"); add(fragment); add(carrier); add(tag); add(dialerProxy)
+            xjTuning(tuning); xjEnv()
+        })?.let { text -> xjJsonObject(text)?.let { return it } }
         val tuned = SingBoxTuning.apply(SingBoxTuning.dropRejectedTls(fragment), tuning)
             .let { if (insideTunnel(dialerProxy)) SingBoxTuning.insideTunnel(it) else it }
         val parsed = leanJson.parseToJsonElement(Jsonc.strip(tuned)) as? JsonObject
@@ -340,6 +364,21 @@ object XrayJsonBuilder {
         options: BuildOptions = BuildOptions(),
         forSpeedtest: Boolean = false,
     ): String {
+        xjString(xjFields {
+            add("chain")
+            add(hops.size.toString())
+            hops.forEach { hop ->
+                when (hop) {
+                    is ChainHop.Xray -> { add("xray"); xjServer(hop.server) }
+                    is ChainHop.Serverless -> { add("serverless"); add(hop.rawJson) }
+                    is ChainHop.SingBox -> {
+                        add("singbox"); add(hop.fragment); add(hop.carrier)
+                        add(hop.label); xjBool(hop.needsUdp); xjBool(hop.carriesUdp)
+                    }
+                }
+            }
+            xjInt(socksPort); xjOptions(options); xjBool(forSpeedtest); xjEnv()
+        })?.let { return it }
         require(hops.isNotEmpty()) { "a proxy chain needs at least one member" }
         if (hops.drop(1).any { it is ChainHop.Serverless }) throw ServerlessHopException(ServerlessHopException.Reason.NotFirst)
         val entry = hops.first() as? ChainHop.Serverless
@@ -382,6 +421,34 @@ object XrayJsonBuilder {
         tuning: AutoSelectTuning,
         options: BuildOptions = BuildOptions(),
     ): AutoSelectBuild {
+        xjCall(xjFields {
+            add("autoselect"); xjMembers(members); xjAutoTuning(tuning); xjOptions(options); xjEnv()
+        })?.let { fields ->
+            var at = 0
+            fun next(): String? = fields.getOrNull(at++)
+            val json = next()
+            val tagCount = next()?.toIntOrNull()
+            if (json != null && tagCount != null && tagCount >= 0) {
+                val tags = LinkedHashMap<String, String>()
+                var ok = true
+                repeat(tagCount) {
+                    val tag = next()
+                    val profileId = next()
+                    if (tag == null || profileId == null) ok = false else tags[tag] = profileId
+                }
+                val skippedCount = if (ok) next()?.toIntOrNull() else null
+                if (ok && skippedCount != null && skippedCount >= 0) {
+                    val skipped = ArrayList<String>()
+                    repeat(skippedCount) {
+                        val profileId = next()
+                        if (profileId == null) ok = false else skipped += profileId
+                    }
+                    if (ok && at == fields.size) {
+                        return AutoSelectBuild(json = json, memberProfiles = tags, skipped = skipped)
+                    }
+                }
+            }
+        }
         val group = autoSelectGroup(AutoSelectTags.GROUP, AutoSelectTags::member, members, tuning, options)
         if (group.tags.isEmpty()) throw AutoSelectNoMembersException(group.skipped.size)
         val json = assemble(LocalProxy.SOCKS_PORT, options, forSpeedtest = false) {
@@ -452,6 +519,18 @@ object XrayJsonBuilder {
     private val NON_PROXY_PROTOCOLS = setOf("freedom", "direct", "blackhole", "block", "dns", "loopback")
 
     internal fun liftCustomOutbounds(rawJson: String, tag: String): List<JsonObject>? {
+        xjCall(xjFields {
+            add("lift_custom"); add(rawJson); add(tag); xjEnv()
+        })?.let { fields ->
+            if (fields.size == 1 && fields[0] == "0") return null
+            val count = fields.getOrNull(1)?.toIntOrNull()
+            if (fields.firstOrNull() == "1" && count != null && count >= 0 &&
+                fields.size == count + 2
+            ) {
+                val outbounds = fields.drop(2).map { xjJsonObject(it) }
+                if (outbounds.all { it != null }) return outbounds.filterNotNull()
+            }
+        }
         val root = leanJson.parseToJsonElement(Jsonc.strip(rawJson)) as? JsonObject ?: return null
         val outbounds = (root["outbounds"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: return null
         fun tagOf(o: JsonObject) = (o["tag"] as? JsonPrimitive)?.content
@@ -464,6 +543,15 @@ object XrayJsonBuilder {
     }
 
     internal fun liftServerlessDialer(rawJson: String, udp: Boolean): List<JsonObject> {
+        xjCall(xjFields {
+            add("lift_serverless"); add(rawJson); xjBool(udp); xjEnv()
+        })?.let { fields ->
+            val count = fields.firstOrNull()?.toIntOrNull()
+            if (count != null && count >= 0 && fields.size == count + 1) {
+                val outbounds = fields.drop(1).map { xjJsonObject(it) }
+                if (outbounds.all { it != null }) return outbounds.filterNotNull()
+            }
+        }
         val root = leanJson.parseToJsonElement(Jsonc.strip(rawJson)) as? JsonObject
             ?: throw ServerlessHopException(ServerlessHopException.Reason.NoDirectOutbound)
         val outbounds = (root["outbounds"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
@@ -822,7 +910,15 @@ object XrayJsonBuilder {
         }
     }
 
-    fun tunNoiseRules(inboundTag: String): List<JsonObject> = listOf(
+    fun tunNoiseRules(inboundTag: String): List<JsonObject> {
+        xjCall(xjFields { add("tun_noise"); add(inboundTag); xjEnv() })?.let { fields ->
+            val count = fields.firstOrNull()?.toIntOrNull()
+            if (count != null && count >= 0 && fields.size == count + 1) {
+                val rules = fields.drop(1).map { xjJsonObject(it) }
+                if (rules.all { it != null }) return rules.filterNotNull()
+            }
+        }
+        return listOf(
         buildJsonObject {
             put("type", "field")
             putJsonArray("inboundTag") { add(inboundTag) }
@@ -836,7 +932,8 @@ object XrayJsonBuilder {
             putJsonArray("ip") { TUN_NOISE_IPS.forEach { add(it) } }
             put("outboundTag", "block")
         },
-    )
+        )
+    }
 
     private fun dnsServerHost(address: String): String? {
         val rest = address.trim().substringAfter("://", "")
@@ -898,6 +995,8 @@ object XrayJsonBuilder {
     private val HOST_HEADER_TRANSPORTS = setOf("ws", "websocket", "httpupgrade", "xhttp", "splithttp")
 
     fun dnsServerAddress(entry: String): String? {
+        xjCall(xjFields { add("dns_server_address"); add(entry); xjEnv() })
+            ?.takeIf { it.size == 1 }?.let { return it.first() }
         val v = entry.trim()
         if (v.isEmpty() || v.contains('$')) return null
         if (v.contains("://")) return v
@@ -910,6 +1009,8 @@ object XrayJsonBuilder {
     }
 
     fun isIpLiteral(value: String): Boolean {
+        xjString(xjFields { add("is_ip_literal"); add(value); xjEnv() })
+            ?.let { if (it == "1" || it == "0") return it == "1" }
         val v = value.trim().removePrefix("[").removeSuffix("]")
         if (v.isEmpty()) return false
         val parts = v.split('.')
@@ -1135,6 +1236,10 @@ object XrayJsonBuilder {
 
         options: BuildOptions = BuildOptions(),
     ): String {
+        xjString(xjFields {
+            add("normalize"); add(rawJson); xjInt(socksPort); xjBool(forSpeedtest)
+            xjBool(geoAssetsAvailable); xjOptions(options); xjEnv()
+        })?.let { return it }
         val root = ImportedListeners.xray(leanJson.parseToJsonElement(Jsonc.strip(rawJson)) as JsonObject)
 
         val patched = buildJsonObject {
@@ -1264,7 +1369,10 @@ object XrayJsonBuilder {
         }
     }
 
-    fun referencesGeoData(rawJson: String): Boolean = runCatching {
+    fun referencesGeoData(rawJson: String): Boolean {
+        xjString(xjFields { add("references_geo"); add(rawJson); xjEnv() })
+            ?.let { if (it == "1" || it == "0") return it == "1" }
+        return runCatching {
         val root = leanJson.parseToJsonElement(Jsonc.strip(rawJson)) as JsonObject
         val rules = (root["routing"] as? JsonObject)?.get("rules") as? JsonArray ?: return false
         rules.any { rule ->
@@ -1273,7 +1381,8 @@ object XrayJsonBuilder {
             val ips = (o["ip"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }
             domains.any { RuleValidation.isGeoDomain(it) } || ips.any { RuleValidation.isGeoIp(it) }
         }
-    }.getOrDefault(false)
+        }.getOrDefault(false)
+    }
 
     private fun stripGeoFromRouting(routing: JsonObject): JsonObject = buildJsonObject {
         routing.forEach { (k, v) ->
@@ -1713,6 +1822,7 @@ private fun statsPolicy(slowUpstream: Boolean = false) = buildJsonObject {
     }
 
     fun hopIntervalOf(raw: String?): String {
+        xjString(xjFields { add("hop_interval"); add(raw); xjEnv() })?.let { return it }
         val text = raw?.trim()?.removeSuffix("s")?.takeIf { it.isNotEmpty() } ?: return "30"
         text.toIntOrNull()?.let { return if (it < 5) "30" else it.toString() }
         val parts = text.split('-').map { it.trim().toIntOrNull() }
@@ -1756,6 +1866,11 @@ private fun statsPolicy(slowUpstream: Boolean = false) = buildJsonObject {
     }
 
     fun masqueHeaders(raw: String?): JsonObject? {
+        xjCall(xjFields { add("masque_headers"); add(raw); xjEnv() })
+            ?.takeIf { it.size == 1 }?.let { fields ->
+                if (fields.first() == null) return null
+                xjJsonObject(fields.first())?.let { return it }
+            }
         val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         (runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonObject)?.let { obj ->
             return JsonObject(obj.filterValues { it is JsonPrimitive })
@@ -1809,6 +1924,11 @@ private fun statsPolicy(slowUpstream: Boolean = false) = buildJsonObject {
     }
 
     fun finalMaskOf(raw: String?): JsonObject? {
+        xjCall(xjFields { add("final_mask"); add(raw); xjEnv() })
+            ?.takeIf { it.size == 1 }?.let { fields ->
+                if (fields.first() == null) return null
+                xjJsonObject(fields.first())?.let { return it }
+            }
         val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return runCatching { Json.parseToJsonElement(Jsonc.strip(text)) as? JsonObject }.getOrNull()
     }
@@ -1819,6 +1939,9 @@ private fun statsPolicy(slowUpstream: Boolean = false) = buildJsonObject {
         ((mask as? JsonObject)?.get("type") as? JsonPrimitive)?.content?.lowercase()
 
     fun mergeFinalMask(base: JsonObject?, user: JsonObject): JsonObject {
+        xjString(xjFields {
+            add("merge_final_mask"); add(base?.toString()); add(user.toString()); xjEnv()
+        })?.let { text -> xjJsonObject(text)?.let { return it } }
         fun masks(value: JsonElement?): List<JsonElement> = (value as? JsonArray)?.toList().orEmpty()
         fun dialLast(list: List<JsonElement>): List<JsonElement> =
             list.filterNot { maskType(it) in DIAL_MASKS } + list.filter { maskType(it) in DIAL_MASKS }
@@ -1980,6 +2103,9 @@ private fun statsPolicy(slowUpstream: Boolean = false) = buildJsonObject {
     }
 
     fun withCarrierProxy(configJson: String, carrierPort: Int): String {
+        xjString(xjFields {
+            add("carrier"); add(configJson); xjInt(carrierPort); xjEnv()
+        })?.let { return it }
         val root = leanJson.parseToJsonElement(Jsonc.strip(configJson)) as JsonObject
 
         val outbounds = root["outbounds"] as? JsonArray
@@ -2096,4 +2222,282 @@ private fun statsPolicy(slowUpstream: Boolean = false) = buildJsonObject {
             }
         }
     }
+
+    // ----- Rust brain wire (brain.rs xray_json) -----
+    //
+    // Every entry point above tries the Rust brain first; any null
+    // or malformed wire falls through to the original Kotlin body,
+    // which also reproduces the original throws (removed transport,
+    // serverless/UDP-hop chain errors, no auto-select members,
+    // unsupported Shadowsocks cipher, non-object raw JSON, missing
+    // local-proxy session token). Fields are framed "-1\n" (null)
+    // or "<length>\n<chars>\n"; data classes flatten in declaration
+    // order, lists/maps as a count followed by items/pairs. The env
+    // trailer carries the two impure inputs: LocalProxyAuth.current
+    // (read without throwing; Rust returns null when a builder
+    // needs it and it is absent) and hasAesGcmHardware().
+
+    private fun xjCall(fields: List<String?>): List<String?>? =
+        rustBrainCall("xray_json", xjFrame(fields))?.let(::xjParseFramed)
+
+    private fun xjString(fields: List<String?>): String? =
+        xjCall(fields)?.takeIf { it.size == 1 }?.first()
+
+    private fun xjFrame(fields: List<String?>): String = buildString {
+        fields.forEach { field ->
+            if (field == null) {
+                append("-1\n")
+            } else {
+                append(field.length).append('\n').append(field).append('\n')
+            }
+        }
+    }
+
+    private fun xjParseFramed(wire: String): List<String?>? {
+        val fields = ArrayList<String?>()
+        var at = 0
+        while (at < wire.length) {
+            val newline = wire.indexOf('\n', at)
+            if (newline < 0) return null
+            val length = wire.substring(at, newline).toIntOrNull() ?: return null
+            at = newline + 1
+            if (length < 0) {
+                fields += null
+            } else {
+                if (at + length > wire.length) return null
+                fields += wire.substring(at, at + length)
+                at += length
+                if (at >= wire.length || wire[at] != '\n') return null
+                at++
+            }
+        }
+        return fields
+    }
+
+    private fun MutableList<String?>.xjBool(value: Boolean) {
+        add(if (value) "1" else "0")
+    }
+
+    private fun MutableList<String?>.xjInt(value: Int?) {
+        add(value?.toString())
+    }
+
+    private fun MutableList<String?>.xjList(values: List<String>) {
+        add(values.size.toString())
+        addAll(values)
+    }
+
+    private fun MutableList<String?>.xjEnv() {
+        val auth = LocalProxyAuth.current
+        add(auth?.user)
+        add(auth?.pass)
+        xjBool(hasAesGcmHardware())
+    }
+
+    private fun MutableList<String?>.xjServer(s: ServerConfig) {
+        add(s.protocol.name)
+        add(s.remark)
+        add(s.address)
+        xjInt(s.port)
+        add(s.userId)
+        xjInt(s.alterId)
+        add(s.encryption)
+        add(s.vmessSecurity)
+        add(s.flow)
+        add(s.shadowsocksMethod)
+        val t = s.transport
+        add(t.network)
+        add(t.headerType)
+        add(t.host)
+        add(t.path)
+        add(t.seed)
+        add(t.mode)
+        add(t.serviceName)
+        add(t.authority)
+        add(t.xhttpExtra)
+        xjInt(t.kcpMtu)
+        xjInt(t.kcpTti)
+        add(t.finalMask)
+        add(t.headers)
+        add(t.xdriveSettings)
+        val tls = s.tls
+        add(tls.security)
+        add(tls.sni)
+        add(tls.fingerprint)
+        add(tls.alpn)
+        add(tls.publicKey)
+        add(tls.shortId)
+        add(tls.spiderX)
+        add(tls.echConfigList)
+        add(tls.cipherSuites)
+        add(tls.verifyPeerCertByName)
+        add(tls.mldsa65Verify)
+        xjBool(tls.allowInsecure)
+        add(s.username)
+        add(s.secretKey)
+        add(s.peerPublicKey)
+        add(s.preSharedKey)
+        add(s.reserved)
+        xjInt(s.wireguardMtu)
+        val awg = s.awg.entries
+        add(awg.size.toString())
+        awg.forEach { (key, value) -> add(key); add(value) }
+        add(s.obfsPassword)
+        add(s.portHopping)
+        add(s.hopInterval)
+        add(s.pinnedCertSha256)
+        xjList(s.localAddresses)
+        xjList(s.dnsServers)
+        xjInt(s.wireguardKeepalive)
+        xjList(s.allowedIps)
+        add(s.bandwidthUp)
+        add(s.bandwidthDown)
+        xjBool(s.runOnSingBox)
+    }
+
+    private fun MutableList<String?>.xjTuning(tuning: SingBoxTuning) {
+        xjBool(tuning.muxEnabled)
+        add(tuning.muxProtocol)
+        xjInt(tuning.muxMaxConnections)
+        xjBool(tuning.muxPadding)
+        xjBool(tuning.brutalEnabled)
+        xjInt(tuning.brutalUpMbps)
+        xjInt(tuning.brutalDownMbps)
+        xjBool(tuning.tlsFragment)
+        xjBool(tuning.tlsRecordFragment)
+        add(tuning.utlsFingerprint)
+        xjBool(tuning.udpOverTcp)
+    }
+
+    private fun MutableList<String?>.xjLan(lan: LanShare?) {
+        xjBool(lan != null)
+        if (lan != null) {
+            xjInt(lan.port)
+            add(lan.username)
+            add(lan.password)
+            xjBool(lan.udp)
+            xjBool(lan.auth)
+            xjBool(lan.http)
+        }
+    }
+
+    private fun MutableList<String?>.xjMember(member: AutoMember) {
+        when (member) {
+            is AutoMember.Server -> {
+                add("server")
+                add(member.profileId)
+                xjServer(member.server)
+            }
+            is AutoMember.Custom -> {
+                add("custom")
+                add(member.profileId)
+                add(member.rawJson)
+            }
+            is AutoMember.SingBox -> {
+                add("singbox")
+                add(member.profileId)
+                add(member.fragment)
+                add(member.carrier)
+            }
+        }
+    }
+
+    private fun MutableList<String?>.xjMembers(members: List<AutoMember>) {
+        add(members.size.toString())
+        members.forEach { xjMember(it) }
+    }
+
+    private fun MutableList<String?>.xjAutoTuning(tuning: AutoSelectTuning) {
+        add(tuning.probeUrl)
+        xjInt(tuning.probeTimeoutSec)
+        xjInt(tuning.activeIntervalSec)
+        xjInt(tuning.sweepIntervalMin)
+        xjInt(tuning.switchMarginPercent)
+        xjBool(tuning.retry)
+        add(tuning.initialProfileId)
+    }
+
+    private fun MutableList<String?>.xjOptions(options: BuildOptions) {
+        xjTuning(options.singBox)
+        add(options.logLevel)
+        add(options.domainStrategy)
+        xjBool(options.sniffing)
+        xjBool(options.routeOnly)
+        xjBool(options.carrier)
+        xjBool(options.tunTraffic)
+        xjBool(options.bypassLan)
+        xjBool(options.bypassIran)
+        xjBool(options.blockAds)
+        xjBool(options.geoAssetsAvailable)
+        xjBool(options.geoCodes != null)
+        options.geoCodes?.let { codes ->
+            xjList(codes.site.toList())
+            xjList(codes.ip.toList())
+        }
+        xjList(options.customProxyRules)
+        xjList(options.customDirectRules)
+        xjList(options.customBlockRules)
+        add(options.rulesets.size.toString())
+        options.rulesets.forEach { rule ->
+            add(rule.outboundTag)
+            xjList(rule.domain)
+            xjList(rule.ip)
+            add(rule.port)
+            add(rule.network)
+            xjList(rule.protocol)
+            xjList(rule.networkType)
+            xjBool(rule.enabled)
+        }
+        add(options.networkType)
+        add(options.ruleOutbounds.size.toString())
+        options.ruleOutbounds.forEach { (tag, server) ->
+            add(tag)
+            xjServer(server)
+        }
+        add(options.ruleGroups.size.toString())
+        options.ruleGroups.forEach { (tag, group) ->
+            add(tag)
+            xjMembers(group.members)
+            add(group.initialProfileId)
+        }
+        xjAutoTuning(options.ruleGroupTuning)
+        add(options.remoteDns)
+        xjList(options.serverDns)
+        add(options.directDns)
+        xjBool(options.muxEnabled)
+        xjInt(options.muxConcurrency)
+        xjBool(options.fragmentEnabled)
+        add(options.fragmentPackets)
+        add(options.fragmentLength)
+        add(options.fragmentInterval)
+        xjInt(options.fragmentMaxSplit)
+        xjLan(options.lan)
+        xjBool(options.appendHttpProxy)
+        xjBool(options.localDns)
+        xjBool(options.fakeDns)
+        add(options.outboundDomainResolve)
+        add(options.resolvedServerHosts.size.toString())
+        options.resolvedServerHosts.forEach { (host, ips) ->
+            add(host)
+            xjList(ips)
+        }
+        add(options.dnsHosts)
+        xjBool(options.preferIpv6)
+        xjInt(options.muxXudpConcurrency)
+        add(options.muxXudpQuic)
+        xjInt(options.dialerSocksPort)
+        xjBool(options.engineFront != null)
+        options.engineFront?.let { front ->
+            xjInt(front.port)
+            xjBool(front.onion)
+        }
+        xjBool(options.useSystemCa)
+        xjBool(options.blockDotPort853)
+    }
+
+    private fun xjFields(block: MutableList<String?>.() -> Unit): List<String?> =
+        ArrayList<String?>().apply(block)
+
+    private fun xjJsonObject(text: String?): JsonObject? =
+        text?.let { runCatching { leanJson.parseToJsonElement(it) as? JsonObject }.getOrNull() }
 }

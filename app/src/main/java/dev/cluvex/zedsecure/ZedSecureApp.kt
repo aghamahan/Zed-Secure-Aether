@@ -7,7 +7,6 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.svg.SvgDecoder
-import dev.cluvex.zedsecure.core.XrayController
 import dev.cluvex.zedsecure.core.platform.LocaleManager
 import dev.cluvex.zedsecure.data.settings.SettingsRepository
 import dev.cluvex.zedsecure.di.AppContainer
@@ -41,7 +40,8 @@ class ZedSecureApp : Application(), SingletonImageLoader.Factory {
 
         container = AppContainer(this)
 
-        XrayController.warmUp(this)
+        // 3.4.34: no core warm-up at app start; only the engaged
+        // core loads, when its connection actually starts.
         runCatching {
             getSystemService(android.app.NotificationManager::class.java)
                 ?.cancel(dev.cluvex.zedsecure.core.VpnNotifications.NOTIFICATION_ID)

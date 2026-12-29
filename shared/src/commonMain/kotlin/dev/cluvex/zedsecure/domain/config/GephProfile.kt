@@ -1,5 +1,6 @@
 package dev.cluvex.zedsecure.domain.config
 
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -131,6 +132,27 @@ object GephConfigBuilder {
         cachePath: String,
         dryRun: Boolean = false,
     ): String {
+        // Rust brain first (exact same JSON); Kotlin below is the
+        // fallback when the native library is absent. Fields with
+        // newlines cannot ride the key=value wire, so they fall back.
+        val wireSafe = listOf(profile.secret, profile.exitCountry, profile.exitCity,
+            profile.exitHostname, controlUnixPath, cachePath).none { '\n' in it }
+        if (wireSafe) {
+            rustBrainCall(
+                "geph_config",
+                buildString {
+                    appendLine("socksPort=$socksPort")
+                    appendLine("httpPort=$httpPort")
+                    appendLine("controlUnixPath=$controlUnixPath")
+                    appendLine("cachePath=$cachePath")
+                    appendLine("dryRun=${if (dryRun) 1 else 0}")
+                    appendLine("exitCountry=${profile.exitCountry}")
+                    appendLine("exitCity=${profile.exitCity}")
+                    appendLine("exitHostname=${profile.exitHostname}")
+                    appendLine("secret=${profile.secret}")
+                },
+            )?.takeIf { it.startsWith("{") }?.let { return it }
+        }
         val config = buildJsonObject {
             if (!dryRun && socksPort > 0) put("socks5_listen", "127.0.0.1:$socksPort")
             else put("socks5_listen", JsonNull)

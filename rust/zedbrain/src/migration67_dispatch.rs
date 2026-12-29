@@ -1,0 +1,135 @@
+//! Dispatch for migration 15+12+12+20+8=67 pure-logic Rust rewrites.
+//! Kotlin remains executor/display and fallback until equality + phone test;
+//! shadow ops return decisions only, never secrets.
+
+pub fn dispatch(op: &str, input: &str) -> Option<String> {
+    if let Some(rest) = op.strip_prefix("m15o_") {
+        return crate::migration15_orchestration::migration15_call(rest, input);
+    }
+    if op.starts_with("m15_") {
+        return crate::migration15_data::migration15_call(op, input);
+    }
+    Some(match op {
+        "format_rate" => crate::migration15_controllers_ui::format_rate_op(input),
+        "format_bytes_ui" => crate::migration15_controllers_ui::format_bytes_ui_op(input),
+        "format_bytes_assets" => crate::migration15_controllers_ui::format_bytes_assets_op(input),
+        "format_elapsed" => crate::migration15_controllers_ui::format_elapsed_op(input),
+        "format_elapsed_noir" => crate::migration15_controllers_ui::format_elapsed_noir_op(input),
+        "format_duration_scan" => crate::migration15_controllers_ui::format_duration_scan_op(input),
+        "format_duration_monitor" => crate::migration15_controllers_ui::format_duration_monitor_op(input),
+        "format_one_decimal" => crate::migration15_controllers_ui::format_one_decimal_op(input),
+        "format_speed" => crate::migration15_controllers_ui::format_speed_op(input),
+        "updated_ago" => crate::migration15_controllers_ui::updated_ago_op(input),
+        "ltr_isolate" => crate::migration15_controllers_ui::ltr_isolate_op(input),
+        "log_clock" => crate::migration15_controllers_ui::log_clock_op(input),
+        "log_render" => crate::migration15_controllers_ui::log_render_op(input),
+        "connection_flags" => crate::migration15_controllers_ui::connection_flags_op(input),
+        "vpn_status_transition" => crate::migration15_controllers_ui::vpn_status_transition_op(input),
+        "auto_select_id" => crate::migration15_controllers_ui::auto_select_id_op(input),
+        "server_group_plan" => crate::migration15_controllers_ui::server_group_plan_op(input),
+        "active_group_index" => crate::migration15_controllers_ui::active_group_index_op(input),
+        "group_index_reconcile" => crate::migration15_controllers_ui::group_index_reconcile_op(input),
+        "server_search_filter" => crate::migration15_controllers_ui::server_search_filter_op(input),
+        "server_reorder_move" => crate::migration15_controllers_ui::server_reorder_move_op(input),
+        "selection_intersect" => crate::migration15_controllers_ui::selection_intersect_op(input),
+        "server_candidates" => crate::migration15_controllers_ui::server_candidates_op(input),
+        "aether_failure_signal" => crate::migration15_controllers_ui::aether_failure_signal_op(input),
+        "geph_failure_message" => crate::migration15_controllers_ui::geph_failure_message_op(input),
+        "psiphon_callback" => crate::migration15_controllers_ui::psiphon_callback_op(input),
+        "log_append_parse" => crate::migration15_controllers_ui::log_append_parse_op(input),
+        "log_merge_plan" => crate::migration15_controllers_ui::log_merge_plan_op(input),
+        "log_watchers" => crate::migration15_controllers_ui::log_watchers_op(input),
+        "log_recent_plan" => crate::migration15_controllers_ui::log_recent_plan_op(input),
+        "aether_profile_decision" => crate::migration15_controllers_ui::aether_profile_decision_op(input),
+        "aether_steering_plan" => crate::migration15_controllers_ui::aether_steering_plan_op(input),
+        "aether_handshake_gate" => crate::migration15_controllers_ui::aether_handshake_gate_op(input),
+        "aether_helper_retry" => crate::migration15_controllers_ui::aether_helper_retry_op(input),
+        "geph_steering_outcome" => crate::migration15_controllers_ui::geph_steering_outcome_op(input),
+        "aether_exit_verify" => crate::migration15_controllers_ui::aether_exit_verify_op(input),
+        "exit_trace_parse" => crate::migration15_controllers_ui::exit_trace_parse_op(input),
+        "aether_readiness_plan" => crate::migration15_controllers_ui::aether_readiness_plan_op(input),
+        "aether_parse_endpoint" => crate::migration15_controllers_ui::aether_parse_endpoint_op(input),
+        "aether_quality_summary" => crate::migration15_controllers_ui::aether_quality_summary_op(input),
+        "us_state_exit_policy" => crate::migration15_controllers_ui::us_state_exit_policy_op(input),
+        "psiphon_protocol_selection" => crate::migration15_controllers_ui::psiphon_protocol_selection_op(input),
+        "psiphon_candidates" => crate::migration15_controllers_ui::psiphon_candidates_op(input),
+        "geph_profile_decision" => crate::migration15_controllers_ui::geph_profile_decision_op(input),
+        "geph_readiness_step" => crate::migration15_controllers_ui::geph_readiness_step_op(input),
+        "geph_start_decision" => crate::migration15_controllers_ui::geph_start_decision_op(input),
+        "geph_rpc_unwrap" => crate::migration15_controllers_ui::geph_rpc_unwrap_op(input),
+        "geph_secret_check" => crate::migration15_controllers_ui::geph_secret_check_op(input),
+        "geph_exit_sort" => crate::migration15_controllers_ui::geph_exit_sort_op(input),
+        "auto_fallback" => crate::migration15_controllers_ui::auto_fallback_op(input),
+        "chain_fallback" => crate::migration15_controllers_ui::chain_fallback_op(input),
+        "tunnel_readiness_plan" => crate::migration15_controllers_ui::tunnel_readiness_plan_op(input),
+        "extra12_port_select" => crate::migration15_extra12::extra12_port_select(input)?,
+        "extra12_mtu_missing" => crate::migration15_extra12::extra12_mtu_missing(input)?,
+        "extra12_geo_ruleset" => crate::migration15_extra12::extra12_geo_ruleset(input)?,
+        "extra12_probe_readiness" => crate::migration15_extra12::extra12_probe_readiness(input)?,
+        "extra12_server_rank" => crate::migration15_extra12::extra12_server_rank(input)?,
+        "extra12_update_parse" => crate::migration15_extra12::extra12_update_parse(input)?,
+        "extra12_diagnostics_missing" => crate::migration15_extra12::extra12_diagnostics_missing(input)?,
+        "extra12_cert_sni_endpoint" => crate::migration15_extra12::extra12_cert_sni_endpoint(input)?,
+        "extra12_retry_backoff" => crate::migration15_extra12::extra12_retry_backoff(input)?,
+        "extra12_backup_archive" => crate::migration15_extra12::extra12_backup_archive(input)?,
+        "extra12_format_missing" => crate::migration15_extra12::extra12_format_missing(input)?,
+        "extra12_language_rtl" => crate::migration15_extra12::extra12_language_rtl(input)?,
+        "extra12b_stats_aggregate" => crate::migration15_extra12b::extra12b_stats_aggregate(input),
+        "extra12b_aether_failure" => crate::migration15_extra12b::extra12b_aether_failure(input),
+        "extra12b_core_crash_log" => crate::migration15_extra12b::extra12b_core_crash_log(input),
+        "extra12b_notification_display" => crate::migration15_extra12b::extra12b_notification_display(input),
+        "extra12b_cache_cleanup" => crate::migration15_extra12b::extra12b_cache_cleanup(input),
+        "extra12b_encrypted_backup_decide" => crate::migration15_extra12b::extra12b_encrypted_backup_decide(input),
+        "extra12b_zsx_header_decide" => crate::migration15_extra12b::extra12b_zsx_header_decide(input),
+        "extra12b_zsx_open_decide" => crate::migration15_extra12b::extra12b_zsx_open_decide(input),
+        "extra12b_zsx_file_name" => crate::migration15_extra12b::extra12b_zsx_file_name(input),
+        "extra12b_import_validate" => crate::migration15_extra12b::extra12b_import_validate(input),
+        "extra12b_subscription_auto_update" => crate::migration15_extra12b::extra12b_subscription_auto_update(input),
+        "extra12b_split_match" => crate::migration15_extra12b::extra12b_split_match(input),
+        "extra12b_chain_fallback" => crate::migration15_extra12b::extra12b_chain_fallback(input),
+        "extra12b_network_change" => crate::migration15_extra12b::extra12b_network_change(input),
+        "extra12b_entry_decision" => crate::migration15_extra12b::extra12b_entry_decision(input),
+        "extra12b_private_dns_gate" => crate::migration15_extra12b::extra12b_private_dns_gate(input),
+        "x20_config_search" => crate::migration59_extra20::config_search(input)?,
+        "x20_favorites_history" => crate::migration59_extra20::favorites_history(input)?,
+        "x20_import_dedup" => crate::migration59_extra20::import_dedup(input)?,
+        "x20_qr_share_payload" => crate::migration59_extra20::qr_share_payload(input)?,
+        "x20_clipboard_parse" => crate::migration59_extra20::clipboard_parse(input)?,
+        "x20_deep_link_route" => crate::migration59_extra20::deep_link_route(input)?,
+        "x20_permission_battery" => crate::migration59_extra20::permission_battery(input)?,
+        "x20_wakelock_process" => crate::migration59_extra20::wakelock_process(input)?,
+        "x20_log_rotation" => crate::migration59_extra20::log_rotation(input)?,
+        "x20_theme_appearance" => crate::migration59_extra20::theme_appearance(input)?,
+        "x20_warning_dialog" => crate::migration59_extra20::warning_dialog(input)?,
+        "x20_name_validation" => crate::migration59_extra20::name_validation(input)?,
+        "x20_config_grouping" => crate::migration59_extra20::config_grouping(input)?,
+        "x20_subscription_expiry" => crate::migration59_extra20::subscription_expiry(input)?,
+        "x20_autostart_decision" => crate::migration59_extra20::autostart_decision(input)?,
+        "x20_session_id" => crate::migration59_extra20::session_id(input)?,
+        "x20_lock_screenshot" => crate::migration59_extra20::lock_screenshot(input)?,
+        "x20_crash_recovery" => crate::migration59_extra20::crash_recovery(input)?,
+        "x20_temp_cleanup" => crate::migration59_extra20::temp_cleanup(input)?,
+        "x20_address_convert" => crate::migration59_extra20::address_convert(input)?,
+        "final8_onboarding_state" => crate::migration67_final8::final8_onboarding_state(input)?,
+        "final8_feature_migration_flags" => crate::migration67_final8::final8_feature_migration_flags(input)?,
+        "final8_in_app_update" => crate::migration67_final8::final8_in_app_update(input)?,
+        "final8_shortcuts_quick_actions" => crate::migration67_final8::final8_shortcuts_quick_actions(input)?,
+        "final8_auto_backup_schedule" => crate::migration67_final8::final8_auto_backup_schedule(input)?,
+        "final8_crash_breadcrumb_redact" => crate::migration67_final8::final8_crash_breadcrumb_redact(input)?,
+        "final8_accessibility_description" => crate::migration67_final8::final8_accessibility_description(input)?,
+        "final8_help_tips_display" => crate::migration67_final8::final8_help_tips_display(input)?,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dispatch_routes_and_unknown_falls_back() {
+        assert!(dispatch("no_such_op", "").is_none());
+        assert!(dispatch("format_rate", "bytesPerSecond=1024").is_some());
+        assert!(dispatch("extra12_language_rtl", "mode=direction\ntag=fa").is_some());
+        assert!(dispatch("x20_address_convert", "address=example.com").is_some());
+    }
+}

@@ -7,6 +7,14 @@
 //! dependency in this small crate.
 
 pub mod brain;
+pub mod migration15_orchestration;
+pub mod migration15_data;
+pub mod migration15_controllers_ui;
+pub mod migration15_extra12;
+pub mod migration15_extra12b;
+pub mod migration59_extra20;
+pub mod migration67_final8;
+pub mod migration67_dispatch;
 
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
@@ -251,12 +259,12 @@ type JNIEnv = *mut *const usize;
 type JObject = *mut c_void;
 type JString = *mut c_void;
 
-unsafe fn jni_fn(env: JNIEnv, index: usize) -> usize {
+unsafe fn jni_fn(env: JNIEnv, index: usize) -> usize { unsafe {
     let table = *env;
     *table.add(index)
-}
+}}
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_cluvex_zedsecure_core_RustBrain_buildAetherEnv(
     env: JNIEnv,
     _this: JObject,
@@ -288,7 +296,7 @@ pub extern "system" fn Java_dev_cluvex_zedsecure_core_RustBrain_buildAetherEnv(
     }
 }
 
-unsafe fn jni_read_string(env: JNIEnv, input: JString) -> Option<String> {
+unsafe fn jni_read_string(env: JNIEnv, input: JString) -> Option<String> { unsafe {
     if env.is_null() || input.is_null() {
         return None;
     }
@@ -303,9 +311,9 @@ unsafe fn jni_read_string(env: JNIEnv, input: JString) -> Option<String> {
     let text = CStr::from_ptr(chars).to_string_lossy().into_owned();
     release_chars(env, input, chars);
     Some(text)
-}
+}}
 
-unsafe fn jni_return_string(env: JNIEnv, result: Option<String>) -> JString {
+unsafe fn jni_return_string(env: JNIEnv, result: Option<String>) -> JString { unsafe {
     match result {
         Some(text) => {
             let new_string: extern "system" fn(JNIEnv, *const c_char) -> JString =
@@ -317,11 +325,11 @@ unsafe fn jni_return_string(env: JNIEnv, result: Option<String>) -> JString {
         }
         None => std::ptr::null_mut(),
     }
-}
+}}
 
 /// Generic brain dispatch used by the shared Kotlin layer
 /// (dev.cluvex.zedsecure.platform.RustBrainBridge).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_cluvex_zedsecure_platform_RustBrainBridge_brainCall(
     env: JNIEnv,
     _this: JObject,
@@ -350,7 +358,7 @@ pub fn native_root_check() -> bool {
     PATHS.iter().any(|p| std::path::Path::new(p).exists())
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_cluvex_zedsecure_core_RustBrain_nativeRootCheckImpl(
     _env: JNIEnv,
     _this: JObject,

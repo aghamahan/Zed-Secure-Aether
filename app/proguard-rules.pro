@@ -1,3 +1,6 @@
+# 3.4.32 single-variable revert: obfuscation (added 3.4.28) is the
+# only dex-wide change vs the phone-proven 3.4.27; shrink/minify stay.
+-dontobfuscate
 
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault
 -if @kotlinx.serialization.Serializable class **

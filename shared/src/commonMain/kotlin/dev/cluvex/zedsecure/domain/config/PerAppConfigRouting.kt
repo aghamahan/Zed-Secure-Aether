@@ -1,5 +1,7 @@
 package dev.cluvex.zedsecure.domain.config
 
+import dev.cluvex.zedsecure.platform.hasAesGcmHardware
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -41,10 +43,20 @@ object PerAppConfigRouting {
         IllegalStateException("per-app routing cannot run profile: $profileName")
 
     /** True when [profile] can be one exit of a per-app routing config. */
-    fun supports(profile: VpnProfile): Boolean =
-        profile.aetherSettings() != null || profile.psiphonSettings() != null ||
+    fun supports(profile: VpnProfile): Boolean {
+        // Rust brain first (brain.rs perapp_routing); any null or
+        // malformed wire falls through to the original Kotlin
+        // body below.
+        paCall(listOf("supports") + paProfileFields(profile) + paEnvFields())?.let { fields ->
+            if (fields.size == 1) when (fields[0]) {
+                "1" -> return true
+                "0" -> return false
+            }
+        }
+        return profile.aetherSettings() != null || profile.psiphonSettings() != null ||
             profile.gephSettings() != null ||
             runCatching { exitOf(profile.unsealed(), "probe") }.isSuccess
+    }
 
     /**
      * Builds the sing-box config (without TUN/local inbounds;
@@ -65,6 +77,36 @@ object PerAppConfigRouting {
         // no direct outbound, so a dead core fails closed.
         localSocks: Map<String, Int> = emptyMap(),
     ): String {
+        // Rust brain first (brain.rs perapp_routing): framed
+        // fields in, framed ("ok", json) / ("unsupported", name)
+        // out, so the fail-closed Unsupported is rethrown here
+        // with the same profile name. Any null or malformed wire
+        // falls through to the original Kotlin body below, which
+        // also reproduces the require() throw for empty routes.
+        if (routes.isNotEmpty()) {
+            val fields = mutableListOf<String?>("build")
+            fields += paProfileFields(defaultProfile)
+            fields += routes.size.toString()
+            routes.forEach { (pkg, profileId) ->
+                fields += pkg
+                fields += profileId
+                val profile = profiles(profileId)
+                fields += if (profile != null) "1" else "0"
+                if (profile != null) fields += paProfileFields(profile)
+            }
+            fields += localSocks.size.toString()
+            localSocks.forEach { (id, port) ->
+                fields += id
+                fields += port.toString()
+            }
+            fields += paEnvFields()
+            paCall(fields)?.let { result ->
+                if (result.size == 2) when (result[0]) {
+                    "ok" -> result[1]?.let { return it }
+                    "unsupported" -> result[1]?.let { throw Unsupported(it) }
+                }
+            }
+        }
         require(routes.isNotEmpty()) { "per-app routing needs at least one assignment" }
         val exits = LinkedHashMap<String, Exit>()
         fun exitFor(profile: VpnProfile): Exit = exits.getOrPut(profile.id) {
@@ -214,5 +256,77 @@ object PerAppConfigRouting {
             outbounds = outbounds.mapIndexed { i, entry -> retag(entry, i) },
             endpoints = endpoints.mapIndexed { i, entry -> retag(entry, outbounds.size + i) },
         )
+    }
+
+    // ----- Rust brain wire (brain.rs perapp_routing) -----
+    //
+    // Fields are framed "-1\n" (null) or "<length>\n<chars>\n".
+    // A profile travels as id, name, managed-core flag
+    // (aether/psiphon/geph settings on the original profile) and
+    // its unsealed source: kind ("link"/"singbox"/"other"),
+    // sing-box json, link, and the SingBoxLinks fragment for Link
+    // profiles. unsealed() (Sealed decryption, Ikev2-on-sing-box
+    // transform) and SingBoxLinks.parse are not mirrored in Rust
+    // yet, so the encoder supplies their results; when each is
+    // used, and the Unsupported when a fragment is absent, is
+    // decided in Rust exactly as exitOf decides it. The env
+    // trailer carries LocalProxyAuth.current (read without
+    // throwing) and hasAesGcmHardware().
+
+    private fun paCall(fields: List<String?>): List<String?>? =
+        rustBrainCall("perapp_routing", paFrame(fields))?.let(::paParseFramed)
+
+    private fun paFrame(fields: List<String?>): String = buildString {
+        fields.forEach { field ->
+            if (field == null) {
+                append("-1\n")
+            } else {
+                append(field.length).append('\n').append(field).append('\n')
+            }
+        }
+    }
+
+    private fun paParseFramed(wire: String): List<String?>? {
+        val fields = ArrayList<String?>()
+        var at = 0
+        while (at < wire.length) {
+            val newline = wire.indexOf('\n', at)
+            if (newline < 0) return null
+            val length = wire.substring(at, newline).toIntOrNull() ?: return null
+            at = newline + 1
+            if (length < 0) {
+                fields += null
+            } else {
+                if (at + length > wire.length) return null
+                fields += wire.substring(at, at + length)
+                at += length
+                if (at >= wire.length || wire[at] != '\n') return null
+                at++
+            }
+        }
+        return fields
+    }
+
+    private fun paBool(value: Boolean): String = if (value) "1" else "0"
+
+    private fun paProfileFields(profile: VpnProfile): List<String?> {
+        val managed = profile.aetherSettings() != null || profile.psiphonSettings() != null ||
+            profile.gephSettings() != null
+        val (kind, json, link, fragment) = when (val src = profile.unsealed().source) {
+            is ProfileSource.Link -> listOf(
+                "link",
+                null,
+                src.link,
+                runCatching { SingBoxLinks.parse(src.link).fragment }.getOrNull(),
+            )
+            is ProfileSource.SingBox -> listOf("singbox", src.json, src.link, null)
+            else -> listOf("other", null, null, null)
+        }
+        return listOf(profile.id, profile.name, paBool(managed), kind, json, link, fragment)
+    }
+
+    private fun paEnvFields(): List<String?> {
+        val auth = LocalProxyAuth.current
+        return listOf(auth?.user, auth?.pass, paBool(hasAesGcmHardware()))
     }
 }

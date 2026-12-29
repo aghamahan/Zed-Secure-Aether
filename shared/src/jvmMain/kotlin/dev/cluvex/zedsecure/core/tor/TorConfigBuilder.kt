@@ -1,7 +1,10 @@
 package dev.cluvex.zedsecure.core.tor
 
 import dev.cluvex.zedsecure.domain.model.AppSettings
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import java.io.File
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 object TorConfigBuilder {
     const val SOCKS_PORT = dev.cluvex.zedsecure.domain.config.LocalPorts.TOR_SOCKS
@@ -27,7 +30,95 @@ object TorConfigBuilder {
     fun supportsUpstreamProxy(settings: AppSettings): Boolean =
         settings.torBridgesMode == "none" || settings.torBridgeTransport in PROXY_CAPABLE_TRANSPORTS
 
+    @OptIn(ExperimentalEncodingApi::class)
     fun build(
+        settings: AppSettings,
+        nativeLibDir: String,
+        torDir: File,
+        dataDir: File,
+        upstreamSocksPort: Int? = null,
+        transports: Transports = Transports.android(nativeLibDir),
+        dnsPort: Int? = null,
+        socksPort: Int = SOCKS_PORT,
+        socksUnixPath: String? = null,
+        upstreamUser: String = "",
+        upstreamPass: String = "",
+    ): String {
+        // Rust brain first (exact same torrc); every string field
+        // rides base64 so multiline bridges, node lists, paths and
+        // the upstream credentials survive the key=value wire
+        // byte-for-byte. File I/O stays here: bridges_default.lst
+        // is read in Kotlin and its raw text passed along, only
+        // when the default-bridges branch needs it. Kotlin below
+        // is the fallback when the native library is absent or
+        // rejects the input.
+        fun b64(v: String): String = Base64.encode(v.encodeToByteArray())
+        fun flag(v: Boolean): Int = if (v) 1 else 0
+        val defaultBridgesRaw =
+            if (settings.torBridgesMode != "none" && settings.torBridgesMode != "own" &&
+                settings.torBridgeTransport != "snowflake"
+            ) {
+                runCatching { File(torDir, "bridges_default.lst").readText() }.getOrDefault("")
+            } else {
+                ""
+            }
+        rustBrainCall(
+            "tor_config_build",
+            buildString {
+                appendLine("bridgesModeB64=${b64(settings.torBridgesMode)}")
+                appendLine("bridgeTransportB64=${b64(settings.torBridgeTransport)}")
+                appendLine("ownBridgesB64=${b64(settings.torOwnBridges)}")
+                appendLine("entryNodesB64=${b64(settings.torEntryNodes)}")
+                appendLine("exitNodesB64=${b64(settings.torExitNodes)}")
+                appendLine("excludeNodesB64=${b64(settings.torExcludeNodes)}")
+                appendLine("excludeExitNodesB64=${b64(settings.torExcludeExitNodes)}")
+                appendLine("strictNodes=${flag(settings.torStrictNodes)}")
+                appendLine("virtualAddrNetworkB64=${b64(settings.torVirtualAddrNetwork)}")
+                appendLine("hardwareAccel=${flag(settings.torHardwareAccel)}")
+                appendLine("avoidDiskWrites=${flag(settings.torAvoidDiskWrites)}")
+                appendLine("connectionPadding=${flag(settings.torConnectionPadding)}")
+                appendLine("reducedConnectionPadding=${flag(settings.torReducedConnectionPadding)}")
+                appendLine("fascistFirewall=${flag(settings.torFascistFirewall)}")
+                appendLine("newCircuitPeriod=${settings.torNewCircuitPeriod}")
+                appendLine("maxCircuitDirtiness=${settings.torMaxCircuitDirtiness}")
+                appendLine("dormantClientTimeout=${settings.torDormantClientTimeout}")
+                appendLine("enforceDistinctSubnets=${flag(settings.torEnforceDistinctSubnets)}")
+                appendLine("trackHostExits=${flag(settings.torTrackHostExits)}")
+                appendLine("clientUseIPv4=${flag(settings.torClientUseIPv4)}")
+                appendLine("clientUseIPv6=${flag(settings.torClientUseIPv6)}")
+                appendLine("isolateDestAddr=${flag(settings.torIsolateDestAddr)}")
+                appendLine("isolateDestPort=${flag(settings.torIsolateDestPort)}")
+                appendLine("snowflakeRendezvousB64=${b64(settings.torSnowflakeRendezvous)}")
+                appendLine("snowflakeStunB64=${b64(settings.torSnowflakeStun)}")
+                appendLine("enabledBridgesB64=${b64(settings.torEnabledBridges)}")
+                appendLine("dataDirB64=${b64(dataDir.absolutePath)}")
+                appendLine("geoipB64=${b64(File(torDir, "geoip").absolutePath)}")
+                appendLine("geoip6B64=${b64(File(torDir, "geoip6").absolutePath)}")
+                appendLine("upstreamSocksPort=${upstreamSocksPort?.toString() ?: ""}")
+                appendLine("dnsPort=${dnsPort?.toString() ?: ""}")
+                appendLine("socksPort=$socksPort")
+                appendLine("socksUnixPresent=${flag(socksUnixPath != null)}")
+                appendLine("socksUnixPathB64=${b64(socksUnixPath ?: "")}")
+                appendLine("upstreamUserB64=${b64(upstreamUser)}")
+                appendLine("upstreamPassB64=${b64(upstreamPass)}")
+                appendLine("obfsPresent=${flag(transports.obfs != null)}")
+                appendLine("obfsB64=${b64(transports.obfs ?: "")}")
+                appendLine("transportSnowflakePresent=${flag(transports.snowflake != null)}")
+                appendLine("transportSnowflakeB64=${b64(transports.snowflake ?: "")}")
+                appendLine("conjurePresent=${flag(transports.conjure != null)}")
+                appendLine("conjureB64=${b64(transports.conjure ?: "")}")
+                appendLine("dnsttPresent=${flag(transports.dnstt != null)}")
+                appendLine("dnsttB64=${b64(transports.dnstt ?: "")}")
+                appendLine("defaultBridgesB64=${b64(defaultBridgesRaw)}")
+            },
+        )?.takeIf { it.startsWith("SocksPort ") && it.endsWith("\n") }?.let { return it }
+        return buildKotlin(
+            settings, nativeLibDir, torDir, dataDir, upstreamSocksPort,
+            transports, dnsPort, socksPort, socksUnixPath, upstreamUser, upstreamPass,
+        )
+    }
+
+    private fun buildKotlin(
         settings: AppSettings,
         nativeLibDir: String,
         torDir: File,

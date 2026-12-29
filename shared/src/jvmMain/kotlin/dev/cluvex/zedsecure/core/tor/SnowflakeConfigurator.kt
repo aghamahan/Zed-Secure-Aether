@@ -1,5 +1,9 @@
 package dev.cluvex.zedsecure.core.tor
 
+import dev.cluvex.zedsecure.platform.rustBrainCall
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+
 object SnowflakeConfigurator {
     const val RENDEZVOUS_AMP = "amp"
     const val RENDEZVOUS_CDN77 = "cdn77"
@@ -33,7 +37,23 @@ object SnowflakeConfigurator {
             "fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA",
     )
 
+    @OptIn(ExperimentalEncodingApi::class)
     fun bridgeLines(rendezvous: String, stunOverride: String = ""): List<String> {
+        // Rust brain first (exact same lines); fields ride base64 so
+        // newlines/edge whitespace survive the key=value wire.
+        // Kotlin below is the fallback when the native library is
+        // absent or rejects the input.
+        fun b64(v: String): String = Base64.encode(v.encodeToByteArray())
+        rustBrainCall(
+            "snowflake_bridge_lines",
+            "rendezvousB64=${b64(rendezvous)}\nstunB64=${b64(stunOverride)}",
+        )?.split('\n')
+            ?.takeIf { lines -> lines.size == ANCHORS.size && lines.all { it.startsWith("snowflake ") } }
+            ?.let { return it }
+        return bridgeLinesKotlin(rendezvous, stunOverride)
+    }
+
+    private fun bridgeLinesKotlin(rendezvous: String, stunOverride: String = ""): List<String> {
         val stun = stunOverride.split(',', '\n').map { it.trim() }.filter { it.matches(STUN_RE) }
             .ifEmpty { DEFAULT_STUN }
         val head = when (rendezvous) {

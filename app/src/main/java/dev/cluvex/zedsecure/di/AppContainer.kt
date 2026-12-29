@@ -53,17 +53,22 @@ class AppContainer(context: Context) {
         }
 
         dev.cluvex.zedsecure.core.AutoSelect.readStatus = {
-            runCatching { Libv2ray.autoSelectStatus() }.getOrNull()
+            if (!XrayController.isInitialized) null
+            else runCatching { Libv2ray.autoSelectStatus() }.getOrNull()
         }
         dev.cluvex.zedsecure.core.AutoSelect.pinMember = { group, member ->
-            runCatching { Libv2ray.autoSelectPin(group, member) }.getOrDefault(false)
+            XrayController.isInitialized &&
+                runCatching { Libv2ray.autoSelectPin(group, member) }.getOrDefault(false)
         }
         dev.cluvex.zedsecure.core.AutoSelect.networkChanged = {
-            runCatching { Libv2ray.autoSelectNetworkChanged() }
+            if (XrayController.isInitialized) {
+                runCatching { Libv2ray.autoSelectNetworkChanged() }
+            }
         }
         dev.cluvex.zedsecure.core.AutoSelect.supportsPinning = true
         dev.cluvex.zedsecure.core.ConnectionFeed.reader = { after ->
-            runCatching { Libv2ray.recentConnections(after) }.getOrNull()
+            if (!XrayController.isInitialized) null
+            else runCatching { Libv2ray.recentConnections(after) }.getOrNull()
         }
         dev.cluvex.zedsecure.core.ConnectionFeed.source = { active ->
             dev.cluvex.zedsecure.core.SingBoxEngine.watchConnections(active)

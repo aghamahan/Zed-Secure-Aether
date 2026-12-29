@@ -1,5 +1,8 @@
 package dev.cluvex.zedsecure.domain.config
 
+import dev.cluvex.zedsecure.platform.rustBrainCall
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -49,10 +52,17 @@ data class OpenConnectProfile(
 
     val formEntries: Map<String, String> = emptyMap(),
 ) {
+    // Pure logic lives in the Rust brain (openconnect_profile op);
+    // the Kotlin bodies below are the exact fallback when the native
+    // library is absent. No password/cert/token fields cross over.
     fun effectiveUserAgent(): String =
-        userAgent.trim().ifBlank { defaultUserAgentFor(protocol) }
+        ocBrainString("effective_user_agent", protocol = protocol, userAgent = userAgent)
+            ?: userAgent.trim().ifBlank { defaultUserAgentForFallback(protocol) }
 
-    fun serverUrl(): String {
+    fun serverUrl(): String =
+        ocBrainString("server_url", server = server) ?: serverUrlFallback()
+
+    private fun serverUrlFallback(): String {
         val s = server.trim()
         return when {
             s.startsWith("https://", true) -> s
@@ -61,8 +71,12 @@ data class OpenConnectProfile(
         }
     }
 
-    fun serverPort(): Int {
-        val authority = serverUrl().removePrefix("https://").substringBefore('/')
+    fun serverPort(): Int =
+        ocBrain("server_port", server = server)?.toIntOrNull()?.takeIf { it in 1..65535 }
+            ?: serverPortFallback()
+
+    private fun serverPortFallback(): Int {
+        val authority = serverUrlFallback().removePrefix("https://").substringBefore('/')
 
         val hostEnd = if (authority.startsWith("[")) authority.indexOf(']') + 1 else 0
         val colon = authority.indexOf(':', startIndex = hostEnd)
@@ -70,10 +84,23 @@ data class OpenConnectProfile(
         return authority.substring(colon + 1).substringBefore('/').toIntOrNull()?.takeIf { it in 1..65535 } ?: 443
     }
 
-    val isValid: Boolean get() = server.isNotBlank()
+    val isValid: Boolean
+        get() = ocBrainBool("is_valid", server = server) ?: server.isNotBlank()
 
     companion object {
-        fun splitPort(server: String): Pair<String, Int?> {
+        @OptIn(ExperimentalEncodingApi::class)
+        fun splitPort(server: String): Pair<String, Int?> =
+            ocBrain("split_port", server = server)?.let { payload ->
+                val parts = payload.split('\n')
+                if (parts.size != 2) return@let null
+                val base = runCatching { Base64.decode(parts[0]).decodeToString() }.getOrNull()
+                    ?: return@let null
+                val port = if (parts[1].isEmpty()) null
+                    else parts[1].toIntOrNull()?.takeIf { it in 1..65535 } ?: return@let null
+                base to port
+            } ?: splitPortFallback(server)
+
+        private fun splitPortFallback(server: String): Pair<String, Int?> {
             val s = server.trim()
             if (s.isEmpty()) return "" to null
             val schemeEnd = s.indexOf("://").let { if (it < 0) 0 else it + 3 }
@@ -91,8 +118,12 @@ data class OpenConnectProfile(
             return (scheme + authority.substring(0, colon) + path) to port
         }
 
-        fun withPort(server: String, port: Int?): String {
-            val base = splitPort(server).first
+        fun withPort(server: String, port: Int?): String =
+            ocBrainString("with_port", server = server, port = port, includePort = true)
+                ?: withPortFallback(server, port)
+
+        private fun withPortFallback(server: String, port: Int?): String {
+            val base = splitPortFallback(server).first
             if (port == null || port !in 1..65535) return base
             val schemeEnd = base.indexOf("://").let { if (it < 0) 0 else it + 3 }
             val scheme = base.substring(0, schemeEnd)
@@ -127,7 +158,8 @@ data class OpenConnectProfile(
             "mac-intel" to "macOS",
         )
 
-        fun isMobileOs(os: String): Boolean = os == "android" || os == "apple-ios"
+        fun isMobileOs(os: String): Boolean =
+            ocBrainBool("is_mobile_os", os = os) ?: (os == "android" || os == "apple-ios")
 
         val PROTOCOLS = listOf(
             PROTO_ANYCONNECT to "Cisco AnyConnect",
@@ -147,7 +179,11 @@ data class OpenConnectProfile(
             TOKEN_OIDC to "OIDC bearer token",
         )
 
-        fun defaultUserAgentFor(protocol: String): String = when (protocol) {
+        fun defaultUserAgentFor(protocol: String): String =
+            ocBrainString("default_user_agent", protocol = protocol)
+                ?: defaultUserAgentForFallback(protocol)
+
+        private fun defaultUserAgentForFallback(protocol: String): String = when (protocol) {
             PROTO_GP -> "PAN GlobalProtect"
             PROTO_PULSE, PROTO_NC -> "Pulse-Secure/9.1.11.6725"
             PROTO_F5 -> "F5 Networks"
@@ -157,3 +193,52 @@ data class OpenConnectProfile(
         }
     }
 }
+
+// Rust brain wire: string fields base64 (edge whitespace/newlines
+// survive byte-for-byte, as in master_dns_toml); replies are
+// "ok\n<payload>", string payloads base64. Anything else -> null,
+// and the caller uses the Kotlin fallback.
+@OptIn(ExperimentalEncodingApi::class)
+private fun ocBrain(
+    mode: String,
+    server: String = "",
+    protocol: String = "",
+    userAgent: String = "",
+    os: String = "",
+    port: Int? = null,
+    includePort: Boolean = false,
+): String? {
+    fun b64(v: String): String = Base64.encode(v.encodeToByteArray())
+    val out = rustBrainCall(
+        "openconnect_profile",
+        buildString {
+            appendLine("mode=$mode")
+            appendLine("serverB64=${b64(server)}")
+            appendLine("protocolB64=${b64(protocol)}")
+            appendLine("userAgentB64=${b64(userAgent)}")
+            appendLine("osB64=${b64(os)}")
+            if (includePort) appendLine("port=${port?.toString() ?: "null"}")
+        },
+    ) ?: return null
+    if (!out.startsWith("ok\n")) return null
+    return out.substring(3)
+}
+
+@OptIn(ExperimentalEncodingApi::class)
+private fun ocBrainString(
+    mode: String,
+    server: String = "",
+    protocol: String = "",
+    userAgent: String = "",
+    port: Int? = null,
+    includePort: Boolean = false,
+): String? = ocBrain(mode, server, protocol, userAgent, port = port, includePort = includePort)?.let { payload ->
+    runCatching { Base64.decode(payload).decodeToString() }.getOrNull()
+}
+
+private fun ocBrainBool(mode: String, server: String = "", os: String = ""): Boolean? =
+    when (ocBrain(mode, server = server, os = os)) {
+        "1" -> true
+        "0" -> false
+        else -> null
+    }

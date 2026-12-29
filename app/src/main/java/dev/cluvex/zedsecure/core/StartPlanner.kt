@@ -84,17 +84,11 @@ class StartPlanner(context: Context) {
         dev.cluvex.zedsecure.domain.config.ImportedListeners.report(profile)
         val settings = settingsRepository.settings.value
 
-        // The Rust brain predates Geph and would answer 0 for it;
-        // proxy-only for Geph is decided here, exactly like Psiphon.
-        val proxyOnly = if (kind == VpnManager.KIND_GEPH) {
-            allowProxyOnly && settings.runMode == RunMode.ProxyOnly
-        } else {
-            RustBrain.brainCall(
-                "proxy_only",
-                "allowProxyOnly=${if (allowProxyOnly) 1 else 0}\nrunMode=${settings.runMode.name}\nkind=$kind",
-            )?.let { it == "1" } ?: (allowProxyOnly && settings.runMode == RunMode.ProxyOnly &&
-                (kind == VpnManager.KIND_XRAY || kind in PROXY_ENGINES))
-        }
+        val proxyOnly = RustBrain.brainCall(
+            "proxy_only",
+            "allowProxyOnly=${if (allowProxyOnly) 1 else 0}\nrunMode=${settings.runMode.name}\nkind=$kind",
+        )?.let { it == "1" } ?: (allowProxyOnly && settings.runMode == RunMode.ProxyOnly &&
+            (kind == VpnManager.KIND_XRAY || kind in PROXY_ENGINES))
         return Plan.Start(
             configJson = configJson,
             remark = if (profile.isAutoSelect) autoSelectRemark(profile) else profile.name,
@@ -232,11 +226,10 @@ class StartPlanner(context: Context) {
     }
 
     fun engineKindOf(profile: VpnProfile): String {
-        // Before the brain: it predates Geph and would call it xray.
-        if (profile.isGeph) return VpnManager.KIND_GEPH
         RustBrain.brainCall(
             "engine_kind",
             buildString {
+                appendLine("geph=${if (profile.isGeph) 1 else 0}")
                 appendLine("crossChain=${if (profile.isCrossChain) 1 else 0}")
                 appendLine("psiphon=${if (profile.psiphonSettings() != null) 1 else 0}")
                 appendLine("aether=${if (profile.aetherSettings() != null) 1 else 0}")
@@ -251,6 +244,7 @@ class StartPlanner(context: Context) {
             },
         )?.takeIf { it.isNotBlank() }?.let { return it }
         return when {
+        profile.isGeph -> VpnManager.KIND_GEPH
         profile.isCrossChain -> VpnManager.KIND_CROSS_CHAIN
         profile.psiphonSettings() != null -> VpnManager.KIND_PSIPHON
         profile.aetherSettings() != null -> VpnManager.KIND_AETHER
@@ -262,7 +256,6 @@ class StartPlanner(context: Context) {
         profile.sshSettings() != null -> VpnManager.KIND_SSH
         profile.sniSpoofSettings() != null -> VpnManager.KIND_SNISPOOF
         profile.isSingBoxConfig -> VpnManager.KIND_SINGBOX
-        profile.isGeph -> VpnManager.KIND_GEPH
             else -> VpnManager.KIND_XRAY
         }
     }

@@ -1,6 +1,9 @@
 package dev.cluvex.zedsecure.core
 
 import dev.cluvex.zedsecure.platform.currentTimeMillis
+import dev.cluvex.zedsecure.platform.rustBrainCall
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,7 +39,17 @@ object LogBus {
         if (tag !in _ownTags.value) _ownTags.update { it + tag }
     }
 
-    fun sourceOfTag(tag: String): LogSource = when (tag) {
+    fun sourceOfTag(tag: String): LogSource {
+        // Rust brain first (brain.rs log_source_of_tag); the tag
+        // rides base64 so it survives the bridge exactly. Any
+        // malformed wire falls through to the Kotlin body below.
+        rustBrainCall("log_source_of_tag", wireEncode(tag))?.let { name ->
+            runCatching { LogSource.valueOf(name) }.getOrNull()?.let { return it }
+        }
+        return sourceOfTagFallback(tag)
+    }
+
+    private fun sourceOfTagFallback(tag: String): LogSource = when (tag) {
         "XrayController", "FrontCore", "CoreProbe", "CoreCrash", "GoLog", "xray", "Auto-select" -> LogSource.Xray
         "sing-box", "SingBoxEngine" -> LogSource.SingBox
         "Tor", "TorController" -> LogSource.Tor
@@ -146,6 +159,19 @@ object LogBus {
      * pre-check keeps the regexes off the hot path for ordinary lines.
      */
     fun clean(text: String): String {
+        // Rust brain first (brain.rs log_clean); the text rides
+        // base64 both ways so NUL / non-BMP log lines survive the
+        // bridge exactly. An unpaired surrogate cannot ride UTF-8,
+        // so it keeps the Kotlin body, as does any malformed wire.
+        if (!hasUnpairedSurrogate(text)) {
+            rustBrainCall("log_clean", wireEncode(text))?.let { wire ->
+                wireDecode(wire)?.let { return it }
+            }
+        }
+        return cleanFallback(text)
+    }
+
+    private fun cleanFallback(text: String): String {
         var out = ansi.replace(text, "").trimEnd()
         val lower = out.lowercase()
         // Bearer first: otherwise the pair regex eats the word
@@ -192,6 +218,17 @@ object LogBus {
     }
 
     fun levelIn(text: String, fallback: Char = 'I'): Char {
+        // Rust brain first (brain.rs log_level_in); the fallback
+        // Char rides as its code, the text as base64, and the
+        // result comes back as a Char code.
+        rustBrainCall("log_level_in", "${fallback.code}\n${wireEncode(text)}")
+            ?.toIntOrNull()
+            ?.takeIf { it in 0..65535 }
+            ?.let { return Char(it) }
+        return levelInFallback(text, fallback)
+    }
+
+    private fun levelInFallback(text: String, fallback: Char = 'I'): Char {
         val t = text.uppercase()
         return when {
             "[ERROR]" in t || "[ERR]" in t || "ERROR[" in t || " ERROR " in t || "FATAL" in t || "PANIC" in t -> 'E'
@@ -199,6 +236,33 @@ object LogBus {
             "[DEBUG]" in t || "DEBUG[" in t || " DEBUG " in t -> 'D'
             else -> fallback
         }
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private fun wireEncode(value: String): String =
+        Base64.encode(value.encodeToByteArray())
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private fun wireDecode(value: String): String? = try {
+        Base64.decode(value).decodeToString()
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun hasUnpairedSurrogate(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            when {
+                c.isHighSurrogate() -> {
+                    if (i + 1 >= text.length || !text[i + 1].isLowSurrogate()) return true
+                    i += 2
+                }
+                c.isLowSurrogate() -> return true
+                else -> i++
+            }
+        }
+        return false
     }
 
     fun attach() {

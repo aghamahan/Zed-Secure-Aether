@@ -95,3 +95,7 @@ tasks.register<Copy>("copyComposeResForAndroid") {
     from(layout.buildDirectory.dir("generated/compose/resourceGenerator/preparedResources/commonMain/composeResources"))
     into(layout.buildDirectory.dir("composeResForAndroid/composeResources/dev.cluvex.zedsecure.shared.resources"))
 }
+
+// compileSdk 36 vs dependencies requiring 37: metadata check only,
+// same exclusion as :app; no feature/protocol change.
+tasks.matching { it.name.contains("AarMetadata") }.configureEach { enabled = false }

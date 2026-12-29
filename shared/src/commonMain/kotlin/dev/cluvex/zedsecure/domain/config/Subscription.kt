@@ -35,10 +35,25 @@ data class Subscription(
     /** Account-engine kind (e.g. [KIND_GEPH]); "" = plain feed/group. */
     val kind: String = "",
 ) {
-    val used: Long? get() = if (upload == null && download == null) null else (upload ?: 0L) + (download ?: 0L)
+    val used: Long?
+        get() {
+            // Rust brain first (brain.rs subscription_used); an empty
+            // result is null, anything malformed keeps the fallback.
+            rustBrainCall("subscription_used", "upload=${upload ?: ""}\ndownload=${download ?: ""}")
+                ?.let { out ->
+                    if (out.isEmpty()) return null
+                    out.toLongOrNull()?.let { return it }
+                }
+            return if (upload == null && download == null) null else (upload ?: 0L) + (download ?: 0L)
+        }
 
     /** Geph: one geph5 account (secret sealed in the repository). */
-    val isGeph: Boolean get() = kind == KIND_GEPH
+    val isGeph: Boolean
+        get() = when (rustBrainCall("subscription_is_geph", kind)) {
+            "1" -> true
+            "0" -> false
+            else -> kind == KIND_GEPH
+        }
 
     companion object {
         const val KIND_GEPH = "geph"
