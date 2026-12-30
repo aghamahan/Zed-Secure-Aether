@@ -125,9 +125,15 @@ class HomeViewModel(
             val ping = async(Dispatchers.IO) { health.await().ms.takeIf { it > 0 }?.toInt() }
             val info = async(Dispatchers.IO) {
                 var r = repository.fetchInfo(preferredIpApiUrl, force)
-                if (r.ipv4 == null) {
-                    delay(RETRY_DELAY_MS)
-                    r = repository.fetchInfo(preferredIpApiUrl, force)
+                // 3.4.38: bounded retry/backoff inside the tunnel
+                // only; one retry was not enough when the front
+                // DNS was still settling (exit info not found).
+                var retryDelay = RETRY_DELAY_MS
+                repeat(2) {
+                    if (r.ipv4 != null || GeoPreference.hasLocation(r)) return@repeat
+                    delay(retryDelay)
+                    retryDelay *= 2
+                    r = repository.fetchInfo(preferredIpApiUrl, force = true)
                 }
                 r
             }

@@ -1,5 +1,6 @@
 package dev.cluvex.zedsecure.ui.connection
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.cluvex.zedsecure.core.VpnManager
@@ -9,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
+@Immutable
 data class ConnectionUiState(
     val state: ConnectionState = ConnectionState.Idle,
     val elapsedSeconds: Int = 0,

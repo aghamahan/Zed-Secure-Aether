@@ -709,12 +709,22 @@ pub fn subscription_url_in(text: &str) -> Option<String> {
 /// the text (trailing punctuation trimmed, length > "https://").
 pub fn sole_url_in(text: &str) -> Option<String> {
     let cleaned = without_format_chars(text);
-    let lower = cleaned.to_lowercase();
+    // ASCII case-insensitive search on the original bytes: a
+    // to_lowercase() copy can change byte lengths (e.g. İ) and skew
+    // indices into `cleaned`.
+    let bytes = cleaned.as_bytes();
+    let find_ci = |from: usize, needle: &[u8]| -> Option<usize> {
+        if from >= bytes.len() || bytes.len() - from < needle.len() {
+            return None;
+        }
+        (from..=bytes.len() - needle.len())
+            .find(|&i| bytes[i..i + needle.len()].eq_ignore_ascii_case(needle))
+    };
     let mut found: Vec<String> = Vec::new();
     let mut from = 0usize;
-    while from < lower.len() {
-        let next_http = lower[from..].find("http://").map(|i| from + i);
-        let next_https = lower[from..].find("https://").map(|i| from + i);
+    while from < cleaned.len() {
+        let next_http = find_ci(from, b"http://");
+        let next_https = find_ci(from, b"https://");
         let start = match (next_http, next_https) {
             (Some(a), Some(b)) => a.min(b),
             (Some(a), None) => a,
@@ -1099,7 +1109,15 @@ pub fn subscription_headers_parse(input: &str) -> String {
     let mut by_name: BTreeMap<String, String> = BTreeMap::new();
     for r in records(input, "header") {
         if let (Some(k), Some(v)) = (r.first(), r.get(1)) {
-            by_name.insert(k.trim().to_lowercase(), v.clone());
+            // 3.4.36 wire: values ride base64 (b64:) so tabs or
+            // newlines in a header value cannot break framing.
+            let value = match v.strip_prefix("b64:") {
+                Some(enc) => base64_decode_strict(enc)
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .unwrap_or_default(),
+                None => v.clone(),
+            };
+            by_name.insert(k.trim().to_lowercase(), value);
         }
     }
     let info = by_name
@@ -2665,12 +2683,12 @@ fn numeric_segments(v: &str) -> Vec<i64> {
         if c.is_ascii_digit() {
             cur.push(c);
         } else if !cur.is_empty() {
-            out.push(cur.parse().unwrap_or(0));
+            out.push(cur.parse::<i64>().ok().filter(|v| *v <= i32::MAX as i64).unwrap_or(0));
             cur.clear();
         }
     }
     if !cur.is_empty() {
-        out.push(cur.parse().unwrap_or(0));
+        out.push(cur.parse::<i64>().ok().filter(|v| *v <= i32::MAX as i64).unwrap_or(0));
     }
     out
 }
@@ -4214,6 +4232,63 @@ mod tests {
         assert_eq!(get(&kept, "exitCountry"), "!IR");
         assert_eq!(get(&kept, "dropStaging"), "1");
         assert_eq!(get(&kept, "setStoreFlags"), "");
+    }
+
+    #[test]
+    fn wired_3436_differential_corpus() {
+        // 3.4.36 wired ops vs deleted Kotlin bodies.
+        // compare_versions incl. Int-overflow segment -> 0 (Kotlin).
+        assert_eq!(compare_versions("3.4.36", "3.4.35"), 1);
+        assert_eq!(compare_versions("3.4", "3.4.0"), 0);
+        assert_eq!(compare_versions("", "1"), -1);
+        assert_eq!(compare_versions("v2", "v10"), -1);
+        assert_eq!(compare_versions("9999999999", "1"), -1);
+        assert_eq!(compare_versions("سلام", "خراب"), 0);
+        // subscription_url_in: https only, no whitespace, format chars.
+        assert_eq!(subscription_url_in(" https://a.b/c ").as_deref(), Some("https://a.b/c"));
+        assert_eq!(subscription_url_in("http://a.b/c"), None);
+        assert_eq!(subscription_url_in("https://a.b/c d"), None);
+        assert_eq!(subscription_url_in("HTTPS://a.b"), Some("HTTPS://a.b".into()));
+        assert_eq!(subscription_url_in(""), None);
+        // sole_url_in: single distinct URL, trailing punctuation,
+        // unicode before the URL must not skew indices.
+        assert_eq!(
+            sole_url_in("İİİ https://a.b/c.").as_deref(),
+            Some("https://a.b/c")
+        );
+        assert_eq!(sole_url_in("https://a.b https://a.b").as_deref(), Some("https://a.b"));
+        assert_eq!(sole_url_in("https://a.b https://c.d"), None);
+        assert_eq!(sole_url_in("no url سلام"), None);
+        assert_eq!(sole_url_in("https://"), None);
+        // preset_subscription_id strip order.
+        assert_eq!(preset_subscription_id("staging:extra:s1"), "s1");
+        assert_eq!(preset_subscription_id("extra:s1"), "s1");
+        assert_eq!(preset_subscription_id("s1"), "s1");
+        // resolve_user_agent.
+        let out = resolve_user_agent("userAgent=  \ndefaultUa=v2rayNG/1");
+        assert!(out.contains("userAgent=v2rayNG/1"), "{out}");
+        let out = resolve_user_agent(&format!("userAgent={LEGACY_SING_BOX_UA}\ndefaultUa=x"));
+        assert!(out.contains(&format!("userAgent={SING_BOX_UA}")), "{out}");
+        let out = resolve_user_agent("userAgent=Custom/1\ndefaultUa=x");
+        assert!(out.contains("userAgent=Custom/1"), "{out}");
+        // geo source / region DNS.
+        assert_eq!(geo_files_source_for_country(" cn "), "Loyalsoldier");
+        assert_eq!(geo_files_source_for_country("RU"), "Runetfreedom");
+        assert_eq!(geo_files_source_for_country(""), "FDeghy");
+        assert!(region_direct_dns("ir").contains("178.22.122.100"));
+        assert!(region_direct_dns("XX").contains("name=\n") || region_direct_dns("XX").contains("name="));
+        // remove_duplicates: locked kept, active displaces keeper.
+        let out = remove_duplicates_plan(
+            "activeId=2\nprofile=0\tk1\t0\nprofile=1\tk1\t1\nprofile=2\tk1\t0\nprofile=3\tk2\t0",
+        );
+        assert!(out.contains("removed=1"), "{out}");
+        assert!(out.contains("keep=1") && out.contains("keep=2") && out.contains("keep=3"), "{out}");
+        assert!(!out.contains("keep=0"), "{out}");
+        // sort_by_test_results: locked last, ping asc, untested last.
+        let out = sort_by_test_results_plan(
+            "profile=0\t0\t50\nprofile=1\t1\t10\nprofile=2\t0\t\nprofile=3\t0\t20",
+        );
+        assert_eq!(out, "id=3\nid=0\nid=2\nid=1");
     }
 
     #[test]

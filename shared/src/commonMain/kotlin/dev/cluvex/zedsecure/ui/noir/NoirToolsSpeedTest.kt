@@ -1,5 +1,8 @@
 package dev.cluvex.zedsecure.ui.noir
 
+import dev.cluvex.zedsecure.platform.rustBrainCall
+import dev.cluvex.zedsecure.platform.rustBrainField
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
@@ -621,15 +624,32 @@ private fun speedPhaseLabel(phase: SpeedTestPhase): StringResource = when (phase
     else -> Res.string.speedtest_download
 }
 
-private fun speedMbpsLabel(value: Double): String = when {
-    value >= 100 -> value.roundToInt().toString()
-    value >= 10 -> "%.1f".format(Locale.ROOT, value)
-    else -> "%.2f".format(Locale.ROOT, value)
+// 3.4.37: single-entry caches; gauge recompositions with an unchanged
+// value never re-cross JNI.
+private var mbpsCacheIn = Double.NaN
+private var mbpsCacheOut: String? = null
+private var sizeCacheIn = Long.MIN_VALUE
+private var sizeCacheOut: String? = null
+private var megaCacheIn = Long.MIN_VALUE
+private var megaCacheOut: String? = null
+
+private fun speedMbpsLabel(value: Double): String {
+    if (value == mbpsCacheIn) mbpsCacheOut?.let { return it }
+    val out = rustBrainField("format_speed", "mbps=$value", "mbpsLabel") ?: "0.00"
+    mbpsCacheIn = value; mbpsCacheOut = out
+    return out
 }
 
-private fun speedSizeLabel(bytes: Long): String = when {
-    bytes >= 1_000_000 -> "${bytes / 1_000_000} MB"
-    else -> "${bytes / 1_000} KB"
+private fun speedSizeLabel(bytes: Long): String {
+    if (bytes == sizeCacheIn) sizeCacheOut?.let { return it }
+    val out = rustBrainField("format_speed", "bytes=$bytes", "sizeLabel") ?: "0 KB"
+    sizeCacheIn = bytes; sizeCacheOut = out
+    return out
 }
 
-private fun megabytes(bytes: Long): String = "%.1f".format(Locale.ROOT, bytes / 1_000_000.0)
+private fun megabytes(bytes: Long): String {
+    if (bytes == megaCacheIn) megaCacheOut?.let { return it }
+    val out = rustBrainField("format_speed", "bytes=$bytes", "megabytes") ?: "0.0"
+    megaCacheIn = bytes; megaCacheOut = out
+    return out
+}

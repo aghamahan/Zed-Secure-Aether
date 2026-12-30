@@ -2,6 +2,7 @@ package dev.cluvex.zedsecure.core
 
 import dev.cluvex.zedsecure.platform.rustBrainCall
 
+@androidx.compose.runtime.Immutable
 data class ConnectionFault(
     val cause: Cause,
 

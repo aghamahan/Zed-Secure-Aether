@@ -1,6 +1,7 @@
 package dev.cluvex.zedsecure.data.update
 
 import dev.cluvex.zedsecure.platform.AppInfo
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import dev.cluvex.zedsecure.platform.httpGetViaSocks
 import dev.cluvex.zedsecure.platform.httpJson
 import kotlinx.serialization.json.Json
@@ -146,18 +147,10 @@ object UpdateChecker {
         return UpdateInfo(versionName = name, releaseNotes = notes)
     }
 
-    fun compareVersions(a: String, b: String): Int {
-        val x = numericSegments(a)
-        val y = numericSegments(b)
-        for (i in 0 until maxOf(x.size, y.size)) {
-            val d = x.getOrElse(i) { 0 }.compareTo(y.getOrElse(i) { 0 })
-            if (d != 0) return d
-        }
-        return 0
-    }
-
-    private fun numericSegments(v: String): List<Int> =
-        Regex("\\d+").findAll(v).map { it.value.toIntOrNull() ?: 0 }.toList()
+    // Rust-first (3.4.36, op m15_compare_versions). Null brain
+    // returns 0: no update is offered on an unproven comparison.
+    fun compareVersions(a: String, b: String): Int =
+        rustBrainCall("m15_compare_versions", "a=$a\nb=$b")?.toIntOrNull() ?: 0
 
     private fun readJsString(s: String, start: Int): String {
         val out = StringBuilder()

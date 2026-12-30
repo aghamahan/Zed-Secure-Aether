@@ -1,6 +1,7 @@
 package dev.cluvex.zedsecure.domain.model
 
 import kotlinx.serialization.Serializable
+import dev.cluvex.zedsecure.platform.rustBrainCall
 
 @Serializable
 data class RulesetItem(
@@ -196,11 +197,21 @@ object RoutingPresets {
 
     data class RegionDns(val name: String, val address: String)
 
-    fun regionDirectDns(code: String): RegionDns? = when (code.trim().uppercase()) {
-        "IR" -> RegionDns("Shecan", "178.22.122.100")
-        "CN" -> RegionDns("AliDNS", "223.5.5.5")
-        "RU" -> RegionDns("Yandex", "77.88.8.8")
-        else -> null
+    // Rust-first (3.4.36, op m15_region_direct_dns); null brain
+    // means no region DNS override.
+    fun regionDirectDns(code: String): RegionDns? {
+        val out = rustBrainCall("m15_region_direct_dns", code) ?: return null
+        var name = ""
+        var address = ""
+        for (line in out.split('\n')) {
+            val i = line.indexOf('=')
+            if (i <= 0) continue
+            when (line.substring(0, i)) {
+                "name" -> name = line.substring(i + 1)
+                "address" -> address = line.substring(i + 1)
+            }
+        }
+        return if (name.isEmpty() || address.isEmpty()) null else RegionDns(name, address)
     }
 
     fun forRegion(code: String, options: RegionOptions = RegionOptions()): List<RulesetItem> {

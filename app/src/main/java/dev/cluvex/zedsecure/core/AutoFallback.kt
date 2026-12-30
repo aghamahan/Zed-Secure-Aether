@@ -1,5 +1,7 @@
 package dev.cluvex.zedsecure.core
 
+import dev.cluvex.zedsecure.platform.rustBrainField
+
 /**
  * Auto-fallback chain (3.4.0): Aether -> Psiphon -> Geph,
  * on by default, fail-closed between engines and never to
@@ -14,6 +16,8 @@ package dev.cluvex.zedsecure.core
 enum class FallbackStage { AETHER, PSIPHON_CHAIN, GEPH, GIVE_UP }
 
 object AutoFallback {
+    // Rust-first (3.4.36, op auto_fallback). Null brain is
+    // GIVE_UP: never direct, never an unproven escalation.
     fun next(
         current: FallbackStage,
         autoFallbackEnabled: Boolean,
@@ -23,16 +27,15 @@ object AutoFallback {
         gephProfileAvailable: Boolean,
         killSwitchHolding: Boolean,
     ): FallbackStage {
-        if (!autoFallbackEnabled || userStopped || establishedOnce) return FallbackStage.GIVE_UP
-        return when (current) {
-            FallbackStage.AETHER ->
-                if (psiphonPairingAvailable) FallbackStage.PSIPHON_CHAIN
-                else if (gephProfileAvailable && killSwitchHolding) FallbackStage.GEPH
-                else FallbackStage.GIVE_UP
-            FallbackStage.PSIPHON_CHAIN ->
-                if (gephProfileAvailable && killSwitchHolding) FallbackStage.GEPH
-                else FallbackStage.GIVE_UP
-            FallbackStage.GEPH, FallbackStage.GIVE_UP -> FallbackStage.GIVE_UP
-        }
+        fun b(v: Boolean) = if (v) 1 else 0
+        val next = rustBrainField(
+            "auto_fallback",
+            "current=${current.name}\nautoFallbackEnabled=${b(autoFallbackEnabled)}\n" +
+                "userStopped=${b(userStopped)}\nestablishedOnce=${b(establishedOnce)}\n" +
+                "psiphonPairingAvailable=${b(psiphonPairingAvailable)}\n" +
+                "gephProfileAvailable=${b(gephProfileAvailable)}\nkillSwitchHolding=${b(killSwitchHolding)}",
+            "next",
+        )
+        return FallbackStage.entries.firstOrNull { it.name == next } ?: FallbackStage.GIVE_UP
     }
 }

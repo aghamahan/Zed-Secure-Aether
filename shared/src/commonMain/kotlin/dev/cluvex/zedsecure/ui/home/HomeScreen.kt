@@ -72,7 +72,10 @@ fun HomeScreen(
     onOpenSpeedTest: (() -> Unit)? = null,
     onOpenMap: (() -> Unit)? = null,
 ) {
-    val ui by connectionVm.ui.collectAsStateWithLifecycle()
+    // 3.4.37: keep the State holder; per-second metrics are read only
+    // in leaf scopes inside NoirHome, not by the whole home screen.
+    val uiState = connectionVm.ui.collectAsStateWithLifecycle()
+    val ui by uiState
     val live = ui.state == ConnectionState.Connected
     val held by homeVm.info.collectAsStateWithLifecycle()
 
@@ -100,7 +103,7 @@ fun HomeScreen(
     Box(modifier.fillMaxSize()) {
         val budget = dev.cluvex.zedsecure.ui.theme.LocalMotionBudget.current
         dev.cluvex.zedsecure.ui.noir.NoirHome(
-            ui = ui,
+            uiState = uiState,
             info = info,
             active = noirActive,
             picks = noirPicks,
@@ -115,19 +118,12 @@ fun HomeScreen(
             onPickServer = onPickServer,
             onOpenSpeedTest = onOpenSpeedTest,
             onOpenMap = onOpenMap,
-            onRefreshInfo = { homeVm.refresh(force = true) },
+            onRefreshInfo = remember(homeVm) { { homeVm.refresh(force = true) } },
             onSecretUnlocked = onSecretUnlocked,
-            onShowLogs = {
-                logsOnSites = false
-                showLogs = true
-            },
-            onShowSites = {
-                logsOnSites = true
-                showLogs = true
-            },
-            onBurst = {
-                burst++
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            onShowLogs = remember { { logsOnSites = false; showLogs = true } },
+            onShowSites = remember { { logsOnSites = true; showLogs = true } },
+            onBurst = remember(haptics) {
+                { burst++; haptics.performHapticFeedback(HapticFeedbackType.LongPress) }
             },
             onStatusTap = {
                 val now = System.currentTimeMillis()
@@ -140,7 +136,7 @@ fun HomeScreen(
                 }
             },
             originCode = originCode,
-            onRefreshPing = { homeVm.refreshPing() },
+            onRefreshPing = remember(homeVm) { { homeVm.refreshPing() } },
         )
         ParticleBurst(trigger = burst)
         dev.cluvex.zedsecure.ui.easteregg.LaserBounce(

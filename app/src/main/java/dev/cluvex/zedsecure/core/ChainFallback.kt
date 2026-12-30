@@ -1,5 +1,7 @@
 package dev.cluvex.zedsecure.core
 
+import dev.cluvex.zedsecure.platform.rustBrainField
+
 enum class ChainFallbackDecision { ESCALATE, SURFACE_ERROR }
 
 /**
@@ -12,6 +14,8 @@ enum class ChainFallbackDecision { ESCALATE, SURFACE_ERROR }
  * surfaces the original error; chain failure never re-escalates.
  */
 object ChainFallback {
+    // Rust-first (3.4.36, op chain_fallback). Null brain surfaces
+    // the original error; it never escalates unproven.
     fun decide(
         userEnabledChainFallback: Boolean,
         explicitCrossChainProfile: Boolean,
@@ -20,10 +24,18 @@ object ChainFallback {
         sessionCurrent: Boolean,
         establishedOnce: Boolean,
         pairingAvailable: Boolean,
-    ): ChainFallbackDecision =
-        if (userEnabledChainFallback && !explicitCrossChainProfile &&
-            !alreadyEscalated && !userStopped && sessionCurrent &&
-            !establishedOnce && pairingAvailable
-        ) ChainFallbackDecision.ESCALATE
+    ): ChainFallbackDecision {
+        fun b(v: Boolean) = if (v) 1 else 0
+        val decision = rustBrainField(
+            "chain_fallback",
+            "userEnabledChainFallback=${b(userEnabledChainFallback)}\n" +
+                "explicitCrossChainProfile=${b(explicitCrossChainProfile)}\n" +
+                "alreadyEscalated=${b(alreadyEscalated)}\nuserStopped=${b(userStopped)}\n" +
+                "sessionCurrent=${b(sessionCurrent)}\nestablishedOnce=${b(establishedOnce)}\n" +
+                "pairingAvailable=${b(pairingAvailable)}",
+            "decision",
+        )
+        return if (decision == "ESCALATE") ChainFallbackDecision.ESCALATE
         else ChainFallbackDecision.SURFACE_ERROR
+    }
 }

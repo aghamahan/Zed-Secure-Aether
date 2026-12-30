@@ -17,7 +17,7 @@ package dev.cluvex.zedsecure.core
  * is never silently dropped.
  */
 object AetherFailureSignal {
-    enum class Kind { EXIT_REJECTED, PIN_MISMATCH, BOOTSTRAP_REFUSED }
+    enum class Kind { EXIT_REJECTED, PIN_MISMATCH, BOOTSTRAP_REFUSED, REGISTRATION_TIMEOUT }
 
     /**
      * Repetitions before the attempt is declared terminal.
@@ -28,6 +28,12 @@ object AetherFailureSignal {
         Kind.EXIT_REJECTED -> if (directRelaunch) 1 else 2
         Kind.PIN_MISMATCH -> 3
         Kind.BOOTSTRAP_REFUSED -> 2
+        // 3.4.38 (device log): gool identity registration to
+        // api.devices.cloudflare.com timed out retry after retry
+        // (20s each, upstream proxy silent); two timeouts are
+        // terminal for this NAT64 country, rotate instead of
+        // waiting out all core retries. Never fall back to IR.
+        Kind.REGISTRATION_TIMEOUT -> 2
     }
 
     fun classify(line: String): Kind? = when {
@@ -44,6 +50,9 @@ object AetherFailureSignal {
         line.contains("bootstrap tunnel", ignoreCase = true) &&
             line.contains("upstream proxy refused", ignoreCase = true) ->
             Kind.BOOTSTRAP_REFUSED
+        line.contains("registration retry", ignoreCase = true) &&
+            line.contains("did not answer", ignoreCase = true) ->
+            Kind.REGISTRATION_TIMEOUT
         else -> null
     }
 
@@ -59,5 +68,9 @@ object AetherFailureSignal {
         Kind.BOOTSTRAP_REFUSED ->
             "Aether bootstrap through the steering helper was " +
                 "refused repeatedly; ending steering early"
+        Kind.REGISTRATION_TIMEOUT ->
+            "Aether identity registration timed out repeatedly " +
+                "(registration timeout); ending this NAT64 country " +
+                "attempt to rotate country, never falling back to IR"
     }
 }

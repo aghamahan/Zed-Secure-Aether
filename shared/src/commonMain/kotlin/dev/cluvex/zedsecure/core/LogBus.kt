@@ -39,14 +39,24 @@ object LogBus {
         if (tag !in _ownTags.value) _ownTags.update { it + tag }
     }
 
+    // 3.4.37: tags repeat on every log line; cache the Rust decision
+    // per tag (bounded) so the hot log path crosses JNI once per tag,
+    // not once per line. Scrub (log_clean) still runs per line.
+    private val sourceCache = HashMap<String, LogSource>()
+
     fun sourceOfTag(tag: String): LogSource {
+        synchronized(sourceCache) { sourceCache[tag]?.let { return it } }
         // Rust brain first (brain.rs log_source_of_tag); the tag
         // rides base64 so it survives the bridge exactly. Any
         // malformed wire falls through to the Kotlin body below.
-        rustBrainCall("log_source_of_tag", wireEncode(tag))?.let { name ->
-            runCatching { LogSource.valueOf(name) }.getOrNull()?.let { return it }
+        val resolved = rustBrainCall("log_source_of_tag", wireEncode(tag))
+            ?.let { name -> runCatching { LogSource.valueOf(name) }.getOrNull() }
+            ?: sourceOfTagFallback(tag)
+        synchronized(sourceCache) {
+            if (sourceCache.size >= 128) sourceCache.clear()
+            sourceCache[tag] = resolved
         }
-        return sourceOfTagFallback(tag)
+        return resolved
     }
 
     private fun sourceOfTagFallback(tag: String): LogSource = when (tag) {
@@ -265,15 +275,31 @@ object LogBus {
         return false
     }
 
-    fun attach() {
-        watchers++
-        if (watchers == 1) source?.invoke(true)
+    // Rust-first (3.4.36, op log_watchers): Rust decides the next
+    // count and the source notification; Kotlin only applies it.
+    // Null brain keeps the previous count and does not notify.
+    private fun watcherEvent(event: String) {
+        val out = rustBrainCall("log_watchers", "event=$event\nwatchers=$watchers") ?: return
+        var next: Int? = null
+        var notify = ""
+        for (line in out.split('\n')) {
+            val i = line.indexOf('=')
+            if (i <= 0) continue
+            when (line.substring(0, i)) {
+                "watchers" -> next = line.substring(i + 1).toIntOrNull()
+                "notify" -> notify = line.substring(i + 1)
+            }
+        }
+        watchers = next ?: return
+        when (notify) {
+            "active" -> source?.invoke(true)
+            "inactive" -> source?.invoke(false)
+        }
     }
 
-    fun detach() {
-        if (watchers > 0) watchers--
-        if (watchers == 0) source?.invoke(false)
-    }
+    fun attach() = watcherEvent("attach")
+
+    fun detach() = watcherEvent("detach")
 
     fun clear() {
         _entries.value = emptyList()
@@ -295,5 +321,20 @@ object LogBus {
 
     fun snapshot(): String = _entries.value.joinToString("\n") { render(it) }
 
-    fun recent(count: Int): List<String> = _entries.value.takeLast(count).map { render(it) }
+    // Rust-first (3.4.36, op log_recent_plan) decides the window;
+    // negative count keeps the old takeLast IllegalArgumentException.
+    fun recent(count: Int): List<String> {
+        require(count >= 0) { "Requested element count $count is less than zero." }
+        val entries = _entries.value
+        val out = rustBrainCall("log_recent_plan", "size=${entries.size}\ncount=$count")
+            ?: return emptyList()
+        var start = entries.size
+        for (line in out.split('\n')) {
+            val i = line.indexOf('=')
+            if (i > 0 && line.substring(0, i) == "startIndex") {
+                start = line.substring(i + 1).toIntOrNull() ?: entries.size
+            }
+        }
+        return entries.subList(start.coerceIn(0, entries.size), entries.size).map { render(it) }
+    }
 }

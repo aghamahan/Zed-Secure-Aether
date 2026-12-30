@@ -240,32 +240,15 @@ object PsiphonConfigBuilder {
         }
     }
 
-    private val SEPARATORS = charArrayOf(' ', '\t', '\n', '\r', ',', ';')
-
-    fun ipCandidates(raw: String): List<String> = raw.split(*SEPARATORS)
-        .map { it.trim() }.filter { it.isNotEmpty() && (isIpv4(it) || isIpv4Cidr(it)) }.distinct()
-
-    fun sniCandidates(raw: String): List<String> = raw.split(*SEPARATORS)
-        .map { normalizeHostname(it) }.filter { it.isNotEmpty() }.distinct()
-
-    private fun isIpv4(value: String): Boolean {
-        val parts = value.split('.')
-        if (parts.size != 4) return false
-        return parts.all { p -> p.isNotEmpty() && p.length <= 3 && p.all { it.isDigit() } && (p.toIntOrNull() ?: 256) <= 255 }
+    // Rust-first (3.4.36, op psiphon_candidates): one crossing per
+    // candidate list; null brain yields no candidates.
+    private fun candidates(kind: String, raw: String): List<String> {
+        val out = rustBrainCall("psiphon_candidates", "kind=$kind\n\n$raw") ?: return emptyList()
+        val line = out.split('\n').firstOrNull { it.startsWith("candidates=") } ?: return emptyList()
+        return line.substring("candidates=".length).split(' ').filter { it.isNotEmpty() }
     }
 
-    private fun isIpv4Cidr(value: String): Boolean {
-        val parts = value.split('/')
-        if (parts.size != 2) return false
-        return isIpv4(parts[0]) && parts[1].isNotEmpty() && parts[1].all { it.isDigit() } && (parts[1].toIntOrNull() ?: 33) <= 32
-    }
+    fun ipCandidates(raw: String): List<String> = candidates("ip", raw)
 
-    private fun normalizeHostname(raw: String): String {
-        var v = raw.trim().lowercase()
-        for (prefix in listOf("https://", "http://")) v = v.removePrefix(prefix)
-        v = v.substringBefore('/').trim('.')
-        if (v.isEmpty() || !v.contains('.')) return ""
-        if (v.any { it.code > 127 || !(it.isLetterOrDigit() || it == '.' || it == '-') }) return ""
-        return v
-    }
+    fun sniCandidates(raw: String): List<String> = candidates("sni", raw)
 }

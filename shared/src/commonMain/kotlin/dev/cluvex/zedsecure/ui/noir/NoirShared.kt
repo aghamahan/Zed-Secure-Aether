@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import dev.cluvex.zedsecure.ui.navigation.TopDestination
 import org.jetbrains.compose.resources.stringResource
 import dev.cluvex.zedsecure.shared.resources.Res
@@ -73,13 +74,28 @@ data class NoirServerPick(
 
 @Composable
 fun noirUpdatedAgo(lastUpdated: Long): String? {
-    if (lastUpdated <= 0L) return null
-    val minutes = ((dev.cluvex.zedsecure.platform.currentTimeMillis() - lastUpdated) / 60_000L).coerceAtLeast(0L).toInt()
-    return when {
-        minutes < 1 -> stringResource(Res.string.bento_updated_now)
-        minutes < 60 -> stringResource(Res.string.bento_updated_minutes, minutes)
-        minutes < 48 * 60 -> stringResource(Res.string.bento_updated_hours, minutes / 60)
-        else -> stringResource(Res.string.bento_updated_days, minutes / (24 * 60))
+    // Decision in Rust (3.4.35); Kotlin only picks the string resource.
+    // 3.4.37: remember per minute bucket — displayed granularity is
+    // minutes, so JNI + map parse run at most once a minute per row,
+    // not on every recomposition.
+    val nowMs = dev.cluvex.zedsecure.platform.currentTimeMillis()
+    val parsed = androidx.compose.runtime.remember(lastUpdated, nowMs / 60_000L) {
+        val out = rustBrainCall(
+            "updated_ago",
+            "nowMs=$nowMs\nlastUpdatedMs=$lastUpdated",
+        ) ?: return@remember null
+        val map = out.lineSequence().mapNotNull { line ->
+            val i = line.indexOf('='); if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+        }.toMap()
+        (map["kind"] ?: return@remember null) to (map["value"]?.toIntOrNull() ?: 0)
+    } ?: return null
+    val value = parsed.second
+    return when (parsed.first) {
+        "now" -> stringResource(Res.string.bento_updated_now)
+        "minutes" -> stringResource(Res.string.bento_updated_minutes, value)
+        "hours" -> stringResource(Res.string.bento_updated_hours, value)
+        "days" -> stringResource(Res.string.bento_updated_days, value)
+        else -> null
     }
 }
 
@@ -117,6 +133,8 @@ fun NoirZMark(color: Color, modifier: Modifier = Modifier) {
     )
 }
 
+private val flagBytesCache = HashMap<String, ByteArray>()
+
 @Composable
 fun NoirFlagBase(
     countryCode: String?,
@@ -128,9 +146,14 @@ fun NoirFlagBase(
     content: Color = Noir.colors.text2,
 ) {
     val code = countryCode?.trim()?.uppercase()?.takeIf { it.length == 2 && it.all { ch -> ch in 'A'..'Z' } }
-    var bytes by remember(code) { mutableStateOf<ByteArray?>(null) }
+    // 3.4.37: process-wide flag bytes cache; rows re-entering composition
+    // no longer re-read the SVG from resources every time.
+    var bytes by remember(code) { mutableStateOf(code?.let { flagBytesCache[it] }) }
     LaunchedEffect(code) {
-        bytes = code?.let { runCatching { Res.readBytes("files/flags/${it.lowercase()}.svg") }.getOrNull() }
+        if (code != null && bytes == null) {
+            bytes = runCatching { Res.readBytes("files/flags/${code.lowercase()}.svg") }.getOrNull()
+                ?.also { flagBytesCache[code] = it }
+        }
     }
     val shape = RoundedCornerShape(corner)
     val context = LocalPlatformContext.current
@@ -144,8 +167,12 @@ fun NoirFlagBase(
     ) {
         val data = bytes
         if (data != null) {
+            val density = androidx.compose.ui.platform.LocalDensity.current
             AsyncImage(
-                model = remember(data) { ImageRequest.Builder(context).data(data).build() },
+                model = remember(data, size, density) {
+                    val px = with(density) { size.roundToPx() }
+                    ImageRequest.Builder(context).data(data).size(px).build()
+                },
                 contentDescription = code,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),

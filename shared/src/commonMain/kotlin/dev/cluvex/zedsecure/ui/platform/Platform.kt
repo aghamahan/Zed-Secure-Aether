@@ -5,6 +5,7 @@ import dev.cluvex.zedsecure.data.assets.GeoAssets
 import dev.cluvex.zedsecure.data.update.Distribution
 import dev.cluvex.zedsecure.data.update.GitHubReleases
 
+@androidx.compose.runtime.Immutable
 data class LiveStats(
 
     val cpuPercent: Float? = null,

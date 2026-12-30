@@ -4,6 +4,8 @@ package dev.cluvex.zedsecure.data.config
 
 import dev.cluvex.zedsecure.core.LogBus
 import dev.cluvex.zedsecure.platform.AppInfo
+import dev.cluvex.zedsecure.platform.rustBrainCall
+import dev.cluvex.zedsecure.platform.rustBrainField
 import dev.cluvex.zedsecure.platform.KeyValueStore
 import dev.cluvex.zedsecure.platform.currentTimeMillis
 import dev.cluvex.zedsecure.platform.HttpTextResponse
@@ -251,7 +253,7 @@ class ConfigRepository(private val store: KeyValueStore) {
     private var lastImportDuplicates: Int = 0
 
     private fun presetFor(subscriptionId: String): SubscriptionPreset? = subscriptionId.takeIf { it.isNotBlank() }
-        ?.let { id -> _subscriptions.value.firstOrNull { it.id == id.removePrefix(STAGING).removePrefix(EXTRA) }?.preset }
+        ?.let { id -> _subscriptions.value.firstOrNull { it.id == (rustBrainCall("m15_preset_subscription_id", id) ?: id) }?.preset }
         ?.takeUnless { it.isEmpty }
 
     private fun importClash(items: List<ClashYaml.Item>, subscriptionId: String): Int {
@@ -1169,18 +1171,35 @@ class ConfigRepository(private val store: KeyValueStore) {
         persistProfiles()
     }
 
+    // Rust-first (3.4.36, op m15_remove_duplicates): Rust picks
+    // the keepers; Kotlin sends index ids and base64 identity keys
+    // (framing-safe) and applies the plan. Null brain removes
+    // nothing.
     fun removeDuplicates(): Int {
         val list = _profiles.value
-        val keys = list.map { ServerIdentity.of(it) ?: "id:${it.id}" }
-        val active = _activeId.value
-        val keeper = HashMap<String, Int>()
-        list.forEachIndexed { index, profile ->
-            if (profile.isLocked) return@forEachIndexed
-            val held = keeper[keys[index]]
-            if (held == null || (profile.id == active && list[held].id != active)) keeper[keys[index]] = index
+        val activeIndex = list.indexOfFirst { it.id == _activeId.value }
+        val input = buildString {
+            append("activeId=").append(activeIndex)
+            list.forEachIndexed { index, profile ->
+                val key = ServerIdentity.of(profile) ?: "id:${profile.id}"
+                append("\nprofile=").append(index).append('\t')
+                    .append(kotlin.io.encoding.Base64.encode(key.encodeToByteArray()))
+                    .append('\t').append(if (profile.isLocked) 1 else 0)
+            }
         }
-        val kept = list.filterIndexed { index, profile -> profile.isLocked || keeper[keys[index]] == index }
-        val removed = list.size - kept.size
+        val out = rustBrainCall("m15_remove_duplicates", input) ?: return 0
+        val keep = HashSet<Int>()
+        var removed = 0
+        for (line in out.split('\n')) {
+            val i = line.indexOf('=')
+            if (i <= 0) continue
+            when (line.substring(0, i)) {
+                "keep" -> line.substring(i + 1).toIntOrNull()?.let { keep.add(it) }
+                "removed" -> removed = line.substring(i + 1).toIntOrNull() ?: 0
+            }
+        }
+        if (keep.size + removed != list.size) return 0
+        val kept = list.filterIndexed { index, _ -> index in keep }
         if (removed > 0) {
             _profiles.value = kept
             if (!activeExists()) setActive(kept.firstOrNull()?.id)
@@ -1217,15 +1236,19 @@ class ConfigRepository(private val store: KeyValueStore) {
         return runCatching { profile.toXrayConfigJson() }.isSuccess
     }
 
+    // Rust-first (3.4.36, op m15_sort_by_test_results): Rust
+    // decides the order (index ids); null brain keeps the order.
     fun sortByTestResults() {
-        _profiles.update { list ->
-            list.sortedWith(
-                compareBy(
-                    { it.isLocked },
-                    { it.lastPingMs?.takeIf { ms -> ms > 0 } ?: Int.MAX_VALUE },
-                ),
-            )
+        val list = _profiles.value
+        val input = list.mapIndexed { index, profile ->
+            "profile=$index\t${if (profile.isLocked) 1 else 0}\t${profile.lastPingMs ?: ""}"
+        }.joinToString("\n")
+        val out = rustBrainCall("m15_sort_by_test_results", input) ?: return
+        val order = out.split('\n').mapNotNull { line ->
+            if (line.startsWith("id=")) line.substring(3).toIntOrNull() else null
         }
+        if (order.size != list.size || order.toSet().size != list.size) return
+        _profiles.value = order.map { list[it] }
         persistProfiles()
     }
 
@@ -1518,21 +1541,13 @@ class ConfigRepository(private val store: KeyValueStore) {
 
     fun looksLikeSubscriptionUrl(text: String): Boolean = subscriptionUrlIn(text) != null
 
-    private fun subscriptionUrlIn(text: String): String? {
-        val t = text.withoutFormatChars().trim()
-        if (t.isEmpty() || t.any { it.isWhitespace() }) return null
-        // SECURITY FIX: plain-http subscriptions are never fetched.
-        return t.takeIf { it.startsWith("https://", true) }
-    }
+    // Rust-first (3.4.36): plain-http subscriptions are never
+    // fetched; null brain / empty reply means no URL (fail-closed).
+    private fun subscriptionUrlIn(text: String): String? =
+        rustBrainCall("m15_subscription_url_in", text)?.takeIf { it.isNotEmpty() }
 
     private fun soleUrlIn(text: String): String? =
-        URL_IN_TEXT.findAll(text.withoutFormatChars())
-            .map { it.value.trimEnd(*URL_TRAILING_PUNCTUATION) }
-            .filter { it.length > "https://".length }
-            .distinct()
-            .singleOrNull()
-
-    private fun String.withoutFormatChars(): String = filterNot { it.category == CharCategory.FORMAT }
+        rustBrainCall("m15_sole_url_in", text)?.takeIf { it.isNotEmpty() }
 
     private fun reusedIdentities(
         fresh: List<VpnProfile>,
@@ -1834,10 +1849,14 @@ class ConfigRepository(private val store: KeyValueStore) {
         return firstAnswer
     }
 
+    // Rust-first (3.4.36, op m15_resolve_user_agent); null brain
+    // falls back to the default UA only, never a custom one.
     private fun resolveUa(userAgent: String?): String =
-        userAgent?.trim()?.takeIf { it.isNotBlank() }
-            ?.let { if (it == LEGACY_SING_BOX_UA) SING_BOX_UA else it }
-            ?: DEFAULT_UA
+        rustBrainField(
+            "m15_resolve_user_agent",
+            "userAgent=${userAgent?.trim() ?: ""}\ndefaultUa=$DEFAULT_UA",
+            "userAgent",
+        )?.takeIf { it.isNotBlank() } ?: DEFAULT_UA
 
     fun createLockedZsx(request: ZsxSealRequest): ByteArray = ZsxCrypto.seal(request)
 
@@ -2074,8 +2093,6 @@ class ConfigRepository(private val store: KeyValueStore) {
 
         const val V2RAYNG_UA_PREFIX = "v2rayNG/"
 
-        private val URL_IN_TEXT = Regex("""https?://[^\s<>"'«»]+""", RegexOption.IGNORE_CASE)
 
-        private val URL_TRAILING_PUNCTUATION = charArrayOf('.', ',', ';', ':', '!', '?', ')', ']', '}', '،', '؛')
     }
 }

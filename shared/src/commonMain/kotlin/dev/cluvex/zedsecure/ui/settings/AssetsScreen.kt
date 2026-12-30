@@ -43,6 +43,7 @@ import dev.cluvex.zedsecure.data.assets.GeoAssets
 import dev.cluvex.zedsecure.data.assets.GeoAutoFetch
 import dev.cluvex.zedsecure.domain.model.AppSettings
 import dev.cluvex.zedsecure.domain.model.GeoFilesSource
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import dev.cluvex.zedsecure.ui.format.ltrIsolate
 import dev.cluvex.zedsecure.ui.platform.LocalPlatform
 import kotlinx.coroutines.launch
@@ -171,14 +172,17 @@ fun AssetsScreen(
     }
 }
 
+// 3.4.37: cache per distinct size; rows recompose often, sizes do not change.
+private val assetsBytesCache = HashMap<Long, String>()
+
 private fun formatBytes(bytes: Long): String {
-    if (bytes < 1024) return "$bytes B"
-    val units = listOf("KB", "MB", "GB")
-    var value = bytes.toDouble() / 1024
-    var i = 0
-    while (value >= 1024 && i < units.size - 1) { value /= 1024; i++ }
-    val rounded = (value * 10).toLong() / 10.0
-    return "$rounded ${units[i]}"
+    synchronized(assetsBytesCache) { assetsBytesCache[bytes]?.let { return it } }
+    val out = rustBrainCall("format_bytes_assets", "bytes=$bytes")?.takeIf { it.isNotBlank() } ?: "0 B"
+    synchronized(assetsBytesCache) {
+        if (assetsBytesCache.size >= 64) assetsBytesCache.clear()
+        assetsBytesCache[bytes] = out
+    }
+    return out
 }
 
 @Composable

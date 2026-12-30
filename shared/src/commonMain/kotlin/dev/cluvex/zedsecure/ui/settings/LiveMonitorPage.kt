@@ -1,5 +1,7 @@
 package dev.cluvex.zedsecure.ui.settings
 
+import dev.cluvex.zedsecure.platform.rustBrainCall
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -478,17 +480,33 @@ private fun ScaleBar(value: Float?, from: Float, to: Float, colour: Color) {
 
 private fun Int.absoluteValue(): Int = if (this < 0) -this else this
 
+// 3.4.37: animated values call this every frame. Rust output depends
+// only on scaled = floor(v*10 + 0.5) (migration15_controllers_ui.rs),
+// so cache by that exact scaled value: JNI runs once per displayed
+// tenth, not once per animation frame. Same output, proven by formula.
+private val oneDecimalCache = HashMap<Long, String>()
+private var monitorDurationIn = Long.MIN_VALUE
+private var monitorDurationOut: String? = null
+
 private fun formatOneDecimal(v: Float): String {
-    val scaled = (v * 10).roundToInt()
-    return "${scaled / 10}.${scaled % 10}"
+    if (!v.isFinite()) return "0.0"
+    val scaled = kotlin.math.floor(v * 10f + 0.5f).toLong()
+    synchronized(oneDecimalCache) { oneDecimalCache[scaled]?.let { return it } }
+    val out = rustBrainCall("format_one_decimal", "value=$v")?.takeIf { it.isNotBlank() } ?: "0.0"
+    synchronized(oneDecimalCache) {
+        if (oneDecimalCache.size >= 256) oneDecimalCache.clear()
+        oneDecimalCache[scaled] = out
+    }
+    return out
 }
 
 private fun formatDuration(ms: Long): String {
-    val total = ms / 1000
-    val h = total / 3600
-    val m = (total % 3600) / 60
-    val s = total % 60
-    return if (h > 0) "${h}h ${m}m" else if (m > 0) "${m}m ${s}s" else "${s}s"
+    synchronized(oneDecimalCache) {
+        if (ms == monitorDurationIn) monitorDurationOut?.let { return it }
+    }
+    val out = rustBrainCall("format_duration_monitor", "ms=$ms")?.takeIf { it.isNotBlank() } ?: "0s"
+    synchronized(oneDecimalCache) { monitorDurationIn = ms; monitorDurationOut = out }
+    return out
 }
 
 @Composable

@@ -39,7 +39,7 @@ object TunnelReadiness {
      */
     /** Exit country (loc) of the finished tunnel from the trace endpoint. */
     fun exitLoc(socksPort: Int, timeoutMs: Int = 10_000): String? =
-        traceFields(socksPort, timeoutMs)?.get("loc")?.uppercase()?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }
+        traceFields(socksPort, timeoutMs)?.first?.get("loc")?.uppercase()?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }
 
     fun exitColo(socksPort: Int, timeoutMs: Int = 10_000): String? {
         val trace = exitTrace(socksPort, timeoutMs) ?: return null
@@ -47,15 +47,15 @@ object TunnelReadiness {
     }
 
     /** Exit country + colo from one trace read; null = probe failed. */
-    data class ExitTrace(val loc: String?, val colo: String?)
+    data class ExitTrace(val loc: String?, val colo: String?, val bytes: Int = 0)
 
     /**
      * 3.4.18: loc and colo together. exitColo alone returned null
      * both for a closed probe and for a non-US exit, so the state
      * logic could not tell "re-probe" from "reject fail-closed".
      */
-    fun exitTrace(socksPort: Int, timeoutMs: Int = 10_000): ExitTrace? {
-        val fields = traceFields(socksPort, timeoutMs) ?: return null
+    fun exitTrace(socksPort: Int, timeoutMs: Int = 10_000, host: String = "www.cloudflare.com"): ExitTrace? {
+        val (fields, bytes) = traceFields(socksPort, timeoutMs, host) ?: return null
         // Strict parse (kain 3.4.18): loc is exactly two letters,
         // colo exactly three; anything missing/malformed is a
         // closed probe, never an accepted unknown exit. loc and
@@ -66,10 +66,17 @@ object TunnelReadiness {
                 ?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } },
             colo = fields["colo"]?.uppercase()
                 ?.takeIf { it.length == 3 && it.all { c -> c in 'A'..'Z' } },
+            bytes = bytes,
         )
     }
 
-    private fun traceFields(socksPort: Int, timeoutMs: Int): Map<String, String>? = runCatching {
+    private fun traceFields(socksPort: Int, timeoutMs: Int, host: String = "www.cloudflare.com"): Pair<Map<String, String>, Int>? {
+        // 3.4.40 stage instrumentation: which layer dies is in the
+        // log (socks-connect / tls-handshake / http-read + bytes),
+        // so a dead plane is separated from DNS/front/TUN layers.
+        var stage = "socks-handshake"
+        var bytes = 0
+        return runCatching {
         Socket().use { socket ->
             socket.tcpNoDelay = true
             socket.connect(InetSocketAddress("127.0.0.1", socksPort), 5_000)
@@ -79,30 +86,59 @@ object TunnelReadiness {
             // 3.4.2 P2: authenticated HTTPS probe; plain HTTP trace
             // could be forged by an on-path after the exit, which
             // would defeat the !IR gate that trusts loc.
-            if (!socks5Connect(out, input, "www.cloudflare.com", 443)) return@runCatching null
+            if (!socks5Connect(out, input, host, 443) { stage = it }) return@runCatching null
+            stage = "tls-handshake"
             val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
-                .createSocket(socket, "www.cloudflare.com", 443, true) as javax.net.ssl.SSLSocket
+                .createSocket(socket, host, 443, true) as javax.net.ssl.SSLSocket
             ssl.sslParameters = ssl.sslParameters.apply {
                 endpointIdentificationAlgorithm = "HTTPS"
             }
             ssl.startHandshake()
+            stage = "http-read"
             val sout = ssl.outputStream
             sout.write(
-                ("GET /cdn-cgi/trace HTTP/1.1\r\nHost: www.cloudflare.com\r\n" +
+                ("GET /cdn-cgi/trace HTTP/1.1\r\nHost: $host\r\n" +
                     "User-Agent: ZedSecure\r\nConnection: close\r\n\r\n").toByteArray(),
             )
             sout.flush()
-            val body = ssl.inputStream.readBytes().toString(Charsets.UTF_8)
+            val raw = ssl.inputStream.readBytes()
+            bytes = raw.size
+            Log.i(TAG, "exit trace probe ok stage=$stage bytes=$bytes")
+            val body = raw.toString(Charsets.UTF_8)
             body.lineSequence()
                 .mapNotNull { line ->
                     val i = line.indexOf('=')
                     if (i <= 0) null else line.substring(0, i).trim() to line.substring(i + 1).trim()
                 }
-                .toMap()
+                .toMap() to bytes
         }
     }.getOrElse {
-        Log.w(TAG, "exit trace probe via 127.0.0.1:$socksPort failed: ${it.message}")
+        Log.w(TAG, "exit trace probe via 127.0.0.1:$socksPort failed stage=$stage bytes=$bytes: ${it.message}")
         null
+    }
+    }
+
+    /**
+     * 3.4.42 diagnostic: greeting/auth + CONNECT only, no payload.
+     * Separates listener/token/process death (socks-handshake)
+     * from target/DNS/data-plane death (socks-connect-target).
+     * IP literal skips core-side DNS entirely.
+     */
+    fun connectOnly(socksPort: Int, host: String, port: Int, timeoutMs: Int = 8_000): Boolean {
+        var stage = "socks-handshake"
+        return runCatching {
+            Socket().use { socket ->
+                socket.tcpNoDelay = true
+                socket.connect(InetSocketAddress("127.0.0.1", socksPort), 5_000)
+                socket.soTimeout = timeoutMs
+                val ok = socks5Connect(socket.getOutputStream(), socket.getInputStream(), host, port) { stage = it }
+                Log.i(TAG, "connect-only $host:$port ok=$ok stage=$stage")
+                ok
+            }
+        }.getOrElse {
+            Log.w(TAG, "connect-only $host:$port failed stage=$stage: ${it.message}")
+            false
+        }
     }
 
     private fun attempt(
@@ -132,7 +168,7 @@ object TunnelReadiness {
         false
     }
 
-    private fun socks5Connect(out: OutputStream, input: InputStream, host: String, port: Int): Boolean {
+    private fun socks5Connect(out: OutputStream, input: InputStream, host: String, port: Int, onStage: (String) -> Unit = {}): Boolean {
         val credentials = dev.cluvex.zedsecure.domain.config.LocalProxyAuth.current
         out.write(if (credentials != null) byteArrayOf(0x05, 0x02, 0x00, 0x02) else byteArrayOf(0x05, 0x01, 0x00))
         out.flush()
@@ -152,16 +188,23 @@ object TunnelReadiness {
             else -> return false
         }
 
-        val domain = host.toByteArray()
-        val request = ByteArray(7 + domain.size)
-        request[0] = 0x05
-        request[1] = 0x01
-        request[2] = 0x00
-        request[3] = 0x03
-        request[4] = domain.size.toByte()
-        domain.copyInto(request, 5)
-        request[5 + domain.size] = ((port shr 8) and 0xFF).toByte()
-        request[6 + domain.size] = (port and 0xFF).toByte()
+        onStage("socks-connect-target")
+        val ipv4 = host.split('.').map { it.toIntOrNull() }
+            .takeIf { it.size == 4 && it.all { v -> v != null && v in 0..255 } }
+            ?.map { it!!.toByte() }
+        val request = if (ipv4 != null) {
+            byteArrayOf(0x05, 0x01, 0x00, 0x01) + ipv4.toByteArray() +
+                byteArrayOf(((port shr 8) and 0xFF).toByte(), (port and 0xFF).toByte())
+        } else {
+            val domain = host.toByteArray()
+            ByteArray(7 + domain.size).also { req ->
+                req[0] = 0x05; req[1] = 0x01; req[2] = 0x00; req[3] = 0x03
+                req[4] = domain.size.toByte()
+                domain.copyInto(req, 5)
+                req[5 + domain.size] = ((port shr 8) and 0xFF).toByte()
+                req[6 + domain.size] = (port and 0xFF).toByte()
+            }
+        }
         out.write(request)
         out.flush()
 

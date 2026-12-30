@@ -1,6 +1,7 @@
 package dev.cluvex.zedsecure.domain.model
 
 import kotlinx.serialization.Serializable
+import dev.cluvex.zedsecure.platform.rustBrainCall
 
 enum class ThemeMode { System, Light, Dark }
 
@@ -223,11 +224,11 @@ enum class GeoFilesSource(val repo: String) {
     val owner: String get() = repo.substringBefore('/')
 
     companion object {
-        fun forCountry(code: String?): GeoFilesSource = when (code?.trim()?.uppercase()) {
-            "CN" -> Loyalsoldier
-            "RU" -> Runetfreedom
-            else -> FDeghy
-        }
+        // Rust-first (3.4.36, op m15_geo_source_for_country);
+        // null brain keeps the default FDeghy source.
+        fun forCountry(code: String?): GeoFilesSource =
+            entries.firstOrNull { it.name == rustBrainCall("m15_geo_source_for_country", code ?: "") }
+                ?: FDeghy
     }
 }
 

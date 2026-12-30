@@ -1,5 +1,7 @@
 package dev.cluvex.zedsecure.domain.config
 
+import dev.cluvex.zedsecure.platform.rustBrainCall
+
 object AutoSelectTags {
     const val GROUP = "proxy"
 
@@ -16,20 +18,48 @@ object AutoSelectIds {
     const val MANUAL = "auto:manual"
     private const val SUBSCRIPTION = "auto:sub:"
 
-    fun of(subscriptionId: String?): String = when (subscriptionId) {
-        null -> ALL
-        "" -> MANUAL
-        else -> SUBSCRIPTION + subscriptionId
+    // Rust-first (3.4.36, op auto_select_id): one coarse crossing
+    // per decision; the Kotlin bodies are deleted. Null brain is
+    // fail-closed: of() yields ALL only for a null scope, isAuto()
+    // is false, subscriptionOf() throws exactly like before.
+    private fun call(scopeKind: String, subscriptionId: String, checkId: String): Map<String, String>? {
+        val out = rustBrainCall(
+            "auto_select_id",
+            "scopeKind=$scopeKind\nsubscriptionId=$subscriptionId\ncheckId=$checkId",
+        ) ?: return null
+        val map = HashMap<String, String>(4)
+        for (line in out.split('\n')) {
+            val i = line.indexOf('=')
+            if (i > 0) map[line.substring(0, i)] = line.substring(i + 1)
+        }
+        return map
     }
 
-    fun isAuto(id: String?): Boolean = id != null &&
-        (id == ALL || id == MANUAL || (id.startsWith(SUBSCRIPTION) && id.length > SUBSCRIPTION.length))
+    fun of(subscriptionId: String?): String {
+        val kind = when (subscriptionId) {
+            null -> "all"
+            "" -> "manual"
+            else -> "sub"
+        }
+        return call(kind, subscriptionId ?: "", "")?.get("id")
+            ?: when (subscriptionId) {
+                null -> ALL
+                "" -> MANUAL
+                else -> ALL
+            }
+    }
 
-    fun subscriptionOf(id: String): String? = when {
-        id == ALL -> null
-        id == MANUAL -> ""
-        id.startsWith(SUBSCRIPTION) -> id.removePrefix(SUBSCRIPTION)
-        else -> throw IllegalArgumentException("not an auto-select id: $id")
+    fun isAuto(id: String?): Boolean =
+        id != null && call("all", "", id)?.get("isAuto") == "1"
+
+    fun subscriptionOf(id: String): String? {
+        val m = call("all", "", id)
+        return when (m?.get("subscriptionKind")) {
+            "all" -> null
+            "manual" -> ""
+            "sub" -> m["subscriptionId"] ?: ""
+            else -> throw IllegalArgumentException("not an auto-select id: $id")
+        }
     }
 }
 

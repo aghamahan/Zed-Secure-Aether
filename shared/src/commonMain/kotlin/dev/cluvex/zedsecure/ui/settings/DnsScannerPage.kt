@@ -53,6 +53,8 @@ import dev.cluvex.zedsecure.scan.ScanState
 import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.*
 import dev.cluvex.zedsecure.ui.components.ProvidePageBack
+import dev.cluvex.zedsecure.platform.rustBrainCall
+import dev.cluvex.zedsecure.platform.rustBrainField
 import dev.cluvex.zedsecure.ui.format.ltrIsolate
 import dev.cluvex.zedsecure.ui.noir.NoirIcons
 import dev.cluvex.zedsecure.ui.noir.Noir
@@ -965,12 +967,25 @@ private fun ScanChip(label: String, selected: Boolean, onClick: () -> Unit) {
     NoirChip(label = label, selected = selected, onClick = onClick)
 }
 
-private fun count(v: Long): String = String.format(Locale.US, "%,d", v)
+// 3.4.37: single-entry caches; unchanged inputs never re-cross JNI
+// on recomposition during a scan.
+private var scanCountIn = Long.MIN_VALUE
+private var scanCountOut: String? = null
+private var scanDurationIn = Long.MIN_VALUE
+private var scanDurationOut: String? = null
+
+private fun count(v: Long): String {
+    if (v == scanCountIn) scanCountOut?.let { return it }
+    val out = rustBrainField("format_speed", "count=$v", "count") ?: "0"
+    scanCountIn = v; scanCountOut = out
+    return out
+}
 
 private fun duration(ms: Long): String {
-    val s = (ms / 1000).coerceAtLeast(0)
-    return if (s >= 3600) String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
-    else String.format(Locale.US, "%d:%02d", s / 60, s % 60)
+    if (ms == scanDurationIn) scanDurationOut?.let { return it }
+    val out = rustBrainCall("format_duration_scan", "ms=$ms")?.takeIf { it.isNotBlank() } ?: "0:00"
+    scanDurationIn = ms; scanDurationOut = out
+    return out
 }
 
 @Composable

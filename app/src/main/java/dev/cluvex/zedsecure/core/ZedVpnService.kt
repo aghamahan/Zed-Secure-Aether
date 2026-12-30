@@ -132,6 +132,10 @@ class ZedVpnService : VpnService() {
     // to Geph, never restart the same Aether loop.
     @Volatile private var aetherTerminalExitRejected = false
     @Volatile private var lastAetherExitPolicy = ""
+    // 3.4.38: NAT64 countries already tried for this "!IR"
+    // attempt; registration timeout rotates NL -> GB -> FI -> US,
+    // bounded, never IR. Reset on a fresh "!IR" startAether.
+    private val nat64Tried = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     private val startLock = kotlinx.coroutines.sync.Mutex()
 
@@ -1261,6 +1265,10 @@ class ZedVpnService : VpnService() {
         // no Geph/Psiphon helper gate (3.4.24 log: helper
         // pinned NL, only then Aether). NL exit is stricter
         // than !IR and verifyExitLoc keeps it fail-closed.
+        if (profile.exitCountry.trim().uppercase() == "!IR") {
+            nat64Tried.clear()
+            nat64Tried += dev.cluvex.zedsecure.domain.config.AetherProfile.NOT_IR_NAT64_COUNTRY
+        }
         val notIrNat64 = dev.cluvex.zedsecure.domain.config.AetherProfile
             .notIrNat64Country(profile)?.takeIf { upstreamSocksPort == null }
         if (notIrNat64 != null) {
@@ -1763,6 +1771,29 @@ class ZedVpnService : VpnService() {
             // weak Psiphon chain, not only terminal IR rejection.
             val foreignPolicy = lastAetherExitPolicy == "!IR" ||
                 (lastAetherExitPolicy.length == 2 && lastAetherExitPolicy != "IR")
+            // 3.4.38 (device log): "!IR" gool identity
+            // registration timed out in NL; rotate to the next
+            // NAT64 country (bounded NL/GB/FI/US) before Geph.
+            // Holding TUN stays up, exit-loc verified, never IR.
+            if (lastAetherExitPolicy == "!IR" && !userStop && !swappingCore &&
+                reason?.contains("registration timeout") == true
+            ) {
+                nat64Tried += profile.exitCountry.trim().uppercase()
+                val next = listOf("NL", "GB", "FI", "US")
+                    .firstOrNull { it !in nat64Tried }
+                if (next != null) {
+                    nat64Tried += next
+                    Log.w(TAG, "aether registration timeout; rotating NAT64 country to $next")
+                    LogBus.append("W/Aether: registration timeout; trying NAT64 $next (never IR)")
+                    launchAether(
+                        profile.copy(exitCountry = next), descriptor, tunMtu, null,
+                        handshakeSocksPort = null, verifyExitLoc = true,
+                        suppressPin = true,
+                    )
+                    return
+                }
+                LogBus.append("E/Aether: registration timeout in all NAT64 countries; fail-closed")
+            }
             if ((terminalExit || foreignPolicy) && !userStop && !swappingCore) {
                 if (tryGephFallback(descriptor, tunMtu, force = true)) return
                 // 3.4.24 (Van/kain): no Geph profile / fallback
@@ -1843,10 +1874,10 @@ class ZedVpnService : VpnService() {
             VpnManager.onError(getString(unreachable))
             stopEverything(); return
         }
+        // 3.4.41 rollback: no TLS-trace gate before Connected
+        // (3.4.27 semantics); exit country is reported async by
+        // the engine controller, unknown stays unknown.
         VpnManager.activeSocksPort = port
-        // 3.4.20: back to the 3.4.17 data plane; the 3.4.19
-        // front-probe thread is removed (it only observed the
-        // dead user traffic, never proved the TUN path).
         finishConnected()
     }
 

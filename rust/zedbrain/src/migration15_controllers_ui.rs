@@ -264,7 +264,7 @@ pub fn format_duration_monitor_op(input: &str) -> String {
 pub fn format_one_decimal_op(input: &str) -> String {
     let m = parse_kv(input);
     let v: f32 = get(&m, "value").parse().unwrap_or(0.0);
-    let scaled = (v * 10.0f32).round() as i64;
+    let scaled = ((v * 10.0f32) + 0.5f32).floor() as i64; // Kotlin roundToInt: half toward +inf
     format!("{}.{}", scaled / 10, scaled % 10)
 }
 
@@ -1318,7 +1318,9 @@ pub fn log_watchers_op(input: &str) -> String {
     let (next, notify) = match get(&m, "event") {
         "attach" => (watchers + 1, if watchers + 1 == 1 { "active" } else { "" }),
         "detach" => {
-            let n = watchers - 1;
+            // Kotlin: count floors at 0; reaching/staying at 0
+            // notifies inactive (detach at 0 notifies too).
+            let n = (watchers - 1).max(0);
             (n, if n == 0 { "inactive" } else { "" })
         }
         _ => (watchers, ""),
@@ -2198,14 +2200,22 @@ pub fn psiphon_candidates_op(input: &str) -> String {
     kv(&[("candidates", out.join(" "))])
 }
 
+// Kotlin Char.isDigit()/toIntOrNull accept Unicode decimal digits
+// (e.g. Arabic-Indic), so the mirror folds them via to_digit(10).
+fn unicode_digit_value(s: &str) -> Option<i64> {
+    let mut v: i64 = 0;
+    for c in s.chars() {
+        v = v.checked_mul(10)?.checked_add(c.to_digit(10)? as i64)?;
+    }
+    Some(v)
+}
 fn is_ipv4(value: &str) -> bool {
     let parts: Vec<&str> = value.split('.').collect();
     parts.len() == 4
         && parts.iter().all(|p| {
             !p.is_empty()
-                && p.len() <= 3
-                && p.chars().all(|c| c.is_ascii_digit())
-                && p.parse::<i64>().map(|v| v <= 255).unwrap_or(false)
+                && p.chars().count() <= 3
+                && unicode_digit_value(p).map(|v| v <= 255).unwrap_or(false)
         })
 }
 
@@ -2214,8 +2224,7 @@ fn is_ipv4_cidr(value: &str) -> bool {
     parts.len() == 2
         && is_ipv4(parts[0])
         && !parts[1].is_empty()
-        && parts[1].chars().all(|c| c.is_ascii_digit())
-        && parts[1].parse::<i64>().map(|v| v <= 32).unwrap_or(false)
+        && unicode_digit_value(parts[1]).map(|v| v <= 32).unwrap_or(false)
 }
 
 fn normalize_hostname(raw: &str) -> String {
@@ -2722,6 +2731,98 @@ mod tests {
         assert_eq!(format_one_decimal_op("value=1.25"), "1.3");
         assert_eq!(format_one_decimal_op("value=-1.5"), "-1.-5");
         assert_eq!(format_one_decimal_op("value=0.04"), "0.0");
+    }
+
+    #[test]
+    fn wired_3436_differential_corpus() {
+        // 3.4.36 wired ops vs deleted Kotlin bodies.
+        // auto_select_id: null/empty/sub scopes, check kinds.
+        let out = auto_select_id_op("scopeKind=all\ncheckId=auto:all");
+        assert_eq!(val(&out, "id"), "auto:all");
+        assert_eq!(val(&out, "subscriptionKind"), "all");
+        let out = auto_select_id_op("scopeKind=manual\ncheckId=auto:manual");
+        assert_eq!(val(&out, "id"), "auto:manual");
+        assert_eq!(val(&out, "isAuto"), "1");
+        // "auto:sub:" alone: isAuto false, subscriptionOf gives "".
+        let out = auto_select_id_op("scopeKind=sub\nsubscriptionId=\ncheckId=auto:sub:");
+        assert_eq!(val(&out, "isAuto"), "0");
+        assert_eq!(val(&out, "subscriptionKind"), "sub");
+        assert_eq!(val(&out, "subscriptionId"), "");
+        let out = auto_select_id_op("scopeKind=سلام\ncheckId=\u{1f600}");
+        assert_eq!(val(&out, "id"), "auto:all");
+        assert_eq!(val(&out, "subscriptionKind"), "error");
+        // log_watchers: attach/detach counts and notify, detach at 0.
+        let out = log_watchers_op("event=attach\nwatchers=1");
+        assert_eq!(val(&out, "watchers"), "2");
+        assert_eq!(val(&out, "notify"), "");
+        let out = log_watchers_op("event=detach\nwatchers=1");
+        assert_eq!(val(&out, "watchers"), "0");
+        assert_eq!(val(&out, "notify"), "inactive");
+        let out = log_watchers_op("event=detach\nwatchers=0");
+        assert_eq!(val(&out, "watchers"), "0");
+        assert_eq!(val(&out, "notify"), "inactive");
+        let out = log_watchers_op("event=خراب\nwatchers=abc");
+        assert_eq!(val(&out, "watchers"), "0");
+        // log_recent_plan boundaries.
+        assert_eq!(val(&log_recent_plan_op("size=0\ncount=5"), "startIndex"), "0");
+        assert_eq!(val(&log_recent_plan_op("size=5\ncount=99"), "take"), "5");
+        assert_eq!(val(&log_recent_plan_op("size=5\ncount=-1"), "take"), "0");
+        // auto_fallback full stage/flag matrix spot checks.
+        let fb = |cur: &str, en: u8, stop: u8, est: u8, pair: u8, geph: u8, ks: u8| {
+            val(&auto_fallback_op(&format!(
+                "current={cur}\nautoFallbackEnabled={en}\nuserStopped={stop}\nestablishedOnce={est}\npsiphonPairingAvailable={pair}\ngephProfileAvailable={geph}\nkillSwitchHolding={ks}"
+            )), "next").to_string()
+        };
+        assert_eq!(fb("AETHER", 1, 0, 0, 1, 0, 0), "PSIPHON_CHAIN");
+        assert_eq!(fb("AETHER", 1, 0, 0, 0, 1, 1), "GEPH");
+        assert_eq!(fb("AETHER", 1, 0, 0, 0, 1, 0), "GIVE_UP");
+        assert_eq!(fb("PSIPHON_CHAIN", 1, 0, 0, 0, 1, 1), "GEPH");
+        assert_eq!(fb("GEPH", 1, 0, 0, 1, 1, 1), "GIVE_UP");
+        assert_eq!(fb("AETHER", 0, 0, 0, 1, 1, 1), "GIVE_UP");
+        assert_eq!(fb("AETHER", 1, 1, 0, 1, 1, 1), "GIVE_UP");
+        assert_eq!(fb("AETHER", 1, 0, 1, 1, 1, 1), "GIVE_UP");
+        assert_eq!(fb("خراب", 1, 0, 0, 1, 1, 1), "GIVE_UP");
+        // chain_fallback: only the all-true row escalates.
+        let cf = |bits: [u8; 7]| {
+            val(&chain_fallback_op(&format!(
+                "userEnabledChainFallback={}\nexplicitCrossChainProfile={}\nalreadyEscalated={}\nuserStopped={}\nsessionCurrent={}\nestablishedOnce={}\npairingAvailable={}",
+                bits[0], bits[1], bits[2], bits[3], bits[4], bits[5], bits[6]
+            )), "decision").to_string()
+        };
+        assert_eq!(cf([1, 0, 0, 0, 1, 0, 1]), "ESCALATE");
+        for i in 0..7 {
+            let mut bits = [1u8, 0, 0, 0, 1, 0, 1];
+            bits[i] = 1 - bits[i];
+            assert_eq!(cf(bits), "SURFACE_ERROR", "bit {i}");
+        }
+    }
+
+    #[test]
+    fn wired_3435_differential_corpus() {
+        // 3.4.35: ops wired Rust-first from Kotlin, boundary corpus
+        // against the deleted Kotlin bodies' documented semantics.
+        for (bps, v, u) in [
+            (-1i64, "0", "B/s"), (0, "0", "B/s"), (1023, "1023", "B/s"),
+            (1024, "1.0", "KB/s"), (10240, "10", "KB/s"),
+            (1_048_575, "1023", "KB/s"), (1_048_576, "1.0", "MB/s"),
+            (1_073_741_823, "1024.0", "MB/s"), (1_073_741_824, "1.00", "GB/s"),
+        ] {
+            assert_eq!(format_rate(bps), (v.into(), u), "bps={bps}");
+        }
+        assert_eq!(format_bytes_ui(1024), "1.0 KB");
+        assert_eq!(format_bytes_assets_op("bytes=-5"), "-5 B");
+        assert_eq!(format_bytes_assets_op("bytes=1023"), "1023 B");
+        assert_eq!(format_elapsed_noir_op("seconds=360000"), "100:00:00");
+        assert_eq!(format_duration_scan_op("ms=0"), "0:00");
+        assert_eq!(format_duration_monitor_op("ms=0"), "0s");
+        assert_eq!(format_one_decimal_op("value=-0.25"), "0.-2");
+        assert_eq!(format_one_decimal_op("value=abc"), "0.0");
+        assert_eq!(format_one_decimal_op(""), "0.0");
+        // Malformed / unknown / unicode input never panics.
+        assert_eq!(format_rate_op("bytesPerSecond=سلام"), "value=0\nunit=B/s");
+        assert_eq!(format_bytes_ui_op("bytes=99999999999999999999"), "0 B");
+        let ago = updated_ago_op("nowMs=\u{1f600}\nlastUpdatedMs=-1");
+        assert_eq!(val(&ago, "kind"), "none");
     }
 
     #[test]

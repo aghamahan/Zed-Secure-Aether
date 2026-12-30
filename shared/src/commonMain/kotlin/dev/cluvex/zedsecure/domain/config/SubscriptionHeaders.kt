@@ -3,6 +3,7 @@
 package dev.cluvex.zedsecure.domain.config
 
 import kotlin.io.encoding.Base64
+import dev.cluvex.zedsecure.platform.rustBrainCall
 
 data class SubscriptionMeta(
     val upload: Long? = null,
@@ -22,82 +23,32 @@ data class SubscriptionMeta(
 }
 
 object SubscriptionHeaders {
+    // Rust-first (3.4.36, op m15_subscription_headers): one coarse
+    // crossing for the whole header map; values ride base64 so
+    // framing cannot break. Null brain yields empty meta.
     fun parse(headers: Map<String, String>): SubscriptionMeta {
-        val byName = headers.entries.associate { (k, v) -> k.trim().lowercase() to v }
-        val info = byName["subscription-userinfo"]?.let(::parseUserInfo) ?: UserInfo()
+        val input = headers.entries.joinToString("\n") { (k, v) ->
+            "header=${k.trim().lowercase()}\tb64:${Base64.encode(v.encodeToByteArray())}"
+        }
+        val out = rustBrainCall("m15_subscription_headers", input) ?: return SubscriptionMeta()
+        val m = HashMap<String, String>()
+        for (line in out.split('\n')) {
+            val i = line.indexOf('=')
+            if (i > 0) m[line.substring(0, i)] = line.substring(i + 1)
+        }
+        fun long(key: String): Long? = m[key]?.takeIf { it.isNotEmpty() }?.toLongOrNull()
+        fun str(key: String): String? = m[key]?.takeIf { it.isNotEmpty() }
         return SubscriptionMeta(
-            upload = info.upload,
-            download = info.download,
-            total = info.total,
-            expireAt = info.expireAt,
-            title = byName["profile-title"]?.let(::decodeTitle),
-            updateIntervalHours = byName["profile-update-interval"]?.let(::parseInterval),
-            supportUrl = byName["support-url"]?.let(::httpUrlOrNull),
-            webPageUrl = byName["profile-web-page-url"]?.let(::httpUrlOrNull),
+            upload = long("upload"),
+            download = long("download"),
+            total = long("total"),
+            expireAt = long("expireAt"),
+            title = str("title"),
+            updateIntervalHours = m["updateIntervalHours"]?.takeIf { it.isNotEmpty() }?.toIntOrNull(),
+            supportUrl = str("supportUrl"),
+            webPageUrl = str("webPageUrl"),
         )
     }
-
-    data class UserInfo(
-        val upload: Long? = null,
-        val download: Long? = null,
-        val total: Long? = null,
-        val expireAt: Long? = null,
-    )
-
-    fun parseUserInfo(value: String): UserInfo {
-        val fields = value.split(';', ',')
-            .mapNotNull { part ->
-                val eq = part.indexOf('=')
-                if (eq <= 0) return@mapNotNull null
-                val key = part.substring(0, eq).trim().lowercase()
-                val number = part.substring(eq + 1).trim().toDoubleOrNull()
-                    ?.takeIf { !it.isNaN() && it >= 0 && it < Long.MAX_VALUE.toDouble() }
-                    ?.toLong() ?: return@mapNotNull null
-                key to number
-            }
-            .toMap()
-        return UserInfo(
-            upload = fields["upload"],
-            download = fields["download"],
-            total = fields["total"]?.takeIf { it > 0 },
-            expireAt = fields["expire"]?.takeIf { it > 0 }?.let { seconds ->
-
-                if (seconds >= 100_000_000_000L) seconds else seconds * 1000
-            },
-        )
-    }
-
-    fun decodeTitle(value: String): String? {
-        val raw = value.trim()
-        if (raw.isEmpty()) return null
-        val decoded = if (raw.startsWith("base64:", ignoreCase = true)) {
-            val payload = raw.substring("base64:".length).trim()
-            runCatching {
-                Base64.withPadding(Base64.PaddingOption.ABSENT_OPTIONAL).decode(payload).decodeToString()
-            }.recoverCatching {
-                Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT_OPTIONAL).decode(payload).decodeToString()
-            }.getOrNull() ?: return null
-        } else if (raw.all { it.code < 256 } && raw.any { it.code >= 128 }) {
-            val bytes = ByteArray(raw.length) { raw[it].code.toByte() }
-            bytes.decodeToString().takeIf { '�' !in it } ?: raw
-        } else {
-            raw
-        }
-        return decoded.trim().replace(Regex("\\s+"), " ").take(MAX_TITLE).takeIf { it.isNotEmpty() }
-    }
-
-    private fun parseInterval(value: String): Int? =
-        value.trim().toDoubleOrNull()?.toInt()?.takeIf { it > 0 }?.coerceAtMost(168)
-
-    private fun httpUrlOrNull(value: String): String? {
-        val v = value.trim()
-        return v.takeIf {
-            (it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true)) &&
-                it.length > "https://".length && it.none(Char::isWhitespace)
-        }
-    }
-
-    private const val MAX_TITLE = 60
 }
 
 object SubscriptionSchedule {

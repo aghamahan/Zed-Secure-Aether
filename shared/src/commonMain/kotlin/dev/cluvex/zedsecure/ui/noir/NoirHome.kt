@@ -51,6 +51,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -105,6 +108,9 @@ import dev.cluvex.zedsecure.platform.currentTimeMillis
 import dev.cluvex.zedsecure.shared.resources.*
 import dev.cluvex.zedsecure.ui.components.NoteText
 import dev.cluvex.zedsecure.ui.connection.ConnectionUiState
+import dev.cluvex.zedsecure.platform.rustBrainCall
+import dev.cluvex.zedsecure.ui.format.formatBytes
+import dev.cluvex.zedsecure.ui.format.formatRate
 import dev.cluvex.zedsecure.ui.format.ltrIsolate
 import dev.cluvex.zedsecure.ui.home.ServerFlag
 import dev.cluvex.zedsecure.ui.home.faultHint
@@ -133,31 +139,25 @@ private val MinimalHero = 140.dp
 private val RiseEase = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)
 
 internal object NoirHomeFormat {
-    private val us = java.util.Locale.US
+    // Rust logic only (3.4.35); Kotlin is display glue here.
+    private var elapsedCacheIn = Int.MIN_VALUE
+    private var elapsedCacheOut: String? = null
 
     fun elapsed(seconds: Int): String {
-        val s = seconds.coerceAtLeast(0)
-        return String.format(us, "%02d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
-    }
-
-    fun rate(bps: Long): Pair<String, String> = when {
-        bps <= 0L -> "0" to "B/s"
-        bps < 1_024L -> bps.toString() to "B/s"
-        bps < 1_048_576L -> {
-            val kb = bps / 1024.0
-            (if (kb < 10) String.format(us, "%.1f", kb) else kb.toInt().toString()) to "KB/s"
+        // 3.4.37: unchanged seconds never cross JNI twice (several
+        // leaves format the same elapsed value every recomposition).
+        synchronized(this) {
+            if (seconds == elapsedCacheIn) elapsedCacheOut?.let { return it }
         }
-        bps < 1_073_741_824L -> String.format(us, "%.1f", bps / 1_048_576.0) to "MB/s"
-        else -> String.format(us, "%.2f", bps / 1_073_741_824.0) to "GB/s"
+        val out = rustBrainCall("format_elapsed_noir", "seconds=$seconds")
+            ?.takeIf { it.isNotBlank() } ?: "00:00:00"
+        synchronized(this) { elapsedCacheIn = seconds; elapsedCacheOut = out }
+        return out
     }
 
-    fun bytes(b: Long): String = when {
-        b <= 0L -> "0 B"
-        b < 1_024L -> "$b B"
-        b < 1_048_576L -> String.format(us, "%.1f KB", b / 1024.0)
-        b < 1_073_741_824L -> String.format(us, "%.1f MB", b / 1_048_576.0)
-        else -> String.format(us, "%.2f GB", b / 1_073_741_824.0)
-    }
+    fun rate(bps: Long): Pair<String, String> = formatRate(bps)
+
+    fun bytes(b: Long): String = formatBytes(b)
 
     fun ms(v: Int): String = "$v ms"
 }
@@ -206,7 +206,7 @@ private fun Modifier.rise(index: Int): Modifier {
 
 @Composable
 internal fun NoirHome(
-    ui: ConnectionUiState,
+    uiState: State<ConnectionUiState>,
     info: NetworkInfo,
     active: NoirActiveServer?,
     picks: List<NoirServerPick>,
@@ -236,7 +236,14 @@ internal fun NoirHome(
     val prefs = look.prefs
     val motion = look.motion
     val haptics = rememberNoirHaptics()
-    val state = ui.state
+    // 3.4.37: deferred reads. Only slow-changing fields are read here;
+    // elapsed/bps/totals (per-second) are read inside leaf scopes
+    // (HeroOverlay, NoirConnectControl wrapper, SpeedBlock, sheet), so
+    // a metrics tick no longer recomposes the whole home page.
+    val state by remember(uiState) { derivedStateOf { uiState.value.state } }
+    val sessionId by remember(uiState) { derivedStateOf { uiState.value.sessionId } }
+    val errorText by remember(uiState) { derivedStateOf { uiState.value.error } }
+    val fallbackStage by remember(uiState) { derivedStateOf { uiState.value.fallbackStage } }
     val live = state == ConnectionState.Connected
     val connecting = state == ConnectionState.Connecting || state == ConnectionState.Reconnecting
     val showInfo = live && showConnectionInfo
@@ -263,18 +270,22 @@ internal fun NoirHome(
 
     val down = remember { mutableStateListOf<Float>() }
     val up = remember { mutableStateListOf<Float>() }
-    LaunchedEffect(ui.sessionId, live) {
+    LaunchedEffect(sessionId, live) {
         if (!live) {
             down.clear()
             up.clear()
+            return@LaunchedEffect
         }
-    }
-    LaunchedEffect(ui.elapsedSeconds, live) {
-        if (!live) return@LaunchedEffect
-        down.add(ui.downloadBps.toFloat())
-        up.add(ui.uploadBps.toFloat())
-        while (down.size > SparkPoints) down.removeAt(0)
-        while (up.size > SparkPoints) up.removeAt(0)
+        var lastElapsed = -1
+        snapshotFlow { uiState.value }.collect { ui ->
+            if (ui.elapsedSeconds != lastElapsed) {
+                lastElapsed = ui.elapsedSeconds
+                down.add(ui.downloadBps.toFloat())
+                up.add(ui.uploadBps.toFloat())
+                while (down.size > SparkPoints) down.removeAt(0)
+                while (up.size > SparkPoints) up.removeAt(0)
+            }
+        }
     }
 
     val exitCode = if (showInfo) info.countryCode else null
@@ -284,7 +295,7 @@ internal fun NoirHome(
     }
     val flagColors = rememberFlagColors(if (prefs.flagGlow) exitCode else null)
     val glowColors = flagColors.ifEmpty { listOf(c.accent) }
-    val statusTitle = if (ui.fallbackStage != null) stringResource(Res.string.state_fallback_blocked) else homeStateLabel(state)
+    val statusTitle = if (fallbackStage != null) stringResource(Res.string.state_fallback_blocked) else homeStateLabel(state)
     val boardText = when (state) {
         ConnectionState.Connected -> when {
             !showInfo -> NoirBoardText.ONLINE
@@ -390,7 +401,7 @@ internal fun NoirHome(
                             info = info,
                             showInfo = showInfo,
                             minimal = prefs.hero == NoirHero.Minimal,
-                            elapsedSeconds = ui.elapsedSeconds,
+                            uiState = uiState,
                             animate = animate,
                             onPing = onRefreshPing,
                         )
@@ -412,7 +423,7 @@ internal fun NoirHome(
                     if (state == ConnectionState.Error) {
                         Spacer(Modifier.height(12.dp))
                         ErrorCard(
-                            error = ui.error,
+                            error = errorText,
                             locked = active?.locked == true,
                             onRetry = onToggleConnection,
                             onOtherServer = onBrowseConfigs,
@@ -441,9 +452,9 @@ internal fun NoirHome(
                         modifier = Modifier.rise(3).tourTargetInPage(TourTargets.CONFIG_CARD),
                     )
                     Spacer(Modifier.height(16.dp))
-                    NoirConnectControl(
+                    ElapsedConnectControl(
+                        uiState = uiState,
                         state = state,
-                        elapsedSeconds = ui.elapsedSeconds,
                         onToggle = onToggleConnection,
                         animate = animate,
                         modifier = Modifier.rise(4).tourTargetInPage(TourTargets.CORE),
@@ -477,7 +488,7 @@ internal fun NoirHome(
                                 NoirBlock.Speed -> {
                                     Spacer(Modifier.height(20.dp))
                                     SpeedBlock(
-                                        ui = ui,
+                                        uiState = uiState,
                                         live = live,
                                         down = down,
                                         up = up,
@@ -509,7 +520,7 @@ internal fun NoirHome(
         }
         if (sheetOpen) {
             ConnectionSheet(
-                ui = ui,
+                uiState = uiState,
                 info = info,
                 active = active,
                 showConnectionInfo = showConnectionInfo,
@@ -528,6 +539,24 @@ internal fun NoirHome(
             )
         }
     }
+}
+
+@Composable
+private fun ElapsedConnectControl(
+    uiState: State<ConnectionUiState>,
+    state: ConnectionState,
+    onToggle: () -> Unit,
+    animate: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    // 3.4.37 leaf scope: per-second elapsed is read here only.
+    NoirConnectControl(
+        state = state,
+        elapsedSeconds = uiState.value.elapsedSeconds,
+        onToggle = onToggle,
+        animate = animate,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -591,7 +620,7 @@ private fun BoxScope.HeroOverlay(
     info: NetworkInfo,
     showInfo: Boolean,
     minimal: Boolean,
-    elapsedSeconds: Int,
+    uiState: State<ConnectionUiState>,
     animate: Boolean,
     onPing: () -> Unit,
 ) {
@@ -658,7 +687,7 @@ private fun BoxScope.HeroOverlay(
                 )
             }
             if (live) {
-                NoirOdometer(NoirHomeFormat.elapsed(elapsedSeconds), NoirType.mono(14.sp), color = c.text2)
+                NoirOdometer(NoirHomeFormat.elapsed(uiState.value.elapsedSeconds), NoirType.mono(14.sp), color = c.text2)
             }
         }
     }
@@ -934,13 +963,14 @@ private fun LockedNote(note: String) {
 
 @Composable
 private fun SpeedBlock(
-    ui: ConnectionUiState,
+    uiState: State<ConnectionUiState>,
     live: Boolean,
     down: List<Float>,
     up: List<Float>,
     modifier: Modifier,
 ) {
     val c = Noir.colors
+    val ui = uiState.value
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         SpeedCard(
             icon = NoirIcons.Down,
@@ -1269,7 +1299,7 @@ private fun PlanBlock(sub: Subscription, onClick: () -> Unit, modifier: Modifier
 
 @Composable
 private fun ConnectionSheet(
-    ui: ConnectionUiState,
+    uiState: State<ConnectionUiState>,
     info: NetworkInfo,
     active: NoirActiveServer?,
     showConnectionInfo: Boolean,
@@ -1287,6 +1317,7 @@ private fun ConnectionSheet(
     onShowSites: () -> Unit,
 ) {
     val c = Noir.colors
+    val ui = uiState.value
     val state = ui.state
     val live = state == ConnectionState.Connected
     val busy = state == ConnectionState.Connecting || state == ConnectionState.Reconnecting

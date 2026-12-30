@@ -9,6 +9,25 @@ object GeoPayload {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     fun parse(body: String): NetworkInfo {
+        // 3.4.38: Cloudflare trace (key=value) as last geo
+        // fallback: ip= + loc= prove exit IP and country through
+        // the tunnel even when every geo API times out (device
+        // screenshots: exit info not found on a live tunnel).
+        if (!body.trimStart().startsWith("{")) {
+            val fields = body.lineSequence().mapNotNull { line ->
+                val i = line.indexOf('=')
+                if (i <= 0) null else line.substring(0, i).trim() to line.substring(i + 1).trim()
+            }.toMap()
+            val ip = fields["ip"]?.takeIf { it.isNotEmpty() }
+            val loc = fields["loc"]?.uppercase()
+                ?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }
+            require(ip != null || loc != null) { "not a trace body" }
+            return NetworkInfo(
+                ipv4 = ip?.takeUnless { it.contains(':') },
+                ipv6 = ip?.takeIf { it.contains(':') },
+                countryCode = loc,
+            )
+        }
         val obj = json.parseToJsonElement(body).jsonObject
 
         fun JsonObject?.text(key: String): String? {

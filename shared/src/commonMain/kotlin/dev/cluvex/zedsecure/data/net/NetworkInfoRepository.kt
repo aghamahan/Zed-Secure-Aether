@@ -10,6 +10,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@androidx.compose.runtime.Immutable
 data class NetworkInfo(
     val ipv4: String? = null,
     val ipv6: String? = null,
@@ -249,11 +250,13 @@ class NetworkInfoRepository(
         const val IP_API_URL = "https://api.ip.sb/geoip"
         const val IPAPI_CO_URL = "https://ipapi.co/json/"
         const val IPINFO_URL = "https://ipinfo.io/json"
+
+        const val TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace"
         const val DELAY_TEST_URL = "https://www.gstatic.com/generate_204"
 
         const val DELAY_TEST_URL2 = "https://www.google.com/generate_204"
 
-        val GEO_ENDPOINTS: List<String> = listOf(IPWHOIS_URL, IP_API_URL, IPAPI_CO_URL, IPINFO_URL)
+        val GEO_ENDPOINTS: List<String> = listOf(IPWHOIS_URL, IP_API_URL, IPAPI_CO_URL, IPINFO_URL, TRACE_URL)
     }
 }
 

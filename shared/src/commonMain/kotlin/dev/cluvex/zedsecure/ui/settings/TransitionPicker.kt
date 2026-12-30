@@ -79,7 +79,7 @@ fun TransitionPicker(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.mouseDragScroll(row),
         ) {
-            items(ScreenTransition.entries) { style ->
+            items(ScreenTransition.entries, key = { it.name }) { style ->
                 val chosen = style == selected
                 Surface(
                     shape = RoundedCornerShape(16.dp),

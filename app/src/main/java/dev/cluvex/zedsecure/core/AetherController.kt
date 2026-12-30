@@ -59,6 +59,7 @@ class AetherController(
      */
     private val workDirName: String = "aether",
 ) {
+    private val effectiveProfile: AetherProfile = profile
     private val active = AtomicBoolean(false)
     private val established = AtomicBoolean(false)
     @Volatile private var process: Process? = null
@@ -76,6 +77,7 @@ class AetherController(
     private val exitRejectedCount = AtomicInteger(0)
     private val pinMismatchCount = AtomicInteger(0)
     private val bootstrapRefusedCount = AtomicInteger(0)
+    private val registrationTimeoutCount = AtomicInteger(0)
     private val steeringDeadFired = AtomicBoolean(false)
 
     val isRunning: Boolean get() = active.get() && process?.isAlive == true
@@ -89,6 +91,7 @@ class AetherController(
             onStopped("Aether core is missing from this build")
             return false
         }
+        restoreQuarantinedIdentity()
         active.set(true)
         established.set(false)
         return try {
@@ -108,6 +111,7 @@ class AetherController(
         exitRejectedCount.set(0)
         pinMismatchCount.set(0)
         bootstrapRefusedCount.set(0)
+        registrationTimeoutCount.set(0)
         val workDir = EphemeralMode.workDir(context, workDirName)
         val pb = ProcessBuilder(binary.absolutePath)
             .directory(workDir)
@@ -117,7 +121,7 @@ class AetherController(
         pb.environment().keys.removeAll { it.startsWith("AETHER_") }
         pb.environment().putAll(
             RustBrain.aetherEnvironment(
-                profile, workDir, socksPort, httpPort, upstreamSocksPort, handshakeSocksPort,
+                effectiveProfile, workDir, socksPort, httpPort, upstreamSocksPort, handshakeSocksPort,
             ) ?: environment(workDir),
         )
         // 3.4.1 overlay: fragment + GREASE sigalgs must apply even
@@ -132,6 +136,11 @@ class AetherController(
         // 3.4.2 P1: pinning enforced unconditionally, even if a
         // prebuilt native brain omits the key. Log below is truthful.
         pb.environment()["AETHER_TLS_VERIFY"] = "1"
+        // 3.4.44: profile logLevel=warn hid every scan/registration
+        // line, so an 85s cellular hang had zero core output in the
+        // device log. Info lines are sanitized by LogBus.clean in
+        // AppLog before in-app log/logcat. Protocol untouched.
+        pb.environment()["AETHER_LOG_LEVEL"] = "info"
         // 3.4.5: sanitize inherited env; enable Chrome-like TLS
         // knobs the core itself documents (brotli cert compression,
         // ALPS new codepoint, server padding 6000).
@@ -166,7 +175,7 @@ class AetherController(
         // helper tunnel. Enforced here so a prebuilt native brain
         // that predates it cannot silently drop the exit method
         // and fall back to a direct MASQUE exit in IR.
-        val nat64Country = AetherProfile.goolNat64Country(profile)
+        val nat64Country = AetherProfile.goolNat64Country(effectiveProfile)
             ?.takeIf { upstreamSocksPort == null && handshakeSocksPort == null }
         if (nat64Country != null) {
             pb.environment()["AETHER_PROTOCOL"] = AetherProfile.PROTOCOL_GOOL
@@ -190,6 +199,7 @@ class AetherController(
     }
 
     private fun environment(workDir: File): Map<String, String> {
+        val profile = effectiveProfile
         val nat64Country = AetherProfile.goolNat64Country(profile)
             ?.takeIf { upstreamSocksPort == null && handshakeSocksPort == null }
         val env = mutableMapOf(
@@ -305,6 +315,8 @@ class AetherController(
                             pinMismatchCount.incrementAndGet()
                         AetherFailureSignal.Kind.BOOTSTRAP_REFUSED ->
                             bootstrapRefusedCount.incrementAndGet()
+                        AetherFailureSignal.Kind.REGISTRATION_TIMEOUT ->
+                            registrationTimeoutCount.incrementAndGet()
                         null -> 0
                     }
                     if (kind != null &&
@@ -358,10 +370,18 @@ class AetherController(
         val maxAttempts = 1
         var attempt = 1
         var otherUsSeen = 0
+        var dataRetries = 0
+        // 3.4.42: protocol/profile untouched; empty config gets
+        // the honest data-plane gate below (rollback green-dead
+        // proven on device). Exit policy (!IR/country) still
+        // verifies loc fail-closed.
         while (active.get() && mySession == session && attempt <= maxAttempts) {
             val proc = process ?: return
             val deadline = System.currentTimeMillis() + budget
             var restartForState = false
+            var restartForData = false
+            val scanStart = System.currentTimeMillis()
+            var lastProgressLog = 0L
             while (active.get() && mySession == session && proc.isAlive &&
                 System.currentTimeMillis() < deadline
             ) {
@@ -370,7 +390,50 @@ class AetherController(
                     // thread must not establish or fail it.
                     if (mySession != session) return
                     if (state == null) {
-                        if (verifyExitLoc && !exitLocOk()) {
+                        val policy = profile.exitCountry.trim()
+                        // 3.4.42: rollback proved green-dead (HEAD ok,
+                        // trace socks-connect bytes=0, no user data).
+                        // Protocol/profile untouched (ماهان's order);
+                        // honest gate for the empty unlocked profile
+                        // only, before bridge/Connected, holding TUN
+                        // up: TLS trace + bytes>0, with split-stage
+                        // diagnostics (listener/token/process vs
+                        // CONNECT target/IP vs name/DNS).
+                        val emptyUnlocked = policy.isEmpty() && !verifyExitLoc &&
+                            upstreamSocksPort == null && handshakeSocksPort == null &&
+                            profile.protocol == AetherProfile.PROTOCOL_MASQUE &&
+                            profile.transport == AetherProfile.TRANSPORT_H3 &&
+                            !profile.protocolExplicit && profile.endpoint.isBlank() &&
+                            profile.team.isBlank() && workDirName == "aether"
+                        if (emptyUnlocked && !dataPlaneProven(proc, mySession)) {
+                            if (mySession != session || !active.get()) return
+                            // 3.4.43: diff vs working 3.4.27 proved
+                            // core binary/env/profile identical; the
+                            // remaining variables are stored identity/
+                            // endpoint state and network. Quarantine
+                            // the MASQUE identity and relaunch with a
+                            // fresh scan, bounded, TUN held by service.
+                            if (dataRetries < MAX_DATA_RETRIES) {
+                                dataRetries++
+                                Log.w(TAG, "data-plane dead; same-identity fresh-scan relaunch $dataRetries/$MAX_DATA_RETRIES")
+                                generation++
+                                stopProcess()
+                                if (!active.get() || mySession != session) return
+                                runCatching { launch(binary) }.onFailure {
+                                    if (mySession == session) fail(it.message ?: "Aether failed to restart")
+                                    return
+                                }
+                                restartForData = true
+                                break
+                            }
+                            fail(
+                                "Aether tunnel up but data does not pass " +
+                                    "(TLS trace unreadable); holding fail-closed, " +
+                                    "not connecting green-dead",
+                            )
+                            return
+                        }
+                        if ((verifyExitLoc || policy.isNotEmpty()) && !exitLocOk()) {
                             fail(
                                 "Aether exit country check failed; " +
                                     "not connecting with an unverified exit",
@@ -484,11 +547,17 @@ class AetherController(
                     }
                     break
                 }
+                val elapsed = System.currentTimeMillis() - scanStart
+                if (elapsed - lastProgressLog >= 10_000) {
+                    lastProgressLog = elapsed
+                    Log.i(TAG, "scan/registration waiting elapsedSec=${elapsed / 1000} budgetSec=${budget / 1000} processAlive=${proc.isAlive} generation=$generation")
+                }
                 Thread.sleep(1_000)
             }
+            if (restartForData) continue
             if (!restartForState) break
             if (mySession != session) return
-            attempt++
+            if (restartForState) attempt++
             Log.i(TAG, "restarting Aether for US state $state (try $attempt/$maxAttempts)")
             Thread.sleep(1_000) // bounded backoff between state retries
             generation++
@@ -501,6 +570,53 @@ class AetherController(
         }
         if (active.get() && mySession == session && !established.get()) {
             fail(lastError ?: "Aether could not find a working WARP endpoint")
+        }
+    }
+
+    private fun dataPlaneProven(proc: Process, mySession: Int): Boolean {
+        repeat(2) { i ->
+            if (!active.get() || mySession != session) return false
+            Log.i(
+                TAG,
+                "data-plane probe ${i + 1}/2 processAlive=${proc.isAlive} " +
+                    "generation=$generation socksPort=$socksPort",
+            )
+            val trace = TunnelReadiness.exitTrace(socksPort, timeoutMs = 8_000)
+            if (trace != null && trace.bytes > 0) {
+                Log.i(TAG, "data-plane proven bytes=${trace.bytes} loc=${trace.loc}")
+                trace.loc?.let { VpnManager.onExitCountry(it) }
+                return true
+            }
+            // Split the death: IP CONNECT skips core DNS; name
+            // CONNECT to the HEAD host retests listener/token/
+            // process at this exact moment.
+            val ipOk = TunnelReadiness.connectOnly(socksPort, "1.1.1.1", 443)
+            val nameOk = TunnelReadiness.connectOnly(socksPort, "cp.cloudflare.com", 80)
+            Log.w(
+                TAG,
+                "data-plane dead: traceBytes=${trace?.bytes ?: 0} " +
+                    "connectIp443=$ipOk connectName80=$nameOk " +
+                    "processAlive=${proc.isAlive}",
+            )
+            if (i == 0 && active.get() && mySession == session) Thread.sleep(2_000)
+        }
+        return false
+    }
+
+    /**
+     * 3.4.44: 3.4.43 quarantine forced fresh MASQUE registration
+     * on cellular and established never came (85s hang, device
+     * log). Healthy builds never touched identity. Restore the
+     * newest quarantined identity over any partial fresh one.
+     */
+    private fun restoreQuarantinedIdentity() {
+        val dir = EphemeralMode.workDir(context, workDirName)
+        for (name in listOf("aether-masque.toml", "aether.toml")) {
+            val dead = dir.listFiles { f -> f.name.startsWith("$name.dead-") }
+                ?.maxByOrNull { it.lastModified() } ?: continue
+            val cur = File(dir, name)
+            if (cur.exists()) cur.delete()
+            Log.w(TAG, "restore quarantined identity ${dead.name} -> $name renamed=${dead.renameTo(cur)}")
         }
     }
 
@@ -526,8 +642,36 @@ class AetherController(
         if (established.compareAndSet(false, true)) {
             Log.i(TAG, "tunnel established session=$session generation=$generation")
             onEstablished(socksPort)
+            learnedEndpoint?.let { ep -> runCatching { onQuality?.invoke(ep, 0.0, 0L) } }
             startQualityProbe()
+            reportExitCountry()
         }
+    }
+
+    /**
+     * 3.4.38 (device screenshots): Iran Aether established but no
+     * flag/IP/location -- the geo probe through the front DNS
+     * failed and nothing ever told VpnManager the exit country
+     * (only Psiphon onRegion did). Read loc from the core tunnel
+     * trace (in-tunnel TLS, same probe exitLocOk trusts) with
+     * bounded retries and report it; unknown stays unknown, no
+     * guessed flag, never a direct query.
+     */
+    private fun reportExitCountry() {
+        val gen = generation
+        val mySession = session
+        Thread({
+            repeat(3) { i ->
+                if (!active.get() || gen != generation || mySession != session) return@Thread
+                val loc = TunnelReadiness.exitLoc(socksPort)
+                if (loc != null) {
+                    Log.i(TAG, "exit loc $loc reported from tunnel trace")
+                    VpnManager.onExitCountry(loc)
+                    return@Thread
+                }
+                if (i < 2) Thread.sleep(2_000)
+            }
+        }, "aether-exit-loc").apply { isDaemon = true }.start()
     }
 
     /**
@@ -603,6 +747,7 @@ class AetherController(
 
     private fun stopProcess() {
         val proc = process ?: return
+        Log.w(TAG, "stopProcess SIGTERM generation=$generation session=$session established=${established.get()}")
         process = null
         runCatching {
             proc.destroy()
@@ -613,6 +758,7 @@ class AetherController(
     private companion object {
         const val TAG = "Aether"
         const val MAX_TRACE_PROBES = 3
+        const val MAX_DATA_RETRIES = 2
         const val TRACE_PROBE_CAP_MS = 25_000L
         const val QUALITY_PROBES = 10
         const val QUALITY_CAP_MS = 30_000L

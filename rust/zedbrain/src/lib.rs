@@ -337,12 +337,45 @@ pub extern "system" fn Java_dev_cluvex_zedsecure_platform_RustBrainBridge_brainC
     input: JString,
 ) -> JString {
     unsafe {
-        let op = match jni_read_string(env, op) {
-            Some(o) => o,
-            None => return std::ptr::null_mut(),
+        // Coexistence (3.4.35): borrow the JNI UTF-8 buffers for the
+        // whole dispatch instead of copying op+input into owned
+        // Strings on every crossing. Lossy copy only when the
+        // buffer is not valid UTF-8 (modified UTF-8 edge cases).
+        if env.is_null() || op.is_null() {
+            return std::ptr::null_mut();
+        }
+        let get_chars: extern "system" fn(JNIEnv, JString, *mut u8) -> *const c_char =
+            std::mem::transmute(jni_fn(env, 169));
+        let release_chars: extern "system" fn(JNIEnv, JString, *const c_char) =
+            std::mem::transmute(jni_fn(env, 170));
+        let op_chars = get_chars(env, op, std::ptr::null_mut());
+        if op_chars.is_null() {
+            return std::ptr::null_mut();
+        }
+        let in_chars = if input.is_null() {
+            std::ptr::null()
+        } else {
+            get_chars(env, input, std::ptr::null_mut())
         };
-        let input = jni_read_string(env, input).unwrap_or_default();
-        jni_return_string(env, brain::brain_call(&op, &input))
+        let op_cow = CStr::from_ptr(op_chars).to_string_lossy();
+        let in_cow = if in_chars.is_null() {
+            std::borrow::Cow::Borrowed("")
+        } else {
+            CStr::from_ptr(in_chars).to_string_lossy()
+        };
+        // Coexistence/safety (3.4.36): a Rust panic must never unwind
+        // across JNI or kill the process; it becomes null, and every
+        // caller treats null as fail-closed / neutral.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            brain::brain_call(&op_cow, &in_cow)
+        }))
+        .ok()
+        .flatten();
+        release_chars(env, op, op_chars);
+        if !in_chars.is_null() {
+            release_chars(env, input, in_chars);
+        }
+        jni_return_string(env, result)
     }
 }
 

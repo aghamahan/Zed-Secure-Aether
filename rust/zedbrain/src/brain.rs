@@ -60,9 +60,12 @@ pub fn engine_kind(input: &str) -> String {
 pub fn proxy_only(input: &str) -> String {
     let m = parse_kv(input);
     let kind = m.get("kind").map(|s| s.as_str()).unwrap_or("");
+    // Exact Kotlin mirror (StartPlanner PROXY_ENGINES + xray).
+    // sing_box/sni_spoof/openconnect/cross_chain must NOT be
+    // proxy-only: that path skips the Private-DNS gate and then
+    // resets to TUN, which could let manual DoT bypass the tunnel.
     let proxy_engines = [
-        "xray", "sing_box", "psiphon", "geph", "aether", "dns_tunnel", "master_dns", "tor", "ssh",
-        "sni_spoof", "openconnect", "cross_chain",
+        "xray", "psiphon", "geph", "aether", "dns_tunnel", "master_dns", "tor", "ssh",
     ];
     let yes = flag(&m, "allowProxyOnly")
         && m.get("runMode").map(|s| s.as_str()) == Some("ProxyOnly")
@@ -995,6 +998,22 @@ mod tests {
         assert_eq!(proxy_only("allowProxyOnly=0\nrunMode=ProxyOnly\nkind=xray"), "0");
         assert_eq!(proxy_only("allowProxyOnly=1\nrunMode=ProxyOnly\nkind=ikev2"), "0");
         assert_eq!(proxy_only("allowProxyOnly=1\nrunMode=ProxyOnly\nkind=geph"), "1");
+        // 3.4.36: exact Kotlin set; these four are never proxy-only
+        // (Private-DNS gate must not be skipped for them).
+        for kind in ["sing_box", "sni_spoof", "openconnect", "cross_chain", "ikev2", "خراب", ""] {
+            assert_eq!(
+                proxy_only(&format!("allowProxyOnly=1\nrunMode=ProxyOnly\nkind={kind}")),
+                "0",
+                "kind={kind}"
+            );
+        }
+        for kind in ["xray", "psiphon", "aether", "dns_tunnel", "master_dns", "tor", "ssh"] {
+            assert_eq!(
+                proxy_only(&format!("allowProxyOnly=1\nrunMode=ProxyOnly\nkind={kind}")),
+                "1",
+                "kind={kind}"
+            );
+        }
     }
 
     #[test]
