@@ -8,6 +8,11 @@ import java.net.Socket
 import javax.net.ssl.SSLSocketFactory
 
 object TunnelReadiness {
+    private val networkEpoch = java.util.concurrent.atomic.AtomicLong(0)
+    fun noteNetworkChanged() { networkEpoch.incrementAndGet() }
+    data class Evidence(val bytes: Int, val dnsOk: Boolean, val generation: Int, val currentGeneration: Int, val epoch: Long, val currentEpoch: Long)
+    fun accepts(e: Evidence): Boolean = e.bytes > 0 && e.dnsOk && e.generation == e.currentGeneration && e.epoch == e.currentEpoch
+
     private const val TAG = "TunnelReadiness"
 
     private const val PROBE_HOST = "cp.cloudflare.com"
@@ -23,9 +28,19 @@ object TunnelReadiness {
 
         attempts: Int = 1,
         quiet: Boolean = false,
+        credentials: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.Credentials? = null,
     ): Boolean {
+        val generation = dev.cluvex.zedsecure.core.VpnManager.status.value.sessionId
+        val epoch = networkEpoch.get()
         repeat(attempts) { i ->
-            if (attempt(socksPort, timeoutMs, host, port, quiet)) return true
+            val uidBefore = runCatching { android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid()) }.getOrDefault(-1L)
+            val probeBytes = attemptBytes(socksPort, timeoutMs, host, port, quiet, credentials)
+            val uidAfter = runCatching { android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid()) }.getOrDefault(-1L)
+            val tunBytes = if (uidBefore >= 0 && uidAfter > uidBefore) (uidAfter - uidBefore).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() else 0
+            val bytes = minOf(probeBytes, tunBytes)
+            val dnsOk = bytes > 0 && dnsViaSocks(socksPort, timeoutMs, credentials)
+            val evidence = Evidence(bytes, dnsOk, generation, dev.cluvex.zedsecure.core.VpnManager.status.value.sessionId, epoch, networkEpoch.get())
+            if (accepts(evidence)) return true
             if (i < attempts - 1) Thread.sleep(700)
         }
         return false
@@ -38,8 +53,12 @@ object TunnelReadiness {
      * preference (colo city, not a guaranteed IP location).
      */
     /** Exit country (loc) of the finished tunnel from the trace endpoint. */
-    fun exitLoc(socksPort: Int, timeoutMs: Int = 10_000): String? =
-        traceFields(socksPort, timeoutMs)?.first?.get("loc")?.uppercase()?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }
+    fun exitLoc(
+        socksPort: Int,
+        timeoutMs: Int = 10_000,
+        credentials: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.Credentials? = null,
+    ): String? =
+        traceFields(socksPort, timeoutMs, credentials = credentials)?.first?.get("loc")?.uppercase()?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }
 
     fun exitColo(socksPort: Int, timeoutMs: Int = 10_000): String? {
         val trace = exitTrace(socksPort, timeoutMs) ?: return null
@@ -54,8 +73,13 @@ object TunnelReadiness {
      * both for a closed probe and for a non-US exit, so the state
      * logic could not tell "re-probe" from "reject fail-closed".
      */
-    fun exitTrace(socksPort: Int, timeoutMs: Int = 10_000, host: String = "www.cloudflare.com"): ExitTrace? {
-        val (fields, bytes) = traceFields(socksPort, timeoutMs, host) ?: return null
+    fun exitTrace(
+        socksPort: Int,
+        timeoutMs: Int = 10_000,
+        host: String = "www.cloudflare.com",
+        credentials: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.Credentials? = null,
+    ): ExitTrace? {
+        val (fields, bytes) = traceFields(socksPort, timeoutMs, host, credentials) ?: return null
         // Strict parse (kain 3.4.18): loc is exactly two letters,
         // colo exactly three; anything missing/malformed is a
         // closed probe, never an accepted unknown exit. loc and
@@ -70,7 +94,12 @@ object TunnelReadiness {
         )
     }
 
-    private fun traceFields(socksPort: Int, timeoutMs: Int, host: String = "www.cloudflare.com"): Pair<Map<String, String>, Int>? {
+    private fun traceFields(
+        socksPort: Int,
+        timeoutMs: Int,
+        host: String = "www.cloudflare.com",
+        credentials: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.Credentials? = null,
+    ): Pair<Map<String, String>, Int>? {
         // 3.4.40 stage instrumentation: which layer dies is in the
         // log (socks-connect / tls-handshake / http-read + bytes),
         // so a dead plane is separated from DNS/front/TUN layers.
@@ -86,7 +115,7 @@ object TunnelReadiness {
             // 3.4.2 P2: authenticated HTTPS probe; plain HTTP trace
             // could be forged by an on-path after the exit, which
             // would defeat the !IR gate that trusts loc.
-            if (!socks5Connect(out, input, host, 443) { stage = it }) return@runCatching null
+            if (!socks5Connect(out, input, host, 443, credentials) { stage = it }) return@runCatching null
             stage = "tls-handshake"
             val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                 .createSocket(socket, host, 443, true) as javax.net.ssl.SSLSocket
@@ -124,14 +153,20 @@ object TunnelReadiness {
      * from target/DNS/data-plane death (socks-connect-target).
      * IP literal skips core-side DNS entirely.
      */
-    fun connectOnly(socksPort: Int, host: String, port: Int, timeoutMs: Int = 8_000): Boolean {
+    fun connectOnly(
+        socksPort: Int,
+        host: String,
+        port: Int,
+        timeoutMs: Int = 8_000,
+        credentials: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.Credentials? = null,
+    ): Boolean {
         var stage = "socks-handshake"
         return runCatching {
             Socket().use { socket ->
                 socket.tcpNoDelay = true
                 socket.connect(InetSocketAddress("127.0.0.1", socksPort), 5_000)
                 socket.soTimeout = timeoutMs
-                val ok = socks5Connect(socket.getOutputStream(), socket.getInputStream(), host, port) { stage = it }
+                val ok = socks5Connect(socket.getOutputStream(), socket.getInputStream(), host, port, credentials) { stage = it }
                 Log.i(TAG, "connect-only $host:$port ok=$ok stage=$stage")
                 ok
             }
@@ -141,35 +176,71 @@ object TunnelReadiness {
         }
     }
 
-    private fun attempt(
+    private fun dnsViaSocks(
+        socksPort: Int,
+        timeoutMs: Int,
+        credentials: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.Credentials? = null,
+    ): Boolean = runCatching {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress("127.0.0.1", socksPort), 5_000)
+            socket.soTimeout = timeoutMs.coerceAtMost(10_000)
+            val out = socket.getOutputStream(); val input = socket.getInputStream()
+            if (!socks5Connect(out, input, "1.1.1.1", 53, credentials)) return@runCatching false
+            val q = byteArrayOf(0x12,0x34,0x01,0x00,0x00,0x01,0x00,0x00,0x00,0x00,0x00,0x00,7)+
+                "example".toByteArray()+byteArrayOf(3)+"com".toByteArray()+byteArrayOf(0,0,1,0,1)
+            out.write(byteArrayOf((q.size shr 8).toByte(), q.size.toByte())); out.write(q); out.flush()
+            val lenBytes = input.readExactly(2) ?: return@runCatching false
+            val len = ((lenBytes[0].toInt() and 0xff) shl 8) or (lenBytes[1].toInt() and 0xff)
+            if (len < 12) return@runCatching false
+            val resp = input.readExactly(len) ?: return@runCatching false
+            resp[0] == 0x12.toByte() && resp[1] == 0x34.toByte() && (resp[3].toInt() and 0x0f) == 0
+        }
+    }.getOrDefault(false)
+
+    private fun attemptBytes(
         socksPort: Int,
         timeoutMs: Int,
         host: String,
         port: Int,
         quiet: Boolean = false,
-    ): Boolean = runCatching {
+        credentials: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.Credentials? = null,
+    ): Int = runCatching {
         Socket().use { socket ->
             socket.tcpNoDelay = true
             socket.connect(InetSocketAddress("127.0.0.1", socksPort), 5_000)
             socket.soTimeout = timeoutMs
             val out = socket.getOutputStream()
             val input = socket.getInputStream()
-            if (!socks5Connect(out, input, host, port)) return@runCatching false
+            if (!socks5Connect(out, input, host, port, credentials)) return@runCatching 0
 
             out.write(
                 ("HEAD / HTTP/1.1\r\nHost: $host\r\nUser-Agent: ZedSecure\r\nConnection: close\r\n\r\n")
                     .toByteArray(),
             )
             out.flush()
-            input.read() >= 0
+            val buf = ByteArray(4096)
+            val n = input.read(buf)
+            if (n > 0) n else 0
         }
     }.getOrElse {
         if (!quiet) Log.w(TAG, "readiness probe via 127.0.0.1:$socksPort failed: ${it.message}")
-        false
+        0
     }
 
-    private fun socks5Connect(out: OutputStream, input: InputStream, host: String, port: Int, onStage: (String) -> Unit = {}): Boolean {
-        val credentials = dev.cluvex.zedsecure.domain.config.LocalProxyAuth.current
+    private fun socks5Connect(
+        out: OutputStream,
+        input: InputStream,
+        host: String,
+        port: Int,
+        credentialsOverride: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.Credentials? = null,
+        onStage: (String) -> Unit = {},
+    ): Boolean {
+        // 3.4.48: race cores each own a token; probes must use
+        // that core's token, not the session token (3.4.47 race
+        // probes authenticated with the wrong token and no
+        // Aether mode could prove readiness).
+        val credentials = credentialsOverride
+            ?: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.current
         out.write(if (credentials != null) byteArrayOf(0x05, 0x02, 0x00, 0x02) else byteArrayOf(0x05, 0x01, 0x00))
         out.flush()
         val greeting = input.readExactly(2) ?: return false

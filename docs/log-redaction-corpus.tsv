@@ -1,0 +1,55 @@
+hello world	hello world
+token=abc123	token=•••
+password=abc123	password=•••
+passwd: abc123	passwd: •••
+pre_shared_key=abc123	pre_shared_key=•••
+presharedkey=abc123	presharedkey=•••
+psk=abc123	psk=•••
+secret=abc123	secret=•••
+api_key=abc123	api_key=•••
+apikey=abc123	apikey=•••
+authorization=abc123	authorization=•••
+Authorization: Bearer abc123	Authorization: ••• •••
+bearer abc123 rest	bearer ••• rest
+android-id=abc123	android-id=•••
+android_id=abc123	android_id=•••
+aid=abc123	aid=•••
+imei=123456	imei=•••
+meid=123456	meid=•••
+mac=aa-bb-cc	mac=•••
+ssid=HomeNet	ssid=•••
+device_id=abc123	device_id=•••
+session_id=abc123	session_id=•••
+cookie=abc123	cookie=•••
+private_key=abc123	private_key=•••
+client_secret=abc123	client_secret=•••
+access_token=abc123	access_token=•••
+exit 8.8.8.8 ok	exit ••• ok
+local 127.0.0.1 ok	local 127.0.0.1 ok
+lan 192.168.1.1 ok	lan 192.168.1.1 ok
+addr 2001:db8::1 end	addr ••• end
+addr fe80::1 end	addr fe80::1 end
+full 2001:0db8:85a3:0000:0000:8a2e:0370:7334 end	full ••• end
+mapped ::ffff:8.8.8.8 end	mapped ::ffff:••• end
+id 123e4567-e89b-12d3-a456-426614174000 end	id ••• end
+see https://example.com/x?a=1 end	see https://example.com/x?••• end
+see https://example.com/path end	see https://example.com/path end
+https://user:pass@example.com/x	https://•••
+vless://abc@example.com:443?x=1	vless://•••
+vmess://abc123	vmess://•••
+trojan://abc@example.com	trojan://•••
+ss://abc@example.com	ss://•••
+ssh://user:pass@example.com	ssh://•••
+Homepage: https://example.com/hp/abc123	Homepage: https://•••
+token expired	token expired
+AETHER_TLS_VERIFY=1	AETHER_TLS_VERIFY=1
+password hunter2 ok	password ••• ok
+api-key hunter2 ok	api-key ••• ok
+authorization hunter2 ok	authorization ••• ok
+my_token_here=abc123	my_token_here=•••
+"access_token":"abc123"	"access_token":"•••
+ERROR token=abc from 8.8.8.8	ERROR token=••• from •••
+time 12:34:56 ok	time 12:34:56 ok
+wg://abc123	wg://•••
+hysteria2://pass@example.com	hysteria2://•••
+socks5://127.0.0.1:1080	socks5://127.0.0.1:1080

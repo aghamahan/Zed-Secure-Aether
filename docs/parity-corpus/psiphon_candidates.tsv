@@ -1,0 +1,7 @@
+	candidates=
+junk	candidates=
+key=value	candidates=
+KEY=VALUE 	candidates=
+a=İ\nb=é	candidates=
+n=-1	candidates=
+n=99999999999999999999	candidates=

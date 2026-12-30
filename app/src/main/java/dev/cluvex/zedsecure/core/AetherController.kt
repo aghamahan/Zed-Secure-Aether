@@ -58,6 +58,8 @@ class AetherController(
      * keeps "aether" and its saved identity.
      */
     private val workDirName: String = "aether",
+    /** 3.4.48 race: per-core token; null = session token. */
+    private val localAuthOverride: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.Credentials? = null,
 ) {
     private val effectiveProfile: AetherProfile = profile
     private val active = AtomicBoolean(false)
@@ -157,7 +159,7 @@ class AetherController(
         // 3.4.23: local SOCKS requires the per-session token; the
         // core refuses to start without it. The HTTP proxy listener
         // has no internal consumer, so it is not opened at all.
-        val localAuth = dev.cluvex.zedsecure.domain.config.LocalProxyAuth.requireCurrent()
+        val localAuth = localAuthOverride ?: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.requireCurrent()
         pb.environment()["AETHER_LOCAL_PROXY_USER"] = localAuth.user
         pb.environment()["AETHER_LOCAL_PROXY_PASS"] = localAuth.pass
         pb.environment().remove("AETHER_HTTP_PROXY")
@@ -319,8 +321,18 @@ class AetherController(
                             registrationTimeoutCount.incrementAndGet()
                         null -> 0
                     }
+                    // 3.4.49: only a single explicit NAT64
+                    // country (US/NL/GB/FI, no race token, no
+                    // helper/upstream) gets the core's full
+                    // registration retries; "!IR" race cores
+                    // keep the fast two-timeout exit.
+                    val singleNat64Country = localAuthOverride == null &&
+                        upstreamSocksPort == null && handshakeSocksPort == null &&
+                        AetherProfile.goolNat64Country(profile) != null
                     if (kind != null &&
-                        count >= AetherFailureSignal.threshold(kind, verifyExitLoc)
+                        count >= AetherFailureSignal.threshold(
+                            kind, verifyExitLoc, singleNat64Country,
+                        )
                     ) {
                         if (kind == AetherFailureSignal.Kind.BOOTSTRAP_REFUSED &&
                             handshakeSocksPort != null && onSteeringDead != null
@@ -385,7 +397,17 @@ class AetherController(
             while (active.get() && mySession == session && proc.isAlive &&
                 System.currentTimeMillis() < deadline
             ) {
-                if (TunnelReadiness.verify(socksPort, timeoutMs = 8_000, quiet = true)) {
+                // 3.4.50: empty/any-country log proved MASQUE
+                // validated + IR exit + SOCKS listening, yet
+                // verify() (HEAD+DNS+UID bytes) never passed.
+                // TLS trace with bytes>0 is stronger data proof
+                // for the empty profile only; country paths
+                // keep verify()+loc fail-closed unchanged.
+                val emptyPolicy = profile.exitCountry.isBlank() && !verifyExitLoc
+                val ready = TunnelReadiness.verify(socksPort, timeoutMs = 8_000, quiet = true, credentials = localAuthOverride) ||
+                    (emptyPolicy && TunnelReadiness.exitTrace(socksPort, timeoutMs = 8_000, credentials = localAuthOverride)
+                        ?.let { it.bytes > 0 } == true)
+                if (ready) {
                     // A newer start() owns the tunnel now; this
                     // thread must not establish or fail it.
                     if (mySession != session) return
@@ -454,7 +476,7 @@ class AetherController(
                     // loc decision passes; probe retries never
                     // pass user traffic on an unverified exit.
                     val traceDeadline = System.currentTimeMillis() + TRACE_PROBE_CAP_MS
-                    var trace = TunnelReadiness.exitTrace(socksPort)
+                    var trace = TunnelReadiness.exitTrace(socksPort, credentials = localAuthOverride)
                     var probeTries = 1
                     while (trace?.loc == null && probeTries < MAX_TRACE_PROBES &&
                         System.currentTimeMillis() < traceDeadline &&
@@ -466,7 +488,7 @@ class AetherController(
                                 "re-probing same tunnel, not restarting",
                         )
                         Thread.sleep(2_000)
-                        trace = TunnelReadiness.exitTrace(socksPort)
+                        trace = TunnelReadiness.exitTrace(socksPort, credentials = localAuthOverride)
                         probeTries++
                     }
                     if (mySession != session) return
@@ -581,7 +603,7 @@ class AetherController(
                 "data-plane probe ${i + 1}/2 processAlive=${proc.isAlive} " +
                     "generation=$generation socksPort=$socksPort",
             )
-            val trace = TunnelReadiness.exitTrace(socksPort, timeoutMs = 8_000)
+            val trace = TunnelReadiness.exitTrace(socksPort, timeoutMs = 8_000, credentials = localAuthOverride)
             if (trace != null && trace.bytes > 0) {
                 Log.i(TAG, "data-plane proven bytes=${trace.bytes} loc=${trace.loc}")
                 trace.loc?.let { VpnManager.onExitCountry(it) }
@@ -590,8 +612,8 @@ class AetherController(
             // Split the death: IP CONNECT skips core DNS; name
             // CONNECT to the HEAD host retests listener/token/
             // process at this exact moment.
-            val ipOk = TunnelReadiness.connectOnly(socksPort, "1.1.1.1", 443)
-            val nameOk = TunnelReadiness.connectOnly(socksPort, "cp.cloudflare.com", 80)
+            val ipOk = TunnelReadiness.connectOnly(socksPort, "1.1.1.1", 443, credentials = localAuthOverride)
+            val nameOk = TunnelReadiness.connectOnly(socksPort, "cp.cloudflare.com", 80, credentials = localAuthOverride)
             Log.w(
                 TAG,
                 "data-plane dead: traceBytes=${trace?.bytes ?: 0} " +
@@ -623,7 +645,7 @@ class AetherController(
     private fun exitLocOk(): Boolean {
         val policy = profile.exitCountry.trim().uppercase()
         repeat(3) { i ->
-            val loc = TunnelReadiness.exitLoc(socksPort)
+            val loc = TunnelReadiness.exitLoc(socksPort, credentials = localAuthOverride)
             Log.i(TAG, "exit loc ${loc ?: "?"} (policy $policy, unsteered fallback)")
             val ok = when {
                 loc == null -> false
@@ -663,7 +685,7 @@ class AetherController(
         Thread({
             repeat(3) { i ->
                 if (!active.get() || gen != generation || mySession != session) return@Thread
-                val loc = TunnelReadiness.exitLoc(socksPort)
+                val loc = TunnelReadiness.exitLoc(socksPort, credentials = localAuthOverride)
                 if (loc != null) {
                     Log.i(TAG, "exit loc $loc reported from tunnel trace")
                     VpnManager.onExitCountry(loc)
@@ -694,7 +716,7 @@ class AetherController(
                 if (!active.get() || gen != generation || mySession != session) return@Thread
                 if (System.currentTimeMillis() > deadline) return@Thread
                 val t0 = System.currentTimeMillis()
-                val ok = TunnelReadiness.verify(socksPort, timeoutMs = 2_000, quiet = true)
+                val ok = TunnelReadiness.verify(socksPort, timeoutMs = 2_000, quiet = true, credentials = localAuthOverride)
                 if (ok) rtts += System.currentTimeMillis() - t0 else failures++
                 if (i < QUALITY_PROBES - 1) Thread.sleep(200)
             }

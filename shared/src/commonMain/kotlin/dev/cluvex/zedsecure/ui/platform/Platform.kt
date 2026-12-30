@@ -102,6 +102,8 @@ interface Platform {
 
     fun hasRoot(): Boolean = false
 
+    fun sensitiveActionAllowed(action: String): Boolean = true
+
     val tunnelTester: dev.cluvex.zedsecure.scan.TunnelTester? get() = null
 
     fun systemDnsServers(): List<String> = emptyList()

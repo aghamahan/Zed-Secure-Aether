@@ -1,0 +1,7 @@
+	removed=0
+junk	removed=0
+key=value	removed=0
+KEY=VALUE 	removed=0
+a=İ\nb=é	removed=0
+n=-1	removed=0
+n=99999999999999999999	removed=0

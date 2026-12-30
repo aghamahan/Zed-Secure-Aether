@@ -40,6 +40,8 @@ android {
                 storePassword = keystoreProperties["storePassword"] as String
                 keyAlias = keystoreProperties["keyAlias"] as String
                 keyPassword = keystoreProperties["keyPassword"] as String
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }

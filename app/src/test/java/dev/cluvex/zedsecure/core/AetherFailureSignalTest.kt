@@ -61,6 +61,14 @@ class AetherFailureSignalTest {
             ),
         )
         assertEquals(2, AetherFailureSignal.threshold(AetherFailureSignal.Kind.REGISTRATION_TIMEOUT, true))
+        // 3.4.49: single explicit NAT64 country keeps core retries.
+        assertEquals(
+            99,
+            AetherFailureSignal.threshold(
+                AetherFailureSignal.Kind.REGISTRATION_TIMEOUT, true,
+                singleNat64Country = true,
+            ),
+        )
     }
 
     @Test fun ordinaryLinesIgnored() {

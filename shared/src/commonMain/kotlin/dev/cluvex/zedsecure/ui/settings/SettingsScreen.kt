@@ -1825,12 +1825,13 @@ private fun SettingsBackupGroup(s: AppSettings, onUpdate: ((AppSettings) -> AppS
             SettingsActionRow(
                 title = stringResource(Res.string.backup_all_title),
                 summary = stringResource(Res.string.backup_all_sum),
-                onClick = { askExportPassword = true },
+                onClick = { if (platform.sensitiveActionAllowed("backup-export")) askExportPassword = true else platform.toast(invalid) },
             )
             SettingsActionRow(
                 title = stringResource(Res.string.backup_restore_title),
                 summary = stringResource(Res.string.backup_restore_sum),
                 onClick = {
+                    if (!platform.sensitiveActionAllowed("backup-restore")) { platform.toast(invalid); return@SettingsActionRow }
                     scope.launch {
                         val pick = platform.pickFileBytes() ?: return@launch
                         val text = pick.bytes.decodeToString()
@@ -1866,6 +1867,7 @@ private fun SettingsBackupGroup(s: AppSettings, onUpdate: ((AppSettings) -> AppS
             title = stringResource(Res.string.settings_export),
             summary = stringResource(Res.string.settings_export_sum),
             onClick = {
+                if (!platform.sensitiveActionAllowed("settings-export")) { platform.toast(invalid); return@SettingsActionRow }
                 platform.saveFile(
                     dev.cluvex.zedsecure.domain.model.SettingsBackup.FILE_NAME,
                     "application/json",
@@ -1877,6 +1879,7 @@ private fun SettingsBackupGroup(s: AppSettings, onUpdate: ((AppSettings) -> AppS
             title = stringResource(Res.string.settings_import),
             summary = stringResource(Res.string.settings_import_sum),
             onClick = {
+                if (!platform.sensitiveActionAllowed("settings-import")) { platform.toast(invalid); return@SettingsActionRow }
                 scope.launch {
                     val pick = platform.pickFileBytes() ?: return@launch
                     val restored = dev.cluvex.zedsecure.domain.model.SettingsBackup.read(pick.bytes.decodeToString())

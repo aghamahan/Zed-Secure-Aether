@@ -16,9 +16,9 @@ import java.security.MessageDigest
  * not claimed; see SECURITY.md.
  */
 object SecurityGuard {
-    /** SHA-256 of the release signing certificate (3.3.9/3.4.0). */
+    /** SHA-256 of the current release signing certificate (3.4.47+). */
     const val EXPECTED_CERT_SHA256 =
-        "8811363b29975bd3ddb4591e2428d4c422d2c225db2a1798974337409ca2b94d"
+        "12e2ae4d3afc7cb4db753305a1b459fe13424170be5c45f508551f164d79d925"
     // Play distribution certificate (UpdateChecker.PlayStore); a Play-signed
     // build must not read as tampered forever.
     const val PLAY_CERT_SHA256 =
@@ -82,4 +82,9 @@ object SecurityGuard {
 
     /** Sensitive features are off on an unsafe device. */
     fun sensitiveFeaturesAllowed(context: Context): Boolean = !check(context).unsafe
+
+    fun requireSensitive(context: Context, action: String) {
+        val report = check(context)
+        if (report.unsafe) throw IllegalStateException("sensitive action blocked on unsafe device: $action")
+    }
 }

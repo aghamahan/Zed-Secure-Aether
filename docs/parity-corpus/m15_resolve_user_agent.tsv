@@ -1,0 +1,7 @@
+	userAgent=
+junk	userAgent=
+key=value	userAgent=
+KEY=VALUE 	userAgent=
+a=İ\nb=é	userAgent=
+n=-1	userAgent=
+n=99999999999999999999	userAgent=

@@ -1,0 +1,7 @@
+	decision=SURFACE_ERROR
+junk	decision=SURFACE_ERROR
+key=value	decision=SURFACE_ERROR
+KEY=VALUE 	decision=SURFACE_ERROR
+a=İ\nb=é	decision=SURFACE_ERROR
+n=-1	decision=SURFACE_ERROR
+n=99999999999999999999	decision=SURFACE_ERROR

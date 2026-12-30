@@ -24,7 +24,11 @@ object AetherFailureSignal {
      * [directRelaunch] is the unsteered fallback after steering
      * failed: its exit country cannot change between retries.
      */
-    fun threshold(kind: Kind, directRelaunch: Boolean): Int = when (kind) {
+    fun threshold(
+        kind: Kind,
+        directRelaunch: Boolean,
+        singleNat64Country: Boolean = false,
+    ): Int = when (kind) {
         Kind.EXIT_REJECTED -> if (directRelaunch) 1 else 2
         Kind.PIN_MISMATCH -> 3
         Kind.BOOTSTRAP_REFUSED -> 2
@@ -33,7 +37,14 @@ object AetherFailureSignal {
         // (20s each, upstream proxy silent); two timeouts are
         // terminal for this NAT64 country, rotate instead of
         // waiting out all core retries. Never fall back to IR.
-        Kind.REGISTRATION_TIMEOUT -> 2
+        // 3.4.49 (device log, explicit US): rotation exists only
+        // for "!IR"; killing a single explicit NAT64 country at
+        // two timeouts left it fail-closed with no next attempt
+        // even though MASQUE was validated and the core still
+        // had registration retries and probe budget. A single
+        // explicit country therefore lets the core's own
+        // retries/budget govern; race cores keep threshold 2.
+        Kind.REGISTRATION_TIMEOUT -> if (singleNat64Country) 99 else 2
     }
 
     fun classify(line: String): Kind? = when {

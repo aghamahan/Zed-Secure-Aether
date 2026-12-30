@@ -74,7 +74,7 @@ object SingBoxConfigs {
         val given = SingBoxJson.parse(json) as? JsonObject
             ?: throw IllegalArgumentException("the sing-box config is not a JSON object")
         val localPort = openLocalPort(given)
-        val root = ImportedListeners.singBox(given)
+        val root = ConfigSanitizer.singBox(given)
         val inbounds = inboundsOf(root)
 
         val hasTun = inbounds.any { it.string("type") == "tun" }
@@ -137,7 +137,7 @@ object SingBoxConfigs {
         val given = SingBoxJson.parse(json) as? JsonObject
             ?: throw IllegalArgumentException("the sing-box config is not a JSON object")
         val localPort = openLocalPort(given)
-        val root = ImportedListeners.singBox(given)
+        val root = ConfigSanitizer.singBox(given)
         val inbounds = inboundsOf(root).filter { it.string("type") != "tun" }
         val newInbounds = buildJsonArray {
             inbounds.forEach { add(it) }
@@ -225,7 +225,7 @@ object SingBoxConfigs {
             buildJsonObject {
                 put("type", type)
                 put("tag", "zed-lan-$type")
-                put("listen", "0.0.0.0")
+                put("listen", lan.bindAddress)
                 put("listen_port", port)
                 if (lan.auth) putJsonArray("users") {
                     add(buildJsonObject {

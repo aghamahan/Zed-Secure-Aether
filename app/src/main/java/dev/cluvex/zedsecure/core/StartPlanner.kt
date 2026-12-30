@@ -165,7 +165,7 @@ class StartPlanner(context: Context) {
                 built,
                 ipv6 = true,
                 device = settings.singBoxDeviceOptions().copy(strictRoute = true),
-                lan = if (SecurityGuard.sensitiveFeaturesAllowed(appContext)) settings.lanShare() else null,
+                lan = if (SecurityGuard.sensitiveFeaturesAllowed(appContext)) settings.lanShare(dev.cluvex.zedsecure.platform.LanAddresses.ipv4().firstOrNull()) else null,
             ).json
         } catch (e: dev.cluvex.zedsecure.domain.config.PerAppConfigRouting.Unsupported) {
             return Plan.Failure(appContext.getString(R.string.per_app_config_unsupported, e.profileName))
@@ -288,7 +288,7 @@ class StartPlanner(context: Context) {
                 // blocked; enableIpv6 only controls outbound preference.
                 ipv6 = true,
                 device = s.singBoxDeviceOptions().copy(strictRoute = true),
-                lan = if (SecurityGuard.sensitiveFeaturesAllowed(appContext)) s.lanShare() else null,
+                lan = if (SecurityGuard.sensitiveFeaturesAllowed(appContext)) s.lanShare(dev.cluvex.zedsecure.platform.LanAddresses.ipv4().firstOrNull()) else null,
             ).json
         }
         profile.sshSettings()?.let {
@@ -473,7 +473,7 @@ class StartPlanner(context: Context) {
             ruleGroups = ruleGroups,
             resolvedServerHosts = hosts,
             networkType = NetworkKind.current(appContext),
-        ).let { if (carrier) it.copy(lan = null, appendHttpProxy = false) else it.copy(blockDotPort853 = PrivateDns.isActive(appContext)) }
+        ).let { if (carrier) it.copy(lan = null, appendHttpProxy = false) else it.copy(blockDotPort853 = PrivateDns.isActive(appContext), lan = if (SecurityGuard.sensitiveFeaturesAllowed(appContext)) lanShare(dev.cluvex.zedsecure.platform.LanAddresses.ipv4().firstOrNull()) else null) }
     }
 
     private fun physicalServersOf(profile: VpnProfile): List<ServerConfig> {

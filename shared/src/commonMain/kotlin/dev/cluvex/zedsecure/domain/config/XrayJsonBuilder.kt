@@ -890,10 +890,20 @@ object XrayJsonBuilder {
         val udp: Boolean,
         val auth: Boolean = true,
         val http: Boolean = false,
+        val bindAddress: String? = null,
     ) {
         val isUsable: Boolean
             get() = auth && username.isNotBlank() && password.length >= 16 &&
-                port in 1..65534 && !LocalPorts.isInternal(port) && !LocalPorts.isInternal(port + 1)
+                port in 1..65534 && !LocalPorts.isInternal(port) && !LocalPorts.isInternal(port + 1) &&
+                isPrivateLanAddress(bindAddress)
+        companion object {
+            fun isPrivateLanAddress(value: String?): Boolean {
+                val parts = value?.trim()?.split('.')?.map { it.toIntOrNull() } ?: return false
+                if (parts.size != 4 || parts.any { it == null || it !in 0..255 }) return false
+                val a = parts[0]!!; val b = parts[1]!!
+                return a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168)
+            }
+        }
     }
 
     private fun lanInbounds(options: BuildOptions, taken: JsonElement? = null): List<JsonObject> {
@@ -1240,7 +1250,7 @@ object XrayJsonBuilder {
             add("normalize"); add(rawJson); xjInt(socksPort); xjBool(forSpeedtest)
             xjBool(geoAssetsAvailable); xjOptions(options); xjEnv()
         })?.let { return it }
-        val root = ImportedListeners.xray(leanJson.parseToJsonElement(Jsonc.strip(rawJson)) as JsonObject)
+        val root = ConfigSanitizer.xray(leanJson.parseToJsonElement(Jsonc.strip(rawJson)) as JsonObject)
 
         val patched = buildJsonObject {
             root.forEach { (k, v) ->
@@ -1534,7 +1544,7 @@ object XrayJsonBuilder {
         put("tag", "socks-lan")
         put("port", lan.port)
         put("protocol", "socks")
-        put("listen", "0.0.0.0")
+        put("listen", lan.bindAddress)
         putJsonObject("settings") {
             // SECURITY FIX: LAN inbound is always authenticated;
             // the noauth branch is gone, not just unreachable.
@@ -1555,7 +1565,7 @@ object XrayJsonBuilder {
         put("tag", "http-lan")
         put("port", lan.port + 1)
         put("protocol", "http")
-        put("listen", "0.0.0.0")
+        put("listen", lan.bindAddress)
         putJsonObject("settings") {
             putJsonArray("accounts") {
                 addJsonObject {

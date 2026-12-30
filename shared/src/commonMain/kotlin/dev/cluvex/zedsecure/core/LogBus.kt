@@ -159,7 +159,7 @@ object LogBus {
     )
 
     private val deviceId = Regex(
-        "(?i)\\b(device[_-]?id|device[_-]?identifier|android[_-]?id)\\b(\\s*[:=]\\s*|\\s+)(\\S+)",
+        "(?i)\\b(device[_-]?id|device[_-]?identifier|android[_-]?id|aid|imei|meid|mac|ssid)\\b(\\s*[:=]\\s*|\\s+)(\\S+)",
     )
 
     /**
@@ -189,7 +189,7 @@ object LogBus {
         if ("bearer" in lower) out = bearer.replace(out) { m -> "${m.groupValues[1]} •••" }
         if ("token" in lower || "secret" in lower || "password" in lower || "passwd" in lower ||
             "private" in lower || "authorization" in lower || "api" in lower ||
-            "cookie" in lower || "session" in lower || "psk" in lower || "passphrase" in lower
+            "cookie" in lower || "session" in lower || "psk" in lower || "passphrase" in lower || "shared" in lower
         ) {
             out = secretPair.replace(out) { m -> "${m.groupValues[1]}${m.groupValues[2]}•••" }
             out = secretSpacePair.replace(out) { m -> "${m.groupValues[1]}${m.groupValues[2]}•••" }
@@ -210,7 +210,7 @@ object LogBus {
                 if (v == "::1" || v.startsWith("fe80:") || v.startsWith("fc") || v.startsWith("fd")) m.value else "•••"
             }
         }
-        if ("device" in lower || "android_id" in lower) {
+        if ("device" in lower || "android" in lower || "aid" in lower || "imei" in lower || "meid" in lower || "mac" in lower || "ssid" in lower) {
             out = deviceId.replace(out) { m -> "${m.groupValues[1]}${m.groupValues[2]}•••" }
         }
         if ("." in out) {

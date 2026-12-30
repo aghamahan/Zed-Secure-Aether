@@ -25,7 +25,7 @@ class LanShareSecurityTest {
                 socksUsername = "zed",
                 socksPassword = "0123456789abcdef",
                 lanShareAuth = false,
-            ).lanShare(),
+            ).lanShare("192.168.1.5"),
         )
     }
 

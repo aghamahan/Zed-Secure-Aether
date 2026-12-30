@@ -93,7 +93,7 @@ fun AppSettings.engineRemoteDns(): String =
         ?: remoteDnsPrimary.trim().takeIf { remoteDnsMode == "custom" && it.isNotEmpty() }
         ?: XrayJsonBuilder.ENGINE_REMOTE_DNS
 
-fun AppSettings.lanShare(): XrayJsonBuilder.LanShare? =
+fun AppSettings.lanShare(bindAddress: String? = null): XrayJsonBuilder.LanShare? =
     // LAN sharing is fail-closed: authentication is mandatory and a
     // weak or missing password disables sharing instead of exposing
     // an unauthenticated proxy on the local network.
@@ -105,6 +105,7 @@ fun AppSettings.lanShare(): XrayJsonBuilder.LanShare? =
         udp = socksEnableUdp,
         auth = true,
         http = appendHttpProxy,
+        bindAddress = bindAddress,
     )
 
 private fun String.toRuleList(): List<String> =

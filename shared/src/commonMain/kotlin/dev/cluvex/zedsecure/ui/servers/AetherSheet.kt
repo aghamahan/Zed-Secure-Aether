@@ -29,7 +29,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.cluvex.zedsecure.domain.config.AetherProfile
-import dev.cluvex.zedsecure.domain.config.PsiphonRegions
 import dev.cluvex.zedsecure.domain.config.UsStates
 import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.*
@@ -156,8 +155,7 @@ fun AetherSheet(
                 options = listOf(
                     AetherProfile.EXIT_ANY to stringResource(Res.string.aether_exit_any),
                     AetherProfile.EXIT_ANY_NOT_IR to stringResource(Res.string.aether_exit_any_not_ir),
-                ) + PsiphonRegions.CODES
-                    .sortedBy { countryName(it).lowercase() }
+                ) + listOf("IR", "US", "NL", "GB", "FI")
                     .map { it to "${countryName(it)} ($it)" },
                 selected = exitCountry,
                 onSelect = { exitCountry = it },

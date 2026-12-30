@@ -1,6 +1,8 @@
-# 3.4.32 single-variable revert: obfuscation (added 3.4.28) is the
-# only dex-wide change vs the phone-proven 3.4.27; shrink/minify stay.
--dontobfuscate
+# 3.4.45: obfuscation-disable flag removed per security order. Obfuscation is a
+# defense-in-depth layer, not the main security boundary. Narrow keeps
+# below cover JNI (libzedbrain RustBrain, native methods), reflection
+# (none via Class.forName in app code; audited), and serialization.
+# Phone acceptance (install, Aether data, backup, import/QR) still required.
 
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault
 -if @kotlinx.serialization.Serializable class **
@@ -69,8 +71,7 @@
 # breakage surface is JNI entry points, kotlinx.serialization
 # generated serializers, manifest components (kept by AAPT/R8
 # automatically) and enum/valueOf lookups. Existing rules above
-# (incl. -dontobfuscate) stay: names remain stable, R8 still
-# shrinks and optimizes.
+# stay; since 3.4.45 R8 also obfuscates outside the narrow keeps.
 -keep class dev.cluvex.zedsecure.core.RustBrain { *; }
 -keepclasseswithmembernames class * {
     native <methods>;

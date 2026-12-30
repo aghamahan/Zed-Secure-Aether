@@ -2131,4 +2131,5 @@
     <string name="geph_err_wrong_secret">Geph does not know that secret. Check it and try again.</string>
     <string name="geph_err_unreachable">Could not reach Geph. Check the connection and try again.</string>
     <string name="geph_err_no_exits">The exit list could not be loaded. Auto still works.</string>
+    <string name="allow_insecure_warning">This config disables TLS certificate verification and endangers connection security. I understand and confirm importing it.</string>
 </resources>

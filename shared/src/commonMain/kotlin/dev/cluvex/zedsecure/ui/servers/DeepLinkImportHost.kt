@@ -6,9 +6,15 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.text.font.FontFamily
@@ -39,6 +45,7 @@ fun DeepLinkImportHost(repository: ConfigRepository, onImported: () -> Unit) {
     val request = current.request
     val preview = remember(current) { DeepLinkPreview.of(request) }
     val isSubscription = request is DeepLinkRequest.Subscription
+    var insecureConfirmed by remember(current) { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = { DeepLinkBus.clear() },
@@ -79,11 +86,15 @@ fun DeepLinkImportHost(repository: ConfigRepository, onImported: () -> Unit) {
                     // SECURITY FIX: red warning before importing a
                     // config that skips certificate verification.
                     Text(
-                        stringResource(Res.string.manual_allow_insecure),
+                        stringResource(Res.string.allow_insecure_warning),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.error,
                     )
+                    Row {
+                        Checkbox(checked = insecureConfirmed, onCheckedChange = { insecureConfirmed = it })
+                        Text(stringResource(Res.string.allow_insecure_warning))
+                    }
                 }
                 if (request is DeepLinkRequest.Subscription) {
                     Text(
@@ -98,7 +109,7 @@ fun DeepLinkImportHost(repository: ConfigRepository, onImported: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(onClick = {
+            TextButton(enabled = (!preview.insecure || insecureConfirmed) && platform.sensitiveActionAllowed("config-import"), onClick = {
                 DeepLinkBus.clear()
 
                 scope.launch(Dispatchers.Default) {

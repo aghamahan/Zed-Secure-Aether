@@ -1,0 +1,7 @@
+	next=GIVE_UP
+junk	next=GIVE_UP
+key=value	next=GIVE_UP
+KEY=VALUE 	next=GIVE_UP
+a=İ\nb=é	next=GIVE_UP
+n=-1	next=GIVE_UP
+n=99999999999999999999	next=GIVE_UP

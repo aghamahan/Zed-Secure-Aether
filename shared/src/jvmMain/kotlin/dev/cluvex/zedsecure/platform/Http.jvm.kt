@@ -33,7 +33,17 @@ internal actual fun httpGetResponse(
     socksPort: Int?,
     connectTimeoutMs: Int,
     readTimeoutMs: Int,
+): HttpTextResponse = httpGetResponseDepth(url, userAgent, socksPort, connectTimeoutMs, readTimeoutMs, 5)
+
+private fun httpGetResponseDepth(
+    url: String,
+    userAgent: String,
+    socksPort: Int?,
+    connectTimeoutMs: Int,
+    readTimeoutMs: Int,
+    redirectsLeft: Int,
 ): HttpTextResponse {
+    require(url.startsWith("https://", ignoreCase = true)) { "https required" }
     if (socksPort != null && JvmRuntime.resolvesThroughProxy) {
         val response = rawHttpViaSocks("GET", url, mapOf("User-Agent" to userAgent), null, socksPort, connectTimeoutMs, readTimeoutMs)
         if (response.code !in 200..299) throw IllegalStateException("HTTP ${response.code}")
@@ -52,11 +62,20 @@ internal actual fun httpGetResponse(
     connection.apply {
         connectTimeout = connectTimeoutMs
         readTimeout = readTimeoutMs
-        instanceFollowRedirects = true
+        instanceFollowRedirects = false
         setRequestProperty("User-Agent", userAgent)
     }
     try {
         val code = connection.responseCode
+        if (code in 300..399) {
+            val location = connection.getHeaderField("Location")
+                ?: throw IllegalStateException("HTTP $code")
+            val next = java.net.URI(url).resolve(location).toString()
+            require(next.startsWith("https://", ignoreCase = true)) { "redirect downgrade refused" }
+            connection.disconnectQuietly()
+            require(redirectsLeft > 0) { "too many redirects" }
+            return httpGetResponseDepth(next, userAgent, socksPort, connectTimeoutMs, readTimeoutMs, redirectsLeft - 1)
+        }
         if (code !in 200..299) throw IllegalStateException("HTTP $code")
 
         val headers = connection.headerFields.orEmpty().entries

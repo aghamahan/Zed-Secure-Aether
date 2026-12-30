@@ -302,6 +302,9 @@ class AndroidPlatform(
     @Volatile
     private var rootChecked: Boolean? = null
 
+    override fun sensitiveActionAllowed(action: String): Boolean =
+        dev.cluvex.zedsecure.core.SecurityGuard.sensitiveFeaturesAllowed(context)
+
     override fun hasRoot(): Boolean {
         if (rootChecked == true) return true
         val ok = rootCli.isFile && dev.cluvex.zedsecure.scan.ProcessScanBackend.hasRoot()

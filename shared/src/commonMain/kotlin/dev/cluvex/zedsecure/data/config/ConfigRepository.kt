@@ -1470,7 +1470,7 @@ class ConfigRepository(private val store: KeyValueStore) {
     fun addSubscription(name: String, url: String, userAgent: String? = null): Subscription {
         val sub = Subscription(
             id = newId(),
-            name = name.ifBlank { url.take(40) },
+            name = name.ifBlank { maskedSubscriptionHost(url) },
             url = url.trim(),
             userAgent = userAgent?.trim()?.takeIf { it.isNotBlank() },
         )
@@ -1790,7 +1790,7 @@ class ConfigRepository(private val store: KeyValueStore) {
     }
 
     private fun Subscription.withMeta(meta: SubscriptionMeta): Subscription {
-        val unnamed = name.isBlank() || name == url.take(40)
+        val unnamed = name.isBlank() || name == maskedSubscriptionHost(url) || name == url.take(40)
         return copy(
             name = if (unnamed && meta.title != null) meta.title else name,
             upload = meta.upload,
@@ -1823,20 +1823,27 @@ class ConfigRepository(private val store: KeyValueStore) {
         return total
     }
 
+    private fun maskedSubscriptionHost(url: String): String {
+        val host = url.substringAfter("://", "").substringBefore('/').substringBefore('?')
+            .substringAfter('@').substringBefore(':').trim()
+        return if (host.isBlank()) "Subscription" else host
+    }
+
     private fun fetch(url: String, userAgent: String? = null, quick: Boolean = false): HttpTextResponse {
+        require(url.startsWith("https://", ignoreCase = true)) { "subscription URL must use https" }
         val ua = resolveUa(userAgent)
         val connectMs = if (quick) 8_000 else 15_000
         val readMs = if (quick) 12_000 else 20_000
         val tunnelPort = dev.cluvex.zedsecure.core.VpnManager.activeSocksPort?.takeIf {
             it > 0 && dev.cluvex.zedsecure.core.VpnManager.status.value.state ==
                 dev.cluvex.zedsecure.domain.model.ConnectionState.Connected
+        } ?: throw IllegalStateException("subscription update needs an active tunnel")
+        return try {
+            httpGetResponse(url, userAgent = ua, socksPort = tunnelPort, connectTimeoutMs = connectMs, readTimeoutMs = readMs)
+        } catch (e: Exception) {
+            // The URL is a secret: never surface path/query/userinfo.
+            throw IllegalStateException("subscription fetch failed for ${maskedSubscriptionHost(url)}", e)
         }
-        if (tunnelPort != null) {
-            runCatching {
-                return httpGetResponse(url, userAgent = ua, socksPort = tunnelPort, connectTimeoutMs = connectMs, readTimeoutMs = readMs)
-            }
-        }
-        return httpGetResponse(url, userAgent = ua, connectTimeoutMs = connectMs, readTimeoutMs = readMs)
     }
 
     private fun fetchSingBox(url: String, quick: Boolean = false): String? {

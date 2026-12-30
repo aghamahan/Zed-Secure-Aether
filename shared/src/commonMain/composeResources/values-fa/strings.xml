@@ -2123,4 +2123,5 @@
     <string name="geph_err_wrong_secret">Geph این سکرت را نمی‌شناسد. آن را بررسی و دوباره تلاش کنید.</string>
     <string name="geph_err_unreachable">به Geph نرسیدیم. اتصال را بررسی و دوباره تلاش کنید.</string>
     <string name="geph_err_no_exits">فهرست خروجی‌ها بارگذاری نشد. حالت خودکار هنوز کار می‌کند.</string>
+    <string name="allow_insecure_warning">این کانفیگ تأیید گواهی TLS را خاموش می‌کند و امنیت اتصال را به خطر می‌اندازد. می‌فهمم و واردکردنش را تأیید می‌کنم.</string>
 </resources>

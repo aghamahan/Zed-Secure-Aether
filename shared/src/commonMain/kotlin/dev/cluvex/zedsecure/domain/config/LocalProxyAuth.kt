@@ -37,6 +37,16 @@ object LocalProxyAuth {
         current = null
     }
 
+    /** 3.4.47 race: distinct token per racing core, not current. */
+    fun fresh(): Credentials =
+        Credentials(user = "z" + secureRandomToken(11), pass = secureRandomToken(48))
+
+    /** Winner token becomes session token before TUN bridge dials it. */
+    fun adopt(credentials: Credentials) {
+        current = credentials
+        installLocalProxyAuthenticator()
+    }
+
     /** Fail-closed: a native core must never start unauthenticated. */
     fun requireCurrent(): Credentials =
         current ?: throw IllegalStateException("local proxy auth: no session token; refusing to start core unauthenticated")

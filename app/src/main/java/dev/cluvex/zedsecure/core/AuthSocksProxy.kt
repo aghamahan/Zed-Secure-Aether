@@ -38,6 +38,7 @@ class AuthSocksProxy(
     private val active = AtomicBoolean(false)
     private var server: ServerSocket? = null
     private val permits = Semaphore(MAX_CLIENTS)
+    private val authGuard = LanAuthGuard()
 
     fun start(): Boolean {
         if (!active.compareAndSet(false, true)) return true
@@ -92,7 +93,10 @@ class AuthSocksProxy(
         client.soTimeout = HANDSHAKE_TIMEOUT_MS
         val input = client.getInputStream()
         val output = client.getOutputStream()
-        if (!authenticate(input, output, user, pass)) return
+        val peer = client.inetAddress?.hostAddress ?: "unknown"
+        if (authGuard.isLocked(peer)) return
+        if (!authenticate(input, output, user, pass)) { authGuard.recordFailure(peer); return }
+        authGuard.recordSuccess(peer)
 
         val up = upstream()
         try {
@@ -102,7 +106,7 @@ class AuthSocksProxy(
             up.output.flush()
             val choice = readExactly(up.input, 2) ?: return
             if (choice[0] != 0x05.toByte() || choice[1] != 0x00.toByte()) return
-            client.soTimeout = 0
+            client.soTimeout = 900_000 // 15-minute idle session timeout
             val toUpstream = Thread({
                 runCatching { input.copyTo(up.output) }
                 runCatching { up.output.flush() }

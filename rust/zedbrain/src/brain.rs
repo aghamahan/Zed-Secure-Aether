@@ -58,6 +58,9 @@ pub fn engine_kind(input: &str) -> String {
 
 /// proxyOnly decision from StartPlanner.plan: runMode + engine kind.
 pub fn proxy_only(input: &str) -> String {
+    if input.lines().filter(|l| l.trim_start().starts_with("kind=")).count() > 1 {
+        return "0".into();
+    }
     let m = parse_kv(input);
     let kind = m.get("kind").map(|s| s.as_str()).unwrap_or("");
     // Exact Kotlin mirror (StartPlanner PROXY_ENGINES + xray).
@@ -868,6 +871,7 @@ pub fn format_duration(total_seconds: i64) -> String {
 // ---------- dispatch ----------
 
 pub fn brain_call(op: &str, input: &str) -> Option<String> {
+    if op.len() > 128 || input.len() > 16 * 1024 * 1024 { return None; }
     Some(match op {
         "engine_kind" => engine_kind(input),
         "proxy_only" => proxy_only(input),
@@ -1014,6 +1018,15 @@ mod tests {
                 "kind={kind}"
             );
         }
+    }
+
+    #[test]
+    fn jni_input_guards() {
+        assert!(brain_call("unknown_op_xyz", "").is_none());
+        assert!(brain_call("log_clean", "!!!").is_none());
+        assert!(brain_call("proxy_only", &"x".repeat(16 * 1024 * 1024 + 1)).is_none());
+        // Injection attempt cannot turn a non-proxy engine proxy-only.
+        assert_eq!(brain_call("proxy_only", "allowProxyOnly=1\nrunMode=ProxyOnly\nkind=ikev2\nkind=xray").as_deref(), Some("0"));
     }
 
     #[test]
@@ -11490,6 +11503,15 @@ fn lb_scrub_device_id(s: &str) -> String {
         if !lb_boundary(b, pos) {
             return None;
         }
+        for kw in [&b"aid"[..], b"imei", b"meid", b"mac", b"ssid"] {
+            if let Some(end) = lb_match_ci(b, pos, kw) {
+                if lb_boundary(b, end) {
+                    if let Some((sep_end, val_end)) = lb_device_sep_value(b, end) {
+                        return Some((val_end, format!("{}•••", &s[pos..sep_end])));
+                    }
+                }
+            }
+        }
         for (head, tail) in [
             (&b"device"[..], &b"id"[..]),
             (b"device", b"identifier"),
@@ -11589,6 +11611,7 @@ pub fn log_clean(text: &str) -> String {
         || lower.contains("session")
         || lower.contains("psk")
         || lower.contains("passphrase")
+        || lower.contains("shared")
     {
         out = lb_scrub_secret_pair(&out);
         out = lb_scrub_secret_space_pair(&out);
@@ -11610,7 +11633,7 @@ pub fn log_clean(text: &str) -> String {
     if out.contains(':') {
         out = lb_scrub_ipv6(&out);
     }
-    if lower.contains("device") || lower.contains("android_id") {
+    if lower.contains("device") || lower.contains("android") || lower.contains("aid") || lower.contains("imei") || lower.contains("meid") || lower.contains("mac") || lower.contains("ssid") {
         out = lb_scrub_device_id(&out);
     }
     if out.contains('.') {
@@ -11747,8 +11770,8 @@ mod log_bus_tests {
             ("authorization hunter2 ok", "authorization ••• ok"),
             ("client_secret: abc", "client_secret: •••"),
             ("psk=abc", "psk=•••"),
-            ("pre_shared_key=abc", "pre_shared_key=abc"),
-            ("presharedkey=abc", "presharedkey=abc"),
+            ("pre_shared_key=abc", "pre_shared_key=•••"),
+            ("presharedkey=abc", "presharedkey=•••"),
             ("session_id=abc", "session_id=•••"),
             ("cookie=abc", "cookie=•••"),
             ("private_key=abc", "private_key=•••"),
@@ -11759,7 +11782,7 @@ mod log_bus_tests {
             ("device_id=abc123", "device_id=•••"),
             ("deviceId: abc", "deviceId: •••"),
             ("android_id=abc", "android_id=•••"),
-            ("android-id=abc", "android-id=abc"),
+            ("android-id=abc", "android-id=•••"),
             ("device_identifier=abc", "device_identifier=•••"),
             ("device_id =", "device_id •••"),
             ("device_id=", "device_id="),
@@ -11799,6 +11822,18 @@ mod log_bus_tests {
         for (input, expected) in cases {
             assert_eq!(&log_clean(input), expected, "input: {input:?}");
         }
+    }
+
+    #[test]
+    fn log_clean_shared_corpus() {
+        let corpus = include_str!("../../../docs/log-redaction-corpus.tsv");
+        let mut count = 0;
+        for line in corpus.lines() {
+            let (input, expected) = line.split_once('\t').expect("corpus tab");
+            assert_eq!(log_clean(input), expected, "input: {input:?}");
+            count += 1;
+        }
+        assert!(count >= 50);
     }
 
     #[test]
@@ -27337,5 +27372,34 @@ mod pa_tests {
         fields.extend(env(None));
         fields.push(Some("extra".to_string()));
         assert!(perapp_routing_op(&wire(fields)).is_none());
+    }
+
+    #[test]
+    fn parity_corpus() {
+        fn unesc(s: &str) -> String { s.replace("\\n", "\n").replace("\\t", "\t").replace("\\\\", "\\") }
+        let mut dir = std::env::current_dir().unwrap();
+        let corpus = loop {
+            let c = dir.join("docs/parity-corpus");
+            if c.is_dir() { break c; }
+            assert!(dir.pop(), "parity corpus not found");
+        };
+        let mut files: Vec<_> = std::fs::read_dir(&corpus).unwrap().filter_map(|e| e.ok()).collect();
+        files.sort_by_key(|e| e.file_name());
+        assert_eq!(files.len(), 16);
+        for entry in files {
+            let op = entry.file_name().to_string_lossy().trim_end_matches(".tsv").to_string();
+            let text = std::fs::read_to_string(entry.path()).unwrap();
+            for line in text.lines() {
+                let mut parts = line.splitn(2, '\t');
+                let input = unesc(parts.next().unwrap_or(""));
+                let expected = unesc(parts.next().unwrap_or(""));
+                let got = brain_call(&op, &input).unwrap_or_default();
+                if std::env::var("PARITY_PRINT").is_ok() {
+                    println!("PARITY\t{}\t{}\t{}", op, input.replace('\n', "\\n"), got.replace('\n', "\\n"));
+                } else {
+                    assert_eq!(got, expected, "parity {op} input={input:?}");
+                }
+            }
+        }
     }
 }

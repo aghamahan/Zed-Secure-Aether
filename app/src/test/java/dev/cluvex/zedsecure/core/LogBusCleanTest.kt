@@ -3,6 +3,7 @@ package dev.cluvex.zedsecure.core
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 /** Psiphon Homepage notices are JSON with escaped slashes; the secret must not survive. */
 class LogBusCleanTest {
@@ -41,6 +42,22 @@ class LogBusCleanTest {
     fun `env style and json token keys are redacted`() {
         assertFalse(LogBus.clean("AETHER_ACCESS_TOKEN=SECRETXYZ").contains("SECRETXYZ"))
         assertFalse(LogBus.clean("\"access_token\":\"SECRETXYZ\"").contains("SECRETXYZ"))
+    }
+
+    @Test
+    fun `shared redaction corpus`() {
+        var dir: File? = File(System.getProperty("user.dir"))
+        var corpus: File? = null
+        while (dir != null && corpus == null) {
+            val candidate = File(dir, "docs/log-redaction-corpus.tsv")
+            if (candidate.isFile) corpus = candidate else dir = dir.parentFile
+        }
+        val lines = requireNotNull(corpus).readLines().filter { it.isNotBlank() }
+        assertTrue(lines.size >= 50)
+        for (line in lines) {
+            val parts = line.split("\t", limit = 2)
+            org.junit.Assert.assertEquals(parts[1], LogBus.clean(parts[0]))
+        }
     }
 
     @Test

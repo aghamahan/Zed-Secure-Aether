@@ -64,6 +64,9 @@ class ZedVpnService : VpnService() {
     @Volatile private var perAppLocalCores: List<StartPlanner.LocalCore> = emptyList()
     private val perAppCoreStops = java.util.Collections.synchronizedList(mutableListOf<() -> Unit>())
     @Volatile private var aetherHandshakeJob: Job? = null
+    // 3.4.48 !IR race cores (losers killed on winner).
+    @Volatile private var aetherRace: List<AetherController> = emptyList()
+    @Volatile private var aetherRaceJob: Job? = null
     @Volatile private var dnsTunnel: DnsTunnelController? = null
     @Volatile private var masterDns: MasterDnsController? = null
     @Volatile private var tor: dev.cluvex.zedsecure.core.tor.TorController? = null
@@ -773,8 +776,8 @@ class ZedVpnService : VpnService() {
      * (no direct outbound in the generated config). Stopped in
      * stopEngines with the rest of the session.
      */
-    private fun startPerAppLocalCores() {
-        if (perAppLocalCores.isEmpty()) return
+    private fun startPerAppLocalCores(): Boolean {
+        if (perAppLocalCores.isEmpty()) return true
         // Explicit per-app routing the user configured: each
         // assigned profile is its own named exit beside sing-box.
         // Counted in the log, never a hidden extra core.
@@ -783,7 +786,7 @@ class ZedVpnService : VpnService() {
                 perAppLocalCores.joinToString("+") { it.kind } +
                 " (explicit per-app exits)",
         )
-        synchronized(perAppCoreStops) { if (perAppCoreStops.isNotEmpty()) return }
+        synchronized(perAppCoreStops) { if (perAppCoreStops.isNotEmpty()) return true }
         for (core in perAppLocalCores) {
             runCatching {
                 when (core.kind) {
@@ -831,12 +834,20 @@ class ZedVpnService : VpnService() {
                         }
                     }
                 }
-            }.onFailure { Log.e(TAG, "per-app core ${core.kind} failed to start", it) }
+            }.onFailure {
+                Log.e(TAG, "per-app core ${core.kind} failed to start", it)
+                return false
+            }
         }
+        return true
     }
 
     private fun startSingBox(configJson: String, appSettings: AppSettings) {
-        startPerAppLocalCores()
+        if (!startPerAppLocalCores()) {
+            VpnManager.onError("per-app exit failed to start")
+            stopEverything()
+            return
+        }
         VpnManager.setActiveKind(kind)
         advance(VpnNotifications.Stage.Engine)
         val engine = SingBoxEngine(
@@ -993,6 +1004,7 @@ class ZedVpnService : VpnService() {
             private var pending: Job? = null
 
             override fun onAvailable(network: android.net.Network) {
+                TunnelReadiness.noteNetworkChanged()
                 val previous = current
                 current = network
 
@@ -1248,6 +1260,19 @@ class ZedVpnService : VpnService() {
         // exit is rejected fail-closed, never silently accepted.
         // Endpoint-cache pin is suppressed: a MASQUE endpoint pin
         // must not steer the gool hops. TLS pinning untouched.
+        // 3.4.48 (ماهان, from healthy 3.4.46; 3.4.47 set aside):
+        // ONLY "!IR" (any country except Iran) becomes the
+        // Aether Light parallel race. Empty/any-country, US and
+        // every other path below are exactly the healthy 3.4.46
+        // behaviour, untouched. Protocol/core untouched.
+        if (upstreamSocksPort == null && exitCountry == "!IR" &&
+            dev.cluvex.zedsecure.domain.config.AetherProfile.goolNat64Country(
+                profile.copy(exitCountry = "NL"),
+            ) != null
+        ) {
+            startAetherRace(profile, descriptor, tunMtu)
+            return
+        }
         val nat64Country = dev.cluvex.zedsecure.domain.config.AetherProfile
             .goolNat64Country(profile)
             ?.takeIf { upstreamSocksPort == null }
@@ -1468,6 +1493,119 @@ class ZedVpnService : VpnService() {
         }
     }
 
+
+    /**
+     * 3.4.48: "!IR" fastest-global race (Aether Light method,
+     * fixed): NL/GB/FI/US gool+nat64 cores in parallel, each own
+     * SOCKS port, token and work dir; TUN held, no traffic
+     * bridged during race; first proven exit wins, losers
+     * stopped, winner token adopted before bridge. Hard cap
+     * 45s like Aether Light; probes use each core's own token
+     * (3.4.47 used the session token against per-core tokens,
+     * so readiness could never pass). After cap: fail-closed
+     * hold, never IR/direct.
+     */
+    private fun startAetherRace(
+        profile: dev.cluvex.zedsecure.domain.config.AetherProfile,
+        descriptor: ParcelFileDescriptor?,
+        tunMtu: Int,
+    ) {
+        val countries = listOf("NL", "GB", "FI", "US")
+        val stopMark = stopRequests.get()
+        val lock = Any()
+        val controllers = mutableMapOf<String, AetherController>()
+        val creds = mutableMapOf<String, dev.cluvex.zedsecure.domain.config.LocalProxyAuth.Credentials>()
+        val dead = mutableSetOf<String>()
+        var winner: String? = null
+        val usedPorts = mutableSetOf<Int>()
+        fun pickPort(): Int {
+            while (true) {
+                val port = LocalPortPicker.pickRandom(usedPorts)
+                if (usedPorts.add(port)) return port
+            }
+        }
+        Log.i(TAG, "aether race !IR: NL/GB/FI/US parallel cap=45s")
+        LogBus.append("I/Aether: race NL/GB/FI/US fastest non-IR (cap 45s)")
+        for (country in countries) {
+            val cred = dev.cluvex.zedsecure.domain.config.LocalProxyAuth.fresh()
+            creds[country] = cred
+            lateinit var controller: AetherController
+            controller = AetherController(
+                context = this,
+                profile = profile.copy(
+                    exitCountry = country,
+                    scanMode = dev.cluvex.zedsecure.domain.config.AetherProfile.SCAN_TURBO,
+                    endpoint = "",
+                    usState = "",
+                    usStateStrict = false,
+                ),
+                socksPort = pickPort(),
+                httpPort = pickPort(),
+                verifyExitLoc = true,
+                onEstablished = { port ->
+                    val losers: List<AetherController>
+                    val won: Boolean
+                    synchronized(lock) {
+                        if (winner != null || stopRequests.get() != stopMark || userStop || sealed) {
+                            losers = emptyList(); won = false
+                        } else {
+                            winner = country; won = true
+                            losers = controllers.filterKeys { it != country }.values.toList()
+                        }
+                    }
+                    if (!won) controller.stop() else {
+                        aetherRaceJob?.cancel(); aetherRaceJob = null
+                        losers.forEach { it.stop() }
+                        val winCred = creds[country]!!
+                        localAuth = winCred
+                        dev.cluvex.zedsecure.domain.config.LocalProxyAuth.adopt(winCred)
+                        aether = controller
+                        aetherRace = listOf(controller)
+                        Log.i(TAG, "aether race winner $country; losers killed, one core remains")
+                        LogBus.append("I/Aether: race winner $country (fastest non-IR)")
+                        VpnManager.onExitCountry(country)
+                        bridgeEngine(descriptor, port, tunMtu)
+                    }
+                },
+                onStopped = { reason ->
+                    val allDead: Boolean
+                    val winnerDied: Boolean
+                    synchronized(lock) {
+                        if (winner == null) dead += country
+                        allDead = winner == null && dead.size >= countries.size
+                        winnerDied = winner == country
+                    }
+                    Log.w(TAG, "aether race $country out: $reason")
+                    if (winnerDied && stopRequests.get() == stopMark && !userStop && !sealed) {
+                        // Winner core died after bridging: fail
+                        // closed, never direct/IR.
+                        onTunnelFailed("Aether race winner stopped; holding fail-closed")
+                    } else if (allDead && stopRequests.get() == stopMark && !userStop && !sealed) {
+                        aetherRaceJob?.cancel(); aetherRaceJob = null
+                        aetherRace = emptyList()
+                        onTunnelFailed("Aether race: no non-IR exit proven; holding fail-closed")
+                    }
+                },
+                workDirName = "aether-race-" + country.lowercase(),
+                localAuthOverride = cred,
+            )
+            controllers[country] = controller
+        }
+        aetherRace = controllers.values.toList()
+        controllers.values.forEach { it.start() }
+        aetherRaceJob = scope.launch {
+            delay(45_000L)
+            val timedOut = synchronized(lock) { winner == null }
+            if (timedOut && stopRequests.get() == stopMark && !userStop && !sealed) {
+                Log.w(TAG, "aether race cap 45s expired; fail-closed, no IR/direct")
+                LogBus.append("E/Aether: race cap 45s, no non-IR exit; fail-closed")
+                controllers.values.forEach { it.stop() }
+                aetherRace = emptyList()
+                onTunnelFailed("Aether race timed out; holding fail-closed")
+            }
+        }
+    }
+
     private fun launchAether(
         profile: dev.cluvex.zedsecure.domain.config.AetherProfile,
         descriptor: ParcelFileDescriptor?,
@@ -1541,6 +1679,15 @@ class ZedVpnService : VpnService() {
                 }
             },
             // A superseded controller must not fail the live session.
+            // 3.4.50: single NAT64 country uses its race work
+            // dir (fresh per-country gool identity, GB race
+            // proved registration there); the shared "aether"
+            // gool identity repeatedly timed out registering
+            // for US single. Empty/any-country keeps "aether".
+            workDirName = dev.cluvex.zedsecure.domain.config.AetherProfile
+                .goolNat64Country(effectiveProfile)
+                ?.takeIf { upstreamSocksPort == null && handshakeSocksPort == null }
+                ?.let { "aether-race-" + it.lowercase() } ?: "aether",
             onStopped = { reason ->
                 if (aether === controller) {
                     onAetherStopped(
@@ -2036,6 +2183,7 @@ class ZedVpnService : VpnService() {
         underlyingNetwork = null
         val callback = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
+                TunnelReadiness.noteNetworkChanged()
                 val previous = underlyingNetwork
                 underlyingNetwork = network
                 if (previous == null || previous == network) return
@@ -2105,6 +2253,7 @@ class ZedVpnService : VpnService() {
         builtNetworkType = NetworkKind.current(this)
         val callback = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                TunnelReadiness.noteNetworkChanged()
                 val type = NetworkKind.of(caps) ?: return
                 if (type == builtNetworkType) return
                 networkTypeJob?.cancel()
@@ -2539,6 +2688,8 @@ class ZedVpnService : VpnService() {
         psiphon?.stop(); psiphon = null
         geph?.stop(); geph = null
         aether?.stop(); aether = null
+        aetherRaceJob?.cancel(); aetherRaceJob = null
+        aetherRace.forEach { if (it !== aether) it.stop() }; aetherRace = emptyList()
         aetherHandshakeJob?.cancel(); aetherHandshakeJob = null
         aetherHandshakePsiphon?.stop(); aetherHandshakePsiphon = null
         aetherHandshakeGeph?.stop(); aetherHandshakeGeph = null
@@ -2790,7 +2941,19 @@ class ZedVpnService : VpnService() {
         reconnecting = false
         connected = false
         stopEngines()
-        ensureKillSwitchTun()
+        if (!ensureKillSwitchTun()) {
+            scope.launch {
+                var delayMs = 500L
+                while (!userStop && killSwitchActive && tun == null) {
+                    delay(delayMs)
+                    if (ensureKillSwitchTun()) {
+                        LogBus.append("I/Kill switch: holding TUN established on retry")
+                        break
+                    }
+                    delayMs = (delayMs * 2).coerceAtMost(30_000L)
+                }
+            }
+        }
         VpnManager.onError(reason ?: getString(R.string.kill_switch))
         runCatching {
             notify(
@@ -2818,17 +2981,20 @@ class ZedVpnService : VpnService() {
             .build()
         val callback = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
+                TunnelReadiness.noteNetworkChanged()
                 val fresh = holdNetworks.add(network)
                 if (fresh) networkCameBack()
             }
 
             override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                TunnelReadiness.noteNetworkChanged()
                 if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) && holdNetworks.add(network)) {
                     networkCameBack()
                 }
             }
 
             override fun onLost(network: android.net.Network) {
+                TunnelReadiness.noteNetworkChanged()
                 holdNetworks.remove(network)
             }
         }
