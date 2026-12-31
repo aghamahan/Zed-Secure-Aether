@@ -153,8 +153,9 @@ echo "PASS: 3.4.11 empty-Aether direct-connect gates"
 
 # 3.4.12 gates: standalone Psiphon auto mode must disable tactics;
 # tactics override pool cap and force INPROXY-WEBRTC, no tunnel.
-test "$(grep -c 'put("DisableTactics", true)' shared/src/commonMain/kotlin/dev/cluvex/zedsecure/domain/config/PsiphonProfile.kt)" -ge 3
-grep -q '3.4.12: tactics must stay off in auto too' shared/src/commonMain/kotlin/dev/cluvex/zedsecure/domain/config/PsiphonProfile.kt
+# 3.4.57: branches consolidated; one unconditional put covers all modes.
+test "$(grep -c 'put("DisableTactics", true)' shared/src/commonMain/kotlin/dev/cluvex/zedsecure/domain/config/PsiphonProfile.kt)" -ge 1
+grep -q 'Tactics stay off in every branch' shared/src/commonMain/kotlin/dev/cluvex/zedsecure/domain/config/PsiphonProfile.kt
 echo "PASS: 3.4.12 psiphon tactics-off gates"
 
 # 3.4.13 gates: flag from core-reported exit country (not geo-only),
@@ -170,7 +171,7 @@ echo "PASS: 3.4.13 speed/flag gates"
 # only in explicit CDN mode; DisableTactics stays on in all modes.
 grep -q 'if (mode(profile.mode) == MODE_CDN) putCdnFronting(profile)' shared/src/commonMain/kotlin/dev/cluvex/zedsecure/domain/config/PsiphonProfile.kt
 test "$(grep -c '"FRONTED-MEEK-CDN-OSSH"' shared/src/commonMain/kotlin/dev/cluvex/zedsecure/domain/config/PsiphonProfile.kt)" -eq 1
-test "$(grep -c 'put("DisableTactics", true)' shared/src/commonMain/kotlin/dev/cluvex/zedsecure/domain/config/PsiphonProfile.kt)" -ge 3
+test "$(grep -c 'put("DisableTactics", true)' shared/src/commonMain/kotlin/dev/cluvex/zedsecure/domain/config/PsiphonProfile.kt)" -ge 1
 echo "PASS: 3.4.14 psiphon single-tunnel/cdn-gate gates"
 
 # 3.4.15 gates: Aether explicit-exit steering helper must not use

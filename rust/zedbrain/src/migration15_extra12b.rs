@@ -1665,7 +1665,7 @@ pub fn extra12b_private_dns_gate(input: &str) -> String {
             ("directWindow", s("0")),
         ]);
     }
-    if is_active && manual_host && !ack_matches.unwrap() {
+    if is_active && !ack_matches.unwrap() {
         return out(&[
             (
                 "decision",
@@ -2221,12 +2221,12 @@ mod tests {
         );
         has(&o, "proceed_acknowledged_block_dot853");
         has(&o, "blockDotPort853=1");
-        // Automatic (active, no manual host): proceed.
+        // Automatic (active, no manual host): block fail-closed (3.4.52).
         has(
             &extra12b_private_dns_gate(
                 "entry=tile\nsdkInt=34\nproxyOnly=0\nackMatchesHost=0\n---\n0|1|1|0",
             ),
-            "proceed_acknowledged",
+            "block_fail_closed_unacknowledged_private_dns",
         );
         // VPN-transport network never counts; SDK<28 inactive.
         has(

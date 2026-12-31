@@ -1,6 +1,7 @@
 package dev.cluvex.zedsecure.data.net
 
 import dev.cluvex.zedsecure.core.LogBus
+import dev.cluvex.zedsecure.platform.rustBrainField
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -109,6 +110,17 @@ object MtuOptimizer {
         return false
     }
 
-    fun recommend(pathMtu: Int, overheadBytes: Int): Int =
-        (pathMtu - overheadBytes).coerceIn(MIN_MTU, MAX_MTU)
+    // Rust-first (3.4.55, op extra12_mtu_missing, mode=recommend):
+    // numbers only, hard cap 1280..1500. Null/malformed wire or a
+    // value outside the cap / disagreeing with the Kotlin clamp
+    // falls back to that Kotlin clamp unchanged.
+    fun recommend(pathMtu: Int, overheadBytes: Int): Int {
+        val kotlin = (pathMtu - overheadBytes).coerceIn(MIN_MTU, MAX_MTU)
+        val rust = rustBrainField(
+            "extra12_mtu_missing",
+            "mode=recommend\npathMtu=$pathMtu\noverhead=$overheadBytes",
+            "recommended",
+        )?.toIntOrNull()
+        return if (rust != null && rust in MIN_MTU..MAX_MTU && rust == kotlin) rust else kotlin
+    }
 }

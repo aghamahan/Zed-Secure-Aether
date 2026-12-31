@@ -57,6 +57,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.*
 import dev.cluvex.zedsecure.data.config.ConfigRepository
+import dev.cluvex.zedsecure.domain.config.expiryDecision
 import dev.cluvex.zedsecure.ui.platform.LocalPlatform
 import org.jetbrains.compose.resources.getString
 import dev.cluvex.zedsecure.ui.components.SectionTitle
@@ -536,16 +537,19 @@ private fun SubscriptionUsage(
     sub: dev.cluvex.zedsecure.domain.config.Subscription,
     onOpen: (String) -> Unit,
 ) {
-    val used = sub.used
     val total = sub.total
     val expireAt = sub.expireAt
-    if (used == null && total == null && expireAt == null && sub.supportUrl == null && sub.webPageUrl == null) return
+    if (sub.used == null && total == null && expireAt == null && sub.supportUrl == null && sub.webPageUrl == null) return
 
     val now = dev.cluvex.zedsecure.platform.currentTimeMillis()
+    // Rust-first (3.4.55, op x20_subscription_expiry) via
+    // Subscription.expiryDecision; Kotlin fraction/warning below.
+    val expiry = sub.expiryDecision(now)
+    val used = expiry.used
     val fraction = if (used != null && total != null && total > 0) (used.toDouble() / total).toFloat() else null
-    val expired = expireAt != null && expireAt <= now
-    val daysLeft = expireAt?.let { ((it - now) / 86_400_000L).toInt() }
-    val exhausted = fraction != null && fraction >= 1f
+    val expired = expiry.expired
+    val daysLeft = expiry.daysLeft
+    val exhausted = expiry.exhausted
     val warning = !expired && !exhausted && ((fraction != null && fraction >= 0.8f) || (daysLeft != null && daysLeft <= 3))
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val stateColor = when {

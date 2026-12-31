@@ -17,3 +17,12 @@ null brain is fail-closed (GIVE_UP / SURFACE_ERROR / empty / no URL) except
 pure display formatting, which falls back to a neutral placeholder.
 Kotlin fallback bodies remain for desktop/no-library and for malformed wire;
 removing a fallback needs byte-equal corpus output plus phone evidence.
+
+## 3.4.52 Rust-first wiring
+Private DNS gate (`extra12b_private_dns_gate`, automatic Private DNS
+blocks fail-closed) and tunnel-failed kill-switch decision
+(`m15o_tunnel_failed_decision`, null Rust output holds traffic) are
+wired Rust-first in ZedVpnService. Holding TUN validity is tracked
+explicitly so a revoked sing-box/OpenConnect holding descriptor is
+never reused. Remaining shadow families stay unwired until corpus +
+phone evidence; no fallback body or feature/core was removed.

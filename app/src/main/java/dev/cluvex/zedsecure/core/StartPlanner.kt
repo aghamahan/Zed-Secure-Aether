@@ -1,6 +1,7 @@
 package dev.cluvex.zedsecure.core
 
 import android.content.Context
+import android.os.Build
 import dev.cluvex.zedsecure.R
 import dev.cluvex.zedsecure.ZedSecureApp
 import dev.cluvex.zedsecure.data.assets.GeoAssetsRepository
@@ -63,18 +64,127 @@ class StartPlanner(context: Context) {
     fun planActive(allowProxyOnly: Boolean): Plan = plan(configRepository.activeProfile(), allowProxyOnly)
 
     fun plan(chosen: VpnProfile?, allowProxyOnly: Boolean = true): Plan {
+        // Rust-first (3.4.56, op m15o_migration15_stage_gate):
+        // orchestration is the last migration stage and neither
+        // equality nor the phone test is proven for it here, so
+        // Rust must stay in simulation with Kotlin fallback and
+        // must never apply effects or stop the next stage. Only
+        // those stage facts cross the wire (no profile/config).
+        // A well-formed Rust reply claiming applyRust or
+        // stopNextStage blocks the plan fail-closed (OR block);
+        // null/malformed wire falls back to the Kotlin plan
+        // below unchanged, which is the gate's own fallback.
+        val stageGate = RustBrain.brainCall(
+            "m15o_migration15_stage_gate",
+            "stage=orchestration\npreviousStageOk=1\n" +
+                "equalityProven=0\nphoneProven=0\nrollback=0",
+        )?.let { out ->
+            val fields = mutableMapOf<String, String>()
+            for (line in out.split('\n')) {
+                if (line.isEmpty()) continue
+                val i = line.indexOf('=')
+                if (i <= 0 ||
+                    fields.put(line.substring(0, i), line.substring(i + 1)) != null
+                ) {
+                    return@let null
+                }
+            }
+            fields.takeIf {
+                it.keys == setOf(
+                    "stage", "action", "mode", "applyRust",
+                    "kotlinFallback", "stopNextStage", "rollback",
+                ) && it["stage"] == "orchestration" &&
+                    it["rollback"] == "0" &&
+                    it["action"] in setOf(
+                        "simulate_effects", "apply_effects",
+                        "stop_next_stage", "kotlin_fallback",
+                        "shadow_compare",
+                    )
+            }
+        }
+        if (stageGate != null &&
+            (stageGate["applyRust"] == "1" ||
+                stageGate["stopNextStage"] == "1" ||
+                stageGate["kotlinFallback"] != "1")
+        ) {
+            return Plan.Failure(appContext.getString(R.string.config_invalid))
+        }
         AutoSelect.clearPrepared()
-        if (chosen == null) return Plan.Failure(appContext.getString(R.string.select_config_first))
-        val profile = chosen.unsealed()
         val settingsNow = settingsRepository.settings.value
-        if (settingsNow.perAppConfigEnabled && settingsNow.perAppConfigRoutes.isNotEmpty()) {
+        val profileOrNull = chosen?.unsealed()
+        // Rust-first (3.4.57, op m15o_start_plan_gate): preflight
+        // ordering check. Flags, the route count, the engine kind
+        // and the run mode only; no profile name/id or config
+        // crosses the wire. configBuildFailed is 0 at preflight
+        // (a failed build below still returns Failure, so the
+        // gate never authorises a start past it). The reply is
+        // kept only when action and resolveServers equal the
+        // Kotlin ordering exactly; its proxyOnlyKotlin then ANDs
+        // into the final proxyOnly below, so Rust can only force
+        // the TUN path, never proxy-only. Null/malformed/
+        // disagreeing wire falls back to the Kotlin plan.
+        val perAppConfig = settingsNow.perAppConfigEnabled &&
+            settingsNow.perAppConfigRoutes.isNotEmpty()
+        val ikev2 = profileOrNull?.ikev2Settings() != null
+        val geph = profileOrNull?.isGeph == true
+        val gephSupported = GephController.isSupported(appContext)
+        val preflightKind = profileOrNull?.let { engineKindOf(it) }.orEmpty()
+        val expectedAction = when {
+            profileOrNull == null -> "failure_select_config_first"
+            perAppConfig -> "plan_per_app_config"
+            ikev2 -> "ikev2"
+            geph && !gephSupported -> "failure_geph_missing"
+            else -> "start"
+        }
+        // kind comes from the engine_kind reply; only a known
+        // kind may cross into this gate's wire format.
+        val knownKind = preflightKind.isEmpty() || preflightKind in setOf(
+            VpnManager.KIND_XRAY, VpnManager.KIND_PSIPHON, VpnManager.KIND_AETHER,
+            VpnManager.KIND_DNS_TUNNEL, VpnManager.KIND_MASTERDNS, VpnManager.KIND_TOR,
+            VpnManager.KIND_SSH, VpnManager.KIND_SNISPOOF, VpnManager.KIND_OPENCONNECT,
+            VpnManager.KIND_IKEV2, VpnManager.KIND_CROSS_CHAIN, VpnManager.KIND_SINGBOX,
+            VpnManager.KIND_GEPH,
+        )
+        val rustProxyOnlyKotlin = if (!knownKind) null else RustGate36.fields(
+            "m15o_start_plan_gate",
+            "profilePresent=${RustGate36.flag(profileOrNull != null)}\n" +
+                "perAppConfigEnabled=${RustGate36.flag(settingsNow.perAppConfigEnabled)}\n" +
+                "perAppConfigRouteCount=${settingsNow.perAppConfigRoutes.size}\n" +
+                "ikev2=${RustGate36.flag(ikev2)}\n" +
+                "geph=${RustGate36.flag(geph)}\n" +
+                "gephSupported=${RustGate36.flag(gephSupported)}\n" +
+                "kind=$preflightKind\nconfigBuildFailed=0\n" +
+                "allowProxyOnly=${RustGate36.flag(allowProxyOnly)}\n" +
+                "runMode=${settingsNow.runMode.name}",
+        )?.let { f ->
+            if (f.keys != setOf("action", "proxyOnlyKotlin", "resolveServers") ||
+                f["action"] != expectedAction ||
+                f["proxyOnlyKotlin"] !in setOf("0", "1") ||
+                f["resolveServers"] != if (
+                    preflightKind == VpnManager.KIND_XRAY && expectedAction == "start"
+                ) {
+                    "1"
+                } else {
+                    "0"
+                }
+            ) {
+                null
+            } else {
+                f["proxyOnlyKotlin"] == "1"
+            }
+        }
+        if (profileOrNull == null) {
+            return Plan.Failure(appContext.getString(R.string.select_config_first))
+        }
+        val profile = profileOrNull
+        if (perAppConfig) {
             return planPerAppConfig(profile, settingsNow)
         }
         profile.ikev2Settings()?.let { return Plan.Ikev2(profile.name, it) }
-        if (profile.isGeph && !GephController.isSupported(appContext)) {
+        if (profile.isGeph && !gephSupported) {
             return Plan.Failure(appContext.getString(R.string.geph_missing))
         }
-        val kind = engineKindOf(profile)
+        val kind = preflightKind
         val configJson = try {
             if (kind == VpnManager.KIND_CROSS_CHAIN) buildCrossChainWrapper(profile)
             else engineConfigOf(profile, resolveServers = kind == VpnManager.KIND_XRAY)
@@ -84,11 +194,14 @@ class StartPlanner(context: Context) {
         dev.cluvex.zedsecure.domain.config.ImportedListeners.report(profile)
         val settings = settingsRepository.settings.value
 
-        val proxyOnly = RustBrain.brainCall(
+        // Final proxyOnly is AND with the start-plan gate above:
+        // either side saying no forces the TUN path (fail-closed).
+        val proxyOnly = (RustBrain.brainCall(
             "proxy_only",
             "allowProxyOnly=${if (allowProxyOnly) 1 else 0}\nrunMode=${settings.runMode.name}\nkind=$kind",
         )?.let { it == "1" } ?: (allowProxyOnly && settings.runMode == RunMode.ProxyOnly &&
-            (kind == VpnManager.KIND_XRAY || kind in PROXY_ENGINES))
+            (kind == VpnManager.KIND_XRAY || kind in PROXY_ENGINES))) &&
+            (rustProxyOnlyKotlin ?: true)
         return Plan.Start(
             configJson = configJson,
             remark = if (profile.isAutoSelect) autoSelectRemark(profile) else profile.name,
@@ -154,6 +267,7 @@ class StartPlanner(context: Context) {
         } catch (e: Exception) {
             return Plan.Failure(messageFor(e))
         }
+        val sensitiveAllowed = SecurityGuard.sensitiveFeaturesAllowed(appContext)
         val configJson = try {
             val built = dev.cluvex.zedsecure.domain.config.PerAppConfigRouting.build(
                 defaultProfile = profile,
@@ -165,12 +279,57 @@ class StartPlanner(context: Context) {
                 built,
                 ipv6 = true,
                 device = settings.singBoxDeviceOptions().copy(strictRoute = true),
-                lan = if (SecurityGuard.sensitiveFeaturesAllowed(appContext)) settings.lanShare(dev.cluvex.zedsecure.platform.LanAddresses.ipv4().firstOrNull()) else null,
+                lan = if (lanShareGate(settings, carrier = false, sensitiveAllowed)) settings.lanShare(dev.cluvex.zedsecure.platform.LanAddresses.ipv4().firstOrNull()) else null,
             ).json
         } catch (e: dev.cluvex.zedsecure.domain.config.PerAppConfigRouting.Unsupported) {
             return Plan.Failure(appContext.getString(R.string.per_app_config_unsupported, e.profileName))
         } catch (e: Exception) {
             return Plan.Failure(messageFor(e))
+        }
+        // Rust-first (3.4.57, op m15o_per_app_config_gate):
+        // post-check after the sing-box config built. Flags and
+        // the route count only; package names and route profile
+        // ids never cross the wire. Unsupported/failed profiles
+        // already returned Failure above, so both flags are 0
+        // here. Block is OR fail-closed: a well-formed Rust
+        // reply that is not exactly the active sing-box TUN
+        // shape (proxyOnly off, strictRoute and IPv6 capture on,
+        // LAN only when sensitive features are allowed, no
+        // direct outbound) fails the whole start instead of
+        // rerouting apps. Null/malformed wire falls back to the
+        // Kotlin plan below unchanged.
+        val rustPerAppBlock = RustGate36.fields(
+            "m15o_per_app_config_gate",
+            "perAppConfigEnabled=${RustGate36.flag(settings.perAppConfigEnabled)}\n" +
+                "perAppConfigRouteCount=${settings.perAppConfigRoutes.size}\n" +
+                "anyProfileUnsupported=0\nanyConversionFailed=0\n" +
+                "sensitiveFeaturesAllowed=${RustGate36.flag(sensitiveAllowed)}",
+        )?.let { f ->
+            if (f.keys != setOf(
+                    "active", "action", "proxyOnly", "strictRoute",
+                    "ipv6Capture", "lanAllowed", "directOutbound",
+                ) ||
+                f["active"] !in setOf("0", "1") ||
+                f["action"] !in setOf("normal_plan", "fail_whole_start", "sing_box_tun") ||
+                f["proxyOnly"] !in setOf("0", "1") ||
+                f["strictRoute"] !in setOf("0", "1") ||
+                f["ipv6Capture"] !in setOf("0", "1") ||
+                f["lanAllowed"] !in setOf("0", "1") ||
+                f["directOutbound"] !in setOf("0", "1")
+            ) {
+                null
+            } else {
+                f["active"] != "1" ||
+                    f["action"] != "sing_box_tun" ||
+                    f["proxyOnly"] != "0" ||
+                    f["strictRoute"] != "1" ||
+                    f["ipv6Capture"] != "1" ||
+                    f["lanAllowed"] != (if (sensitiveAllowed) "1" else "0") ||
+                    f["directOutbound"] != "0"
+            }
+        }
+        if (rustPerAppBlock == true) {
+            return Plan.Failure(appContext.getString(R.string.config_invalid))
         }
         return Plan.Start(
             configJson = configJson,
@@ -192,37 +351,109 @@ class StartPlanner(context: Context) {
         return appContext.getString(R.string.auto_notif_remark, group)
     }
 
-    private fun messageFor(e: Exception): String = when (e) {
-        is UnsupportedTransportException -> appContext.getString(R.string.transport_unsupported, e.transport)
-
-        is dev.cluvex.zedsecure.crypto.ZsxLegacyException -> appContext.getString(R.string.zsx_legacy)
-        is dev.cluvex.zedsecure.crypto.ZsxExpiredException -> appContext.getString(R.string.zsx_expired)
-
-        is dev.cluvex.zedsecure.data.config.ProxyChainMemberMissingException ->
-            appContext.getString(R.string.chain_member_missing, e.missing.joinToString(", "))
-
-        is dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException ->
-            if (e.reason == dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException.CARRIER) {
-                appContext.getString(R.string.crosschain_bad_carrier, e.engine)
-            } else {
-                appContext.getString(R.string.crosschain_bad_dialer, e.engine)
-            }
-
-        is dev.cluvex.zedsecure.data.config.CrossChainUdpUnsupportedException ->
-            appContext.getString(R.string.crosschain_udp_unsupported, e.protocol, e.carrier)
-        is dev.cluvex.zedsecure.domain.config.UdpHopUnsupportedException ->
-            appContext.getString(R.string.chain_udp_hop_unsupported, e.member, e.previous)
-        is dev.cluvex.zedsecure.domain.config.ServerlessHopException -> appContext.getString(
-            when (e.reason) {
-                dev.cluvex.zedsecure.domain.config.ServerlessHopException.Reason.NotFirst -> R.string.chain_serverless_not_first
-                dev.cluvex.zedsecure.domain.config.ServerlessHopException.Reason.NoServer -> R.string.chain_serverless_no_server
-                dev.cluvex.zedsecure.domain.config.ServerlessHopException.Reason.NoDirectOutbound -> R.string.chain_serverless_no_direct
-            },
-        )
-        is GephNoSecretException -> appContext.getString(R.string.geph_no_secret)
-        is dev.cluvex.zedsecure.domain.config.AutoSelectNoMembersException ->
-            appContext.getString(if (e.excluded > 0) R.string.auto_all_excluded else R.string.auto_no_members)
-        else -> appContext.getString(R.string.config_invalid)
+    private fun messageFor(e: Exception): String {
+        // Rust-first (3.4.56, op m15o_plan_failure_message):
+        // only the exception category crosses the wire, never
+        // its message, profile name or any secret. Rust returns
+        // the string-resource key; it selects the branch below
+        // only on exact equality with the Kotlin key for this
+        // category. Null/malformed/disagreeing wire falls back
+        // to the Kotlin key, so the shown message is unchanged.
+        val category = when (e) {
+            is UnsupportedTransportException -> "UnsupportedTransport"
+            is dev.cluvex.zedsecure.crypto.ZsxLegacyException -> "ZsxLegacy"
+            is dev.cluvex.zedsecure.crypto.ZsxExpiredException -> "ZsxExpired"
+            is dev.cluvex.zedsecure.data.config.ProxyChainMemberMissingException ->
+                "ProxyChainMemberMissing"
+            is dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException ->
+                if (e.reason ==
+                    dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException.CARRIER
+                ) {
+                    "CrossChainCarrier"
+                } else {
+                    "CrossChainDialer"
+                }
+            is dev.cluvex.zedsecure.data.config.CrossChainUdpUnsupportedException ->
+                "CrossChainUdpUnsupported"
+            is dev.cluvex.zedsecure.domain.config.UdpHopUnsupportedException ->
+                "UdpHopUnsupported"
+            is dev.cluvex.zedsecure.domain.config.ServerlessHopException ->
+                when (e.reason) {
+                    dev.cluvex.zedsecure.domain.config.ServerlessHopException.Reason.NotFirst ->
+                        "ServerlessNotFirst"
+                    dev.cluvex.zedsecure.domain.config.ServerlessHopException.Reason.NoServer ->
+                        "ServerlessNoServer"
+                    dev.cluvex.zedsecure.domain.config.ServerlessHopException.Reason.NoDirectOutbound ->
+                        "ServerlessNoDirect"
+                }
+            is GephNoSecretException -> "GephNoSecret"
+            is dev.cluvex.zedsecure.domain.config.AutoSelectNoMembersException ->
+                if (e.excluded > 0) "AutoSelectAllExcluded" else "AutoSelectNoMembers"
+            else -> "Other"
+        }
+        val kotlinKey = when (category) {
+            "UnsupportedTransport" -> "transport_unsupported"
+            "ZsxLegacy" -> "zsx_legacy"
+            "ZsxExpired" -> "zsx_expired"
+            "ProxyChainMemberMissing" -> "chain_member_missing"
+            "CrossChainCarrier" -> "crosschain_bad_carrier"
+            "CrossChainDialer" -> "crosschain_bad_dialer"
+            "CrossChainUdpUnsupported" -> "crosschain_udp_unsupported"
+            "UdpHopUnsupported" -> "chain_udp_hop_unsupported"
+            "ServerlessNotFirst" -> "chain_serverless_not_first"
+            "ServerlessNoServer" -> "chain_serverless_no_server"
+            "ServerlessNoDirect" -> "chain_serverless_no_direct"
+            "GephNoSecret" -> "geph_no_secret"
+            "AutoSelectAllExcluded" -> "auto_all_excluded"
+            "AutoSelectNoMembers" -> "auto_no_members"
+            else -> "config_invalid"
+        }
+        val rustKey = RustBrain.brainCall("m15o_plan_failure_message", category)
+            ?.trim()
+            ?.takeIf { it == kotlinKey }
+        return when (rustKey ?: kotlinKey) {
+            "transport_unsupported" -> appContext.getString(
+                R.string.transport_unsupported,
+                (e as UnsupportedTransportException).transport,
+            )
+            "zsx_legacy" -> appContext.getString(R.string.zsx_legacy)
+            "zsx_expired" -> appContext.getString(R.string.zsx_expired)
+            "chain_member_missing" -> appContext.getString(
+                R.string.chain_member_missing,
+                (e as dev.cluvex.zedsecure.data.config.ProxyChainMemberMissingException)
+                    .missing.joinToString(", "),
+            )
+            "crosschain_bad_carrier" -> appContext.getString(
+                R.string.crosschain_bad_carrier,
+                (e as dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException).engine,
+            )
+            "crosschain_bad_dialer" -> appContext.getString(
+                R.string.crosschain_bad_dialer,
+                (e as dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException).engine,
+            )
+            "crosschain_udp_unsupported" -> appContext.getString(
+                R.string.crosschain_udp_unsupported,
+                (e as dev.cluvex.zedsecure.data.config.CrossChainUdpUnsupportedException)
+                    .protocol,
+                (e as dev.cluvex.zedsecure.data.config.CrossChainUdpUnsupportedException)
+                    .carrier,
+            )
+            "chain_udp_hop_unsupported" -> appContext.getString(
+                R.string.chain_udp_hop_unsupported,
+                (e as dev.cluvex.zedsecure.domain.config.UdpHopUnsupportedException).member,
+                (e as dev.cluvex.zedsecure.domain.config.UdpHopUnsupportedException).previous,
+            )
+            "chain_serverless_not_first" ->
+                appContext.getString(R.string.chain_serverless_not_first)
+            "chain_serverless_no_server" ->
+                appContext.getString(R.string.chain_serverless_no_server)
+            "chain_serverless_no_direct" ->
+                appContext.getString(R.string.chain_serverless_no_direct)
+            "geph_no_secret" -> appContext.getString(R.string.geph_no_secret)
+            "auto_all_excluded" -> appContext.getString(R.string.auto_all_excluded)
+            "auto_no_members" -> appContext.getString(R.string.auto_no_members)
+            else -> appContext.getString(R.string.config_invalid)
+        }
     }
 
     fun engineKindOf(profile: VpnProfile): String {
@@ -288,7 +519,7 @@ class StartPlanner(context: Context) {
                 // blocked; enableIpv6 only controls outbound preference.
                 ipv6 = true,
                 device = s.singBoxDeviceOptions().copy(strictRoute = true),
-                lan = if (SecurityGuard.sensitiveFeaturesAllowed(appContext)) s.lanShare(dev.cluvex.zedsecure.platform.LanAddresses.ipv4().firstOrNull()) else null,
+                lan = if (lanShareGate(s, carrier = false, SecurityGuard.sensitiveFeaturesAllowed(appContext))) s.lanShare(dev.cluvex.zedsecure.platform.LanAddresses.ipv4().firstOrNull()) else null,
             ).json
         }
         profile.sshSettings()?.let {
@@ -415,22 +646,60 @@ class StartPlanner(context: Context) {
         // inner (that includes Over Aether) and never the carrier in
         // this app; canDialThroughProxy/canCarryChain already keep
         // it out of the picker, this guards hand-built pairs.
-        if (inner.isGeph) {
-            throw dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException(
-                dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException.DIALER, inner.name,
+        // Rust-first (3.4.57, op m15o_cross_chain_gate): member
+        // flags only; no profile name/id or config crosses the
+        // wire. Failure is OR fail-closed: either the Kotlin
+        // check or a well-formed Rust failure action throws, so
+        // Rust can only add the block, never allow a Geph/Tor
+        // pair Kotlin rejected. Null/malformed wire falls back
+        // to the Kotlin checks alone.
+        val torUpstreamProxySupported =
+            dev.cluvex.zedsecure.core.tor.TorConfigBuilder.supportsUpstreamProxy(
+                settingsRepository.settings.value,
             )
+        val kotlinAction = when {
+            inner.isGeph -> "failure_crosschain_bad_dialer"
+            outer.isGeph -> "failure_crosschain_bad_carrier"
+            inner.isTor && !torUpstreamProxySupported ->
+                "failure_crosschain_bad_dialer"
+            else -> "build_wrapper"
         }
-        if (outer.isGeph) {
+        val rustAction = RustGate36.fields(
+            "m15o_cross_chain_gate",
+            "innerGeph=${RustGate36.flag(inner.isGeph)}\n" +
+                "outerGeph=${RustGate36.flag(outer.isGeph)}\n" +
+                "innerTor=${RustGate36.flag(inner.isTor)}\n" +
+                "torUpstreamProxySupported=${RustGate36.flag(torUpstreamProxySupported)}",
+        )?.let { f ->
+            if (f.keys != setOf(
+                    "action", "carrierLan", "carrierAppendHttpProxy",
+                    "chainFallbackInnerKind", "chainFallbackOuterKind",
+                ) ||
+                f["action"] !in setOf(
+                    "build_wrapper", "failure_crosschain_bad_dialer",
+                    "failure_crosschain_bad_carrier",
+                ) ||
+                f["carrierLan"] != "0" ||
+                f["carrierAppendHttpProxy"] != "0" ||
+                f["chainFallbackInnerKind"] != VpnManager.KIND_AETHER ||
+                f["chainFallbackOuterKind"] != VpnManager.KIND_PSIPHON
+            ) {
+                null
+            } else {
+                f["action"]
+            }
+        }
+        val failureAction = when {
+            kotlinAction != "build_wrapper" -> kotlinAction
+            rustAction != null && rustAction != "build_wrapper" -> rustAction
+            else -> null
+        }
+        if (failureAction == "failure_crosschain_bad_carrier") {
             throw dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException(
                 dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException.CARRIER, outer.name,
             )
         }
-
-        if (inner.isTor &&
-            !dev.cluvex.zedsecure.core.tor.TorConfigBuilder.supportsUpstreamProxy(
-                settingsRepository.settings.value,
-            )
-        ) {
+        if (failureAction != null) {
             throw dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException(
                 dev.cluvex.zedsecure.data.config.CrossChainUnsupportedException.DIALER, inner.name,
             )
@@ -473,7 +742,109 @@ class StartPlanner(context: Context) {
             ruleGroups = ruleGroups,
             resolvedServerHosts = hosts,
             networkType = NetworkKind.current(appContext),
-        ).let { if (carrier) it.copy(lan = null, appendHttpProxy = false) else it.copy(blockDotPort853 = PrivateDns.isActive(appContext), lan = if (SecurityGuard.sensitiveFeaturesAllowed(appContext)) lanShare(dev.cluvex.zedsecure.platform.LanAddresses.ipv4().firstOrNull()) else null) }
+        ).let { options ->
+            val sensitiveAllowed = SecurityGuard.sensitiveFeaturesAllowed(appContext)
+            val lanAllowed = lanShareGate(this, carrier, sensitiveAllowed)
+            val blockDot = blockDotPort853Gate(carrier)
+            if (carrier) {
+                options.copy(
+                    lan = if (lanAllowed) options.lan else null,
+                    appendHttpProxy = false,
+                    blockDotPort853 = blockDot,
+                )
+            } else {
+                options.copy(
+                    blockDotPort853 = blockDot,
+                    lan = if (lanAllowed) lanShare(dev.cluvex.zedsecure.platform.LanAddresses.ipv4().firstOrNull()) else null,
+                )
+            }
+        }
+    }
+
+    /**
+     * Rust-first (3.4.57, op m15o_lan_share_gate) for every LAN
+     * point in this planner (per-app config, sing-box device
+     * options, buildOptions incl. the carrier strip). Only
+     * usernamePresent and passwordLength cross the wire, never
+     * the username or password. AND fail-closed: LAN sharing
+     * needs both the Kotlin gate and a well-formed Rust allow,
+     * so Rust can only turn sharing off. Null/malformed wire
+     * falls back to the Kotlin gate; lanShare() itself still
+     * re-checks before building the share.
+     */
+    private fun lanShareGate(
+        settings: AppSettings,
+        carrier: Boolean,
+        sensitiveAllowed: Boolean,
+    ): Boolean {
+        val kotlinAllowed = settings.proxySharing &&
+            settings.socksUsername.isNotBlank() &&
+            settings.socksPassword.length >= 16 &&
+            sensitiveAllowed && !carrier
+        val rustAllowed = RustGate36.fields(
+            "m15o_lan_share_gate",
+            "proxySharing=${RustGate36.flag(settings.proxySharing)}\n" +
+                "usernamePresent=${RustGate36.flag(settings.socksUsername.isNotBlank())}\n" +
+                "passwordLength=${settings.socksPassword.length}\n" +
+                "sensitiveFeaturesAllowed=${RustGate36.flag(sensitiveAllowed)}\n" +
+                "carrier=${RustGate36.flag(carrier)}\n" +
+                "appendHttpProxy=${RustGate36.flag(settings.appendHttpProxy)}",
+        )?.let { f ->
+            if (f.keys != setOf("lanShare", "authMandatory", "appendHttpProxy") ||
+                f["lanShare"] !in setOf("0", "1") ||
+                f["authMandatory"] != "1" ||
+                f["appendHttpProxy"] != if (settings.appendHttpProxy && !carrier) "1" else "0"
+            ) {
+                null
+            } else {
+                f["lanShare"] == "1"
+            }
+        }
+        return kotlinAllowed && (rustAllowed ?: true)
+    }
+
+    /**
+     * Rust-first (3.4.57, op m15o_private_dns_gate), only the
+     * blockDotPort853 part of buildOptions; the startTunnel
+     * block gate lives in the service. Synthetic networks only
+     * (host-presence flag as "h", never the hostname) and an
+     * empty acknowledgement, matching current policy. The Rust
+     * value is used only on exact equality of all five outputs
+     * with the Kotlin expectation; null/malformed/disagreeing
+     * wire falls back to PrivateDns.isActive && !carrier.
+     */
+    private fun blockDotPort853Gate(carrier: Boolean): Boolean {
+        val kotlinActive = PrivateDns.isActive(appContext)
+        val kotlinBlock = kotlinActive && !carrier
+        val snapshot = PrivateDns.snapshotLines(appContext)
+            .lineSequence()
+            .filter { it.isNotBlank() }
+            .toList()
+        val networks = snapshot.joinToString(";") { line ->
+            val f = line.split('|')
+            "${f.getOrElse(0) { "0" }}:${f.getOrElse(1) { "0" }}:" +
+                "${f.getOrElse(2) { "0" }}:${if (f.getOrElse(3) { "0" } == "1") "h" else ""}"
+        }
+        val manualHostPresent = Build.VERSION.SDK_INT >= 28 && snapshot.any { line ->
+            val f = line.split('|')
+            f.getOrElse(0) { "0" } != "1" &&
+                f.getOrElse(2) { "0" } == "1" &&
+                f.getOrElse(3) { "0" } == "1"
+        }
+        val expected = mapOf(
+            "active" to if (kotlinActive) "1" else "0",
+            "manualHost" to if (manualHostPresent) "h" else "",
+            "acknowledged" to "0",
+            "action" to if (kotlinActive) "block_fail_closed" else "allow",
+            "blockDotPort853" to if (kotlinBlock) "1" else "0",
+        )
+        val rustBlock = RustGate36.fields(
+            "m15o_private_dns_gate",
+            "sdk=${Build.VERSION.SDK_INT}\nnetworks=$networks\n" +
+                "proxyOnly=0\nacknowledgedHost=\n" +
+                "carrier=${RustGate36.flag(carrier)}",
+        )?.takeIf { it == expected }?.let { it["blockDotPort853"] == "1" }
+        return rustBlock ?: kotlinBlock
     }
 
     private fun physicalServersOf(profile: VpnProfile): List<ServerConfig> {

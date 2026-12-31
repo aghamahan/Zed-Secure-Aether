@@ -12,7 +12,8 @@ import dev.cluvex.zedsecure.domain.model.NotifChip
 import androidx.core.graphics.drawable.IconCompat
 import dev.cluvex.zedsecure.R
 import dev.cluvex.zedsecure.ui.format.formatBytes
-import dev.cluvex.zedsecure.ui.format.formatRate
+import dev.cluvex.zedsecure.ui.format.formatSpeedPair
+import dev.cluvex.zedsecure.ui.format.formatVolumePair
 
 class VpnNotifications(private val ctx: Context) {
     enum class Stage { Preparing, Interface, Engine, Tunnel, Connected }
@@ -137,14 +138,61 @@ class VpnNotifications(private val ctx: Context) {
 
             .setRequestPromotedOngoing(livePromotion)
 
+        val rust = rustDisplay(phase, downBps, upBps, totalDown, totalUp, connectedAt, showSpeed, chip)
         return when (phase) {
-            is Phase.Connecting -> b.applyConnecting(phase.stage, protocolLabel, colors, disconnect).build()
+            is Phase.Connecting -> b.applyConnecting(phase.stage, protocolLabel, colors, disconnect, rust).build()
             Phase.Connected -> b.applyConnected(
                 protocolLabel, downBps, upBps, totalDown, totalUp, connectedAt, showSpeed, chip,
-                title, disconnect,
+                title, disconnect, rust,
             ).build()
-            is Phase.Failed -> b.applyFailed(phase, colors, disconnect).build()
+            is Phase.Failed -> b.applyFailed(phase, colors, disconnect, rust).build()
         }
+    }
+
+    // Rust-first (3.4.54, op extra12b_notification_display):
+    // display fields only; the config name never crosses (the
+    // ConfigName chip keeps the Kotlin shorten below). Null,
+    // malformed wire or fallback_kotlin=1 keeps the current
+    // Kotlin display in every apply* branch.
+    private fun rustDisplay(
+        phase: Phase,
+        downBps: Long,
+        upBps: Long,
+        totalDown: Long,
+        totalUp: Long,
+        connectedAt: Long,
+        showSpeed: Boolean,
+        chip: NotifChip,
+    ): Map<String, String>? {
+        val phaseName = when (phase) {
+            is Phase.Connecting -> "connecting"
+            Phase.Connected -> "connected"
+            is Phase.Failed -> "failed"
+        }
+        val stageName = (phase as? Phase.Connecting)?.stage?.name ?: "Preparing"
+        val retryable = (phase as? Phase.Failed)?.retryable ?: true
+        val out = RustBrain.brainCall(
+            "extra12b_notification_display",
+            "phase=$phaseName\nstage=$stageName\ndownBps=$downBps\nupBps=$upBps" +
+                "\ntotalDown=$totalDown\ntotalUp=$totalUp\nconnectedAtMs=$connectedAt" +
+                "\nnowMs=${System.currentTimeMillis()}\nshowSpeed=${if (showSpeed) 1 else 0}" +
+                "\nchip=${chip.name}\nretryable=${if (retryable) 1 else 0}",
+        ) ?: return null
+        val map = out.lineSequence().mapNotNull { line ->
+            val i = line.indexOf('=')
+            if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+        }.toMap()
+        val valid = map["decision"] == "ok" && map["fallback_kotlin"] != "1" &&
+            map["phase"] == phaseName &&
+            map["progress"]?.toIntOrNull() in listOf(0, 25, 50, 75, 100) &&
+            !map["downRate"].isNullOrBlank() && !map["upRate"].isNullOrBlank() &&
+            !map["totalDownText"].isNullOrBlank() && !map["totalUpText"].isNullOrBlank() &&
+            map["showSpeeds"] in listOf("0", "1") &&
+            map["showChronometer"] in listOf("0", "1") &&
+            map["retryAction"] in listOf("0", "1") &&
+            map["chipKind"] in listOf("config_name", "on", "speed", "duration", "total") &&
+            !map["elapsedShort"].isNullOrBlank() && map.containsKey("chipText")
+        return if (valid) map else null
     }
 
     private fun NotificationCompat.Builder.applyConnecting(
@@ -152,9 +200,10 @@ class VpnNotifications(private val ctx: Context) {
         protocolLabel: String,
         colors: Colors,
         disconnect: PendingIntent,
+        rust: Map<String, String>?,
     ): NotificationCompat.Builder {
         val step = stage.ordinal.coerceIn(0, STAGE_COUNT)
-        val progress = step * SEGMENT_LEN
+        val progress = rust?.get("progress")?.toIntOrNull() ?: (step * SEGMENT_LEN)
         val stageText = ctx.getString(stageLabel(stage))
 
         val style = NotificationCompat.ProgressStyle()
@@ -192,14 +241,45 @@ class VpnNotifications(private val ctx: Context) {
         chip: NotifChip,
         configName: String,
         disconnect: PendingIntent,
+        rust: Map<String, String>?,
     ): NotificationCompat.Builder {
-        val (dl, dlU) = formatRate(downBps).let { (n, u) -> n.latin() to u }
-        val (ul, ulU) = formatRate(upBps).let { (n, u) -> n.latin() to u }
+        // Rust display above; when it is absent the pair formatter
+        // (extra12_format_missing) is next, then plain Kotlin.
+        val parts = if (rust != null) {
+            fun split(v: String): Pair<String, String> {
+                val i = v.lastIndexOf(' ')
+                return if (i > 0) v.substring(0, i) to v.substring(i + 1) else v to ""
+            }
+            val d = split(rust.getValue("downRate"))
+            val u = split(rust.getValue("upRate"))
+            listOf(
+                d.first, d.second, u.first, u.second,
+                rust.getValue("totalDownText"), rust.getValue("totalUpText"),
+            )
+        } else {
+            val (upRate, downRate) = formatSpeedPair(upBps, downBps)
+            val (upText, downText) = formatVolumePair(totalUp, totalDown)
+            listOf(
+                downRate.first.latin(), downRate.second,
+                upRate.first.latin(), upRate.second,
+                downText.latin(), upText.latin(),
+            )
+        }
+        val dl = parts[0]; val dlU = parts[1]
+        val ul = parts[2]; val ulU = parts[3]
+        val totalDownText = parts[4]; val totalUpText = parts[5]
+        val chipLabel = when (rust?.get("chipKind")) {
+            "on" -> ctx.getString(R.string.notif_chip_on)
+            "speed", "duration", "total" ->
+                BidiText.ltr(rust.getValue("chipText")).toString()
+            else -> chipText(chip, showSpeed, "$dl$dlU", totalDown + totalUp, connectedAt, configName)
+        }
 
-        setShortCriticalText(chipText(chip, showSpeed, "$dl$dlU", totalDown + totalUp, connectedAt, configName))
+        setShortCriticalText(chipLabel)
             .setSubText(protocolLabel.takeIf { it.isNotBlank() }?.let(BidiText::ltr))
             .addAction(R.drawable.ic_close, ctx.getString(R.string.action_disconnect), disconnect)
-        if (!showSpeed) {
+        val showSpeeds = rust?.get("showSpeeds")?.let { it == "1" } ?: showSpeed
+        if (!showSpeeds) {
             return setContentText(ctx.getString(R.string.state_connected))
                 .setShowWhen(false)
                 .setUsesChronometer(false)
@@ -208,14 +288,15 @@ class VpnNotifications(private val ctx: Context) {
         val speeds = BidiText.ltr(ctx.getString(R.string.notif_speeds, "$dl $dlU", "$ul $ulU"))
         val totals = ctx.getString(
             R.string.notif_totals,
-            BidiText.ltr(formatBytes(totalDown).latin()),
-            BidiText.ltr(formatBytes(totalUp).latin()),
+            BidiText.ltr(totalDownText),
+            BidiText.ltr(totalUpText),
         )
+        val chronometer = rust?.get("showChronometer")?.let { it == "1" } ?: (connectedAt > 0)
         return setContentText(speeds)
             .setStyle(NotificationCompat.BigTextStyle().bigText("$speeds\n$totals"))
-            .setShowWhen(connectedAt > 0)
+            .setShowWhen(chronometer)
             .setWhen(connectedAt.takeIf { it > 0 } ?: System.currentTimeMillis())
-            .setUsesChronometer(connectedAt > 0)
+            .setUsesChronometer(chronometer)
     }
 
     private fun chipText(
@@ -254,6 +335,7 @@ class VpnNotifications(private val ctx: Context) {
         phase: Phase.Failed,
         colors: Colors,
         disconnect: PendingIntent,
+        rust: Map<String, String>?,
     ): NotificationCompat.Builder {
         val reason = BidiText.auto(phase.reason)
         val b = setContentTitle(ctx.getString(R.string.notif_title_disconnected))
@@ -262,7 +344,7 @@ class VpnNotifications(private val ctx: Context) {
             .setShortCriticalText(ctx.getString(R.string.notif_chip_off))
             .setShowWhen(false)
             .setColor(colors.error)
-        if (phase.retryable) {
+        if (rust?.get("retryAction")?.let { it == "1" } ?: phase.retryable) {
             b.addAction(R.drawable.ic_sync, ctx.getString(R.string.action_retry), reconnect())
         }
         return b.addAction(R.drawable.ic_close, ctx.getString(R.string.action_disconnect), disconnect)

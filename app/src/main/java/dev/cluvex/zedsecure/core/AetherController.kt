@@ -6,6 +6,7 @@ import dev.cluvex.zedsecure.domain.config.AetherProfile
 import dev.cluvex.zedsecure.domain.config.LocalPorts
 import dev.cluvex.zedsecure.domain.config.UsStateExitPolicy
 import dev.cluvex.zedsecure.domain.config.UsStates
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -310,6 +311,12 @@ class AetherController(
                 // one rejection, then the session sat there).
                 if (gen == generation && !established.get()) {
                     val kind = AetherFailureSignal.classify(line)
+                    // Counts before this line, for the Rust
+                    // fail-fast decision below (counts only; the
+                    // raw log line never crosses the wire).
+                    val exitRejectedBefore = exitRejectedCount.get()
+                    val pinMismatchBefore = pinMismatchCount.get()
+                    val bootstrapRefusedBefore = bootstrapRefusedCount.get()
                     val count = when (kind) {
                         AetherFailureSignal.Kind.EXIT_REJECTED ->
                             exitRejectedCount.incrementAndGet()
@@ -329,20 +336,129 @@ class AetherController(
                     val singleNat64Country = localAuthOverride == null &&
                         upstreamSocksPort == null && handshakeSocksPort == null &&
                         AetherProfile.goolNat64Country(profile) != null
-                    if (kind != null &&
-                        count >= AetherFailureSignal.threshold(
-                            kind, verifyExitLoc, singleNat64Country,
+                    val kotlinThreshold = kind?.let {
+                        AetherFailureSignal.threshold(
+                            it, verifyExitLoc, singleNat64Country,
                         )
-                    ) {
-                        if (kind == AetherFailureSignal.Kind.BOOTSTRAP_REFUSED &&
-                            handshakeSocksPort != null && onSteeringDead != null
-                        ) {
-                            if (steeringDeadFired.compareAndSet(false, true)) {
-                                Log.w(TAG, AetherFailureSignal.message(kind))
-                                onSteeringDead.invoke()
+                    }
+                    val kotlinTerminal = kind != null &&
+                        kotlinThreshold != null && count >= kotlinThreshold
+                    // Rust-first (ops extra12b_aether_failure and
+                    // m15o_fail_fast): only the canonical phrase
+                    // for a Rust-known kind crosses, never the
+                    // raw log line; REGISTRATION_TIMEOUT is
+                    // absent from both Rust ops and neither is
+                    // called for it (Kotlin threshold alone,
+                    // incl. the single-NAT64 99). Each Rust
+                    // decision is consumed only on exact
+                    // equality with Kotlin; null/malformed/
+                    // mismatched wire falls back to Kotlin.
+                    // Terminal is AND of the Kotlin decision and
+                    // any validated Rust decision, so Rust can
+                    // never fail this core earlier than Kotlin.
+                    val phrase = kind?.let {
+                        AetherFailureSignal.canonicalPhrase(it)
+                    }
+                    val extraTerminal = if (kind != null && phrase != null) {
+                        AetherFailureSignal.rustExtraTerminal(
+                            kind, count, verifyExitLoc,
+                        )
+                    } else {
+                        null
+                    }
+                    val kotlinAction = when {
+                        kind == null -> "ignore"
+                        !kotlinTerminal -> "count_and_wait"
+                        kind == AetherFailureSignal.Kind.BOOTSTRAP_REFUSED &&
+                            handshakeSocksPort != null &&
+                            onSteeringDead != null ->
+                            if (steeringDeadFired.get()) {
+                                "ignore_already_fired"
+                            } else {
+                                "steering_dead"
                             }
-                        } else {
-                            fail(AetherFailureSignal.message(kind))
+                        else -> "fail"
+                    }
+                    val rustAction = if (kind != null && phrase != null) {
+                        rustFields(
+                            "m15o_fail_fast",
+                            buildString {
+                                appendLine("line=$phrase")
+                                appendLine("generationCurrent=1")
+                                appendLine("established=0")
+                                appendLine(
+                                    "verifyExitLoc=" +
+                                        if (verifyExitLoc) 1 else 0,
+                                )
+                                appendLine(
+                                    "exitRejectedCount=$exitRejectedBefore",
+                                )
+                                appendLine(
+                                    "pinMismatchCount=$pinMismatchBefore",
+                                )
+                                appendLine(
+                                    "bootstrapRefusedCount=" +
+                                        bootstrapRefusedBefore,
+                                )
+                                appendLine(
+                                    "handshakePresent=" +
+                                        if (handshakeSocksPort != null) {
+                                            1
+                                        } else {
+                                            0
+                                        },
+                                )
+                                appendLine(
+                                    "steeringDeadCallbackPresent=" +
+                                        if (onSteeringDead != null) 1 else 0,
+                                )
+                                appendLine(
+                                    "steeringDeadAlreadyFired=" +
+                                        if (steeringDeadFired.get()) {
+                                            1
+                                        } else {
+                                            0
+                                        },
+                                )
+                            },
+                        )?.takeIf { fields ->
+                            fields.keys == setOf(
+                                "kind", "count", "threshold",
+                                "action", "message",
+                            ) &&
+                                fields["kind"] == kind.name &&
+                                fields["count"]?.toIntOrNull() == count &&
+                                fields["threshold"]?.toIntOrNull() ==
+                                kotlinThreshold &&
+                                fields["action"] == kotlinAction &&
+                                fields["message"] == if (kotlinTerminal) {
+                                    AetherFailureSignal.message(kind)
+                                } else {
+                                    ""
+                                }
+                        }?.get("action")
+                    } else {
+                        null
+                    }
+                    val terminal = kotlinTerminal &&
+                        (extraTerminal ?: true) &&
+                        (rustAction == null || rustAction == kotlinAction)
+                    if (kind != null && terminal) {
+                        when (rustAction ?: kotlinAction) {
+                            "steering_dead" -> {
+                                if (steeringDeadFired.compareAndSet(
+                                        false, true,
+                                    )
+                                ) {
+                                    Log.w(
+                                        TAG,
+                                        AetherFailureSignal.message(kind),
+                                    )
+                                    onSteeringDead?.invoke()
+                                }
+                            }
+                            "ignore_already_fired" -> Unit
+                            else -> fail(AetherFailureSignal.message(kind))
                         }
                         return@forEachLine
                     }
@@ -374,12 +490,33 @@ class AetherController(
      */
     private fun awaitReady(binary: File, mySession: Int) {
         val budget = AetherProfile.probeBudgetMs(profile.scanMode)
-        val state = profile.usState.trim().uppercase()
+        val kotlinState = profile.usState.trim().uppercase()
             .takeIf { profile.exitCountry.trim().uppercase() == "US" && UsStates.byCode(it) != null }
+        // Rust-first (3.4.56, op aether_readiness_plan): exit
+        // country and US-state code (policy, not secrets) plus
+        // trace-probe flags/counts only. State, maxAttempts and
+        // the verify timeout below are used only on exact
+        // equality with Kotlin; the trace re-probe decision in
+        // the loop is AND (Rust can only stop re-probing, which
+        // fails closed, never extend it); null/malformed wire
+        // falls back to the Kotlin plan unchanged.
+        val readinessPlan = aetherReadinessPlan(
+            traceLocUnreadable = false,
+            traceProbeTries = 1,
+            traceElapsedMs = 0L,
+            mySession = mySession,
+            processAlive = process?.isAlive == true,
+        )
+        val state = readinessPlan?.state
+            ?.takeIf { it == kotlinState }
+            ?: kotlinState
         // 3.4.20: single attempt like 3.4.17; a healthy US exit in
         // another state is accepted at once, never restarted hunting
         // the wanted state (restart loop rebuilt the bridge).
-        val maxAttempts = 1
+        val maxAttempts = readinessPlan?.maxAttempts
+            ?.takeIf { it == 1 } ?: 1
+        val verifyTimeoutMs = readinessPlan?.verifyTimeoutMs
+            ?.takeIf { it == 8_000 } ?: 8_000
         var attempt = 1
         var otherUsSeen = 0
         var dataRetries = 0
@@ -404,8 +541,8 @@ class AetherController(
                 // for the empty profile only; country paths
                 // keep verify()+loc fail-closed unchanged.
                 val emptyPolicy = profile.exitCountry.isBlank() && !verifyExitLoc
-                val ready = TunnelReadiness.verify(socksPort, timeoutMs = 8_000, quiet = true, credentials = localAuthOverride) ||
-                    (emptyPolicy && TunnelReadiness.exitTrace(socksPort, timeoutMs = 8_000, credentials = localAuthOverride)
+                val ready = TunnelReadiness.verify(socksPort, timeoutMs = verifyTimeoutMs, quiet = true, credentials = localAuthOverride) ||
+                    (emptyPolicy && TunnelReadiness.exitTrace(socksPort, timeoutMs = verifyTimeoutMs, credentials = localAuthOverride)
                         ?.let { it.bytes > 0 } == true)
                 if (ready) {
                     // A newer start() owns the tunnel now; this
@@ -475,12 +612,28 @@ class AetherController(
                     // and Connected is not announced until this
                     // loc decision passes; probe retries never
                     // pass user traffic on an unverified exit.
-                    val traceDeadline = System.currentTimeMillis() + TRACE_PROBE_CAP_MS
+                    val traceStart = System.currentTimeMillis()
+                    val traceDeadline = traceStart + TRACE_PROBE_CAP_MS
                     var trace = TunnelReadiness.exitTrace(socksPort, credentials = localAuthOverride)
                     var probeTries = 1
+                    // Rust-first (3.4.56, op aether_readiness_plan):
+                    // re-probe is AND of the Kotlin bounds below
+                    // and the Rust decision; null/malformed Rust
+                    // wire falls back to the Kotlin bounds alone.
+                    // Rust can therefore only shorten re-probing
+                    // (then the state decision fails closed),
+                    // never extend it past MAX_TRACE_PROBES/cap.
                     while (trace?.loc == null && probeTries < MAX_TRACE_PROBES &&
                         System.currentTimeMillis() < traceDeadline &&
-                        active.get() && mySession == session && proc.isAlive
+                        active.get() && mySession == session && proc.isAlive &&
+                        (aetherReadinessPlan(
+                            traceLocUnreadable = true,
+                            traceProbeTries = probeTries,
+                            traceElapsedMs =
+                                System.currentTimeMillis() - traceStart,
+                            mySession = mySession,
+                            processAlive = proc.isAlive,
+                        )?.traceReprobe ?: true)
                     ) {
                         Log.i(
                             TAG,
@@ -498,13 +651,108 @@ class AetherController(
                         "exit loc ${trace?.loc ?: "?"} colo ${trace?.colo ?: "?"} " +
                             "(want ${wanted?.name} ($state), try $attempt/$maxAttempts)",
                     )
-                    when (
-                        UsStateExitPolicy.decide(
-                            state, trace?.loc, trace?.colo, attempt, otherUsSeen,
-                            maxAttempts = maxAttempts,
-                            strict = profile.usStateStrict,
-                        )
-                    ) {
+                    val kotlinDecision = UsStateExitPolicy.decide(
+                        state, trace?.loc, trace?.colo, attempt, otherUsSeen,
+                        maxAttempts = maxAttempts,
+                        strict = profile.usStateStrict,
+                    )
+                    // Rust-first (op m15o_us_state_preference):
+                    // exit country/state policy and the proven
+                    // loc/colo only. exitLocOk rides as 0, not
+                    // an observation: the real exitLocOk() gate
+                    // below still runs on ACCEPT exactly as
+                    // before, so Rust can never accept past an
+                    // unverified exit. The Rust decision drives
+                    // the branch only on exact equality with
+                    // Kotlin (decision, action for that neutral
+                    // gate input, labels, constants); null/
+                    // malformed/mismatched wire falls back to
+                    // the Kotlin decision unchanged.
+                    val rustDecision = rustFields(
+                        "m15o_us_state_preference",
+                        buildString {
+                            appendLine(
+                                "exitCountry=" +
+                                    profile.exitCountry.trim().uppercase(),
+                            )
+                            appendLine("usState=$state")
+                            appendLine(
+                                "usStateStrict=" +
+                                    if (profile.usStateStrict) 1 else 0,
+                            )
+                            appendLine("loc=${trace?.loc.orEmpty()}")
+                            appendLine("colo=${trace?.colo.orEmpty()}")
+                            appendLine("attempt=$attempt")
+                            appendLine("otherUsSeen=$otherUsSeen")
+                            appendLine("traceProbes=$probeTries")
+                            appendLine(
+                                "traceElapsedMs=" +
+                                    (System.currentTimeMillis() - traceStart),
+                            )
+                            appendLine(
+                                "verifyExitLoc=" +
+                                    if (verifyExitLoc) 1 else 0,
+                            )
+                            appendLine("exitLocOk=0")
+                        },
+                    )?.takeIf { fields ->
+                        val expectedAction = when (kotlinDecision) {
+                            UsStateExitPolicy.Decision.ACCEPT_MATCH,
+                            UsStateExitPolicy.Decision.ACCEPT_OTHER_US ->
+                                if (verifyExitLoc) {
+                                    "FAIL_UNVERIFIED_EXIT"
+                                } else {
+                                    "ACCEPT"
+                                }
+                            UsStateExitPolicy.Decision.RETRY_STATE ->
+                                "RESTART_FOR_STATE"
+                            UsStateExitPolicy.Decision.PROBE_AGAIN ->
+                                if (attempt < maxAttempts) {
+                                    "RESTART_FOR_STATE"
+                                } else {
+                                    "FAIL_UNVERIFIED_EXIT"
+                                }
+                            UsStateExitPolicy.Decision.REJECT_NON_US ->
+                                "REJECT_NON_US"
+                            UsStateExitPolicy.Decision.REJECT_STATE_STRICT ->
+                                "REJECT_STATE_STRICT"
+                        }
+                        val expectedReprobe =
+                            trace?.loc.isNullOrEmpty() &&
+                                probeTries < MAX_TRACE_PROBES &&
+                                System.currentTimeMillis() - traceStart <
+                                TRACE_PROBE_CAP_MS
+                        fields.keys == setOf(
+                            "state", "wantedLabel", "decision",
+                            "action", "maxAttempts", "maxTraceProbes",
+                            "traceProbeCapMs", "reprobeSameTunnel",
+                            "actualLabel", "wantedReached",
+                        ) &&
+                            fields["state"] == state &&
+                            fields["wantedLabel"] == (wanted?.name ?: "") &&
+                            fields["decision"] == kotlinDecision.name &&
+                            fields["action"] == expectedAction &&
+                            fields["maxAttempts"] == maxAttempts.toString() &&
+                            fields["maxTraceProbes"] ==
+                            MAX_TRACE_PROBES.toString() &&
+                            fields["traceProbeCapMs"] ==
+                            TRACE_PROBE_CAP_MS.toString() &&
+                            fields["reprobeSameTunnel"] ==
+                            (if (expectedReprobe) "1" else "0") &&
+                            fields["actualLabel"] ==
+                            UsStates.coloLabel(trace?.colo) &&
+                            fields["wantedReached"] == if (
+                                UsStates.coloInState(state, trace?.colo)
+                            ) {
+                                "1"
+                            } else {
+                                "0"
+                            }
+                    }?.get("decision")?.let { name ->
+                        UsStateExitPolicy.Decision.entries
+                            .firstOrNull { it.name == name }
+                    }
+                    when (rustDecision ?: kotlinDecision) {
                         UsStateExitPolicy.Decision.ACCEPT_MATCH,
                         UsStateExitPolicy.Decision.ACCEPT_OTHER_US -> {
                             // Connected stays tied to the proven US
@@ -591,8 +839,108 @@ class AetherController(
             }
         }
         if (active.get() && mySession == session && !established.get()) {
-            fail(lastError ?: "Aether could not find a working WARP endpoint")
+            // Rust-first (3.4.56, op aether_readiness_plan): the
+            // budget-exhausted message is used only on exact
+            // equality with Kotlin; otherwise Kotlin's stands.
+            val rustMessage = readinessPlan?.budgetExhaustedMessage
+                ?.takeIf { it == "Aether could not find a working WARP endpoint" }
+            fail(lastError ?: rustMessage
+                ?: "Aether could not find a working WARP endpoint")
         }
+    }
+
+    private data class ReadinessPlan(
+        val state: String?,
+        val maxAttempts: Int,
+        val verifyTimeoutMs: Int,
+        val traceReprobe: Boolean,
+        val budgetExhaustedMessage: String,
+    )
+
+    /**
+     * Rust-first (3.4.56, op aether_readiness_plan) wire.
+     * Strict parse: duplicate/missing/extra fields, a state
+     * that is not a known US code when it applies, or any
+     * constant disagreeing with the Kotlin plan (poll 1s,
+     * 3 trace probes, 25s cap, 2s re-probe delay, 1s state
+     * restart backoff) is malformed and returns null, so the
+     * caller falls back to Kotlin unchanged.
+     */
+    private fun aetherReadinessPlan(
+        traceLocUnreadable: Boolean,
+        traceProbeTries: Int,
+        traceElapsedMs: Long,
+        mySession: Int,
+        processAlive: Boolean,
+    ): ReadinessPlan? {
+        val exitCountry = profile.exitCountry.trim().uppercase()
+        val usState = profile.usState.trim().uppercase()
+        if (listOf(exitCountry, usState).any { value ->
+                value.any { it == '\n' || it == '\r' }
+            }
+        ) {
+            return null
+        }
+        val out = rustBrainCall(
+            "aether_readiness_plan",
+            buildString {
+                appendLine("exitCountry=$exitCountry")
+                appendLine("usState=$usState")
+                appendLine(
+                    "traceLocUnreadable=${if (traceLocUnreadable) 1 else 0}",
+                )
+                appendLine("traceProbeTries=$traceProbeTries")
+                appendLine("traceElapsedMs=$traceElapsedMs")
+                appendLine("active=${if (active.get()) 1 else 0}")
+                appendLine(
+                    "sessionCurrent=${if (mySession == session) 1 else 0}",
+                )
+                appendLine("processAlive=${if (processAlive) 1 else 0}")
+            },
+        ) ?: return null
+        val fields = mutableMapOf<String, String>()
+        for (line in out.split('\n')) {
+            if (line.isEmpty()) continue
+            val i = line.indexOf('=')
+            if (i <= 0 ||
+                fields.put(line.substring(0, i), line.substring(i + 1)) != null
+            ) {
+                return null
+            }
+        }
+        val stateApplies = fields["stateApplies"]
+        val rustState = fields["state"]?.ifEmpty { null }
+        val kotlinState = usState.takeIf {
+            exitCountry == "US" && UsStates.byCode(it) != null
+        }
+        if (fields.keys != setOf(
+                "stateApplies", "state", "maxAttempts",
+                "verifyTimeoutMs", "pollDelayMs", "maxTraceProbes",
+                "traceProbeCapMs", "traceReprobe",
+                "traceReprobeDelayMs", "stateRestartBackoffMs",
+                "budgetExhaustedMessage",
+            ) ||
+            (stateApplies != "0" && stateApplies != "1") ||
+            (stateApplies == "1") != (kotlinState != null) ||
+            rustState != kotlinState ||
+            fields["pollDelayMs"] != "1000" ||
+            fields["maxTraceProbes"] != MAX_TRACE_PROBES.toString() ||
+            fields["traceProbeCapMs"] != TRACE_PROBE_CAP_MS.toString() ||
+            fields["traceReprobeDelayMs"] != "2000" ||
+            fields["stateRestartBackoffMs"] != "1000" ||
+            fields["traceReprobe"] !in setOf("0", "1")
+        ) {
+            return null
+        }
+        return ReadinessPlan(
+            state = rustState,
+            maxAttempts = fields["maxAttempts"]?.toIntOrNull() ?: return null,
+            verifyTimeoutMs = fields["verifyTimeoutMs"]?.toIntOrNull()
+                ?: return null,
+            traceReprobe = fields["traceReprobe"] == "1",
+            budgetExhaustedMessage = fields["budgetExhaustedMessage"]
+                ?: return null,
+        )
     }
 
     private fun dataPlaneProven(proc: Process, mySession: Int): Boolean {
@@ -642,20 +990,81 @@ class AetherController(
         }
     }
 
+    /**
+     * Strict key=value wire parse for the Rust-first decisions
+     * below: duplicate/missing/extra fields are malformed
+     * (null) and the caller falls back to Kotlin unchanged.
+     */
+    private fun rustFields(
+        op: String,
+        input: String,
+    ): Map<String, String>? {
+        val out = rustBrainCall(op, input) ?: return null
+        val fields = mutableMapOf<String, String>()
+        for (line in out.split('\n')) {
+            if (line.isEmpty()) continue
+            val i = line.indexOf('=')
+            if (i <= 0 ||
+                fields.put(line.substring(0, i), line.substring(i + 1)) != null
+            ) {
+                return null
+            }
+        }
+        return fields
+    }
+
     private fun exitLocOk(): Boolean {
         val policy = profile.exitCountry.trim().uppercase()
         repeat(3) { i ->
             val loc = TunnelReadiness.exitLoc(socksPort, credentials = localAuthOverride)
             Log.i(TAG, "exit loc ${loc ?: "?"} (policy $policy, unsteered fallback)")
-            val ok = when {
+            val kotlinOk = when {
                 loc == null -> false
                 policy == AetherProfile.EXIT_ANY_NOT_IR -> loc != "IR"
                 policy.length == 2 -> loc == policy
                 else -> true
             }
-            if (ok) return true
+            val kotlinAction = when {
+                kotlinOk -> "accept"
+                loc != null -> "reject"
+                i < 2 -> "probe_again"
+                else -> "reject"
+            }
+            // Rust-first (op aether_exit_verify): exit policy
+            // and proven loc only (no endpoint/credentials).
+            // Accept is AND: a validated Rust non-accept blocks
+            // a Kotlin accept fail-closed, and a Rust accept
+            // can never override a Kotlin reject/probe-again;
+            // null/malformed wire (or a policy the key=value
+            // wire cannot carry) falls back to Kotlin.
+            val rustAction = if (policy.any { it == '\n' || it == '\r' }) {
+                null
+            } else {
+                rustFields(
+                    "aether_exit_verify",
+                    "policy=$policy\nloc=${loc.orEmpty()}\nattempt=${i + 1}",
+                )?.takeIf { fields ->
+                    fields.keys == setOf(
+                        "ok", "action", "probeDelayMs", "failMessage",
+                    ) &&
+                        fields["ok"] in setOf("0", "1") &&
+                        fields["action"] in setOf(
+                            "accept", "reject", "probe_again",
+                        ) &&
+                        (fields["action"] == "accept") ==
+                        (fields["ok"] == "1") &&
+                        fields["probeDelayMs"] == "1000" &&
+                        fields["failMessage"] ==
+                        "Aether exit country check failed; " +
+                        "not connecting with an unverified exit"
+                }?.get("action")
+            }
+            if (kotlinOk) return rustAction == null || rustAction == "accept"
             if (loc != null) return false
-            if (i < 2) Thread.sleep(1_000)
+            // Re-probe delay is Kotlin's 1s; the Rust
+            // probeDelayMs above is validated equal to it
+            // before its action is consumed at all.
+            if (kotlinAction == "probe_again") Thread.sleep(1_000)
         }
         return false
     }
@@ -720,10 +1129,63 @@ class AetherController(
                 if (ok) rtts += System.currentTimeMillis() - t0 else failures++
                 if (i < QUALITY_PROBES - 1) Thread.sleep(200)
             }
+            // Rust-first (3.4.56, op aether_quality_summary):
+            // RTT numbers and the failure count only; the
+            // endpoint and credentials never cross the wire.
+            // Report/loss/median are used only on exact
+            // equality with Kotlin (including no report when
+            // every probe failed); null/malformed/disagreeing
+            // wire falls back to the Kotlin summary unchanged.
+            val kotlinMedian = rtts.sorted().getOrNull(rtts.size / 2)
+            val kotlinLoss = failures.toDouble() / QUALITY_PROBES
+            val rustQuality = rustBrainCall(
+                "aether_quality_summary",
+                "rttsMs=${rtts.joinToString(",")}\nfailures=$failures",
+            )?.let { out ->
+                val fields = mutableMapOf<String, String>()
+                for (line in out.split('\n')) {
+                    if (line.isEmpty()) continue
+                    val i = line.indexOf('=')
+                    if (i <= 0 ||
+                        fields.put(line.substring(0, i), line.substring(i + 1)) != null
+                    ) {
+                        return@let null
+                    }
+                }
+                if (rtts.isEmpty()) {
+                    if (fields.keys == setOf("report", "lossRatio", "medianPingMs") &&
+                        fields["report"] == "0" &&
+                        fields["lossRatio"].isNullOrEmpty() &&
+                        fields["medianPingMs"].isNullOrEmpty()
+                    ) {
+                        false to (kotlinLoss to (kotlinMedian ?: 0L))
+                    } else {
+                        null
+                    }
+                } else if (fields.keys == setOf(
+                        "report", "lossRatio", "medianPingMs", "probes",
+                        "probeTimeoutMs", "probeSpacingMs", "capMs",
+                    ) &&
+                    fields["report"] == "1" &&
+                    fields["lossRatio"]?.toDoubleOrNull() == kotlinLoss &&
+                    fields["medianPingMs"]?.toLongOrNull() == kotlinMedian &&
+                    fields["probes"] == QUALITY_PROBES.toString() &&
+                    fields["probeTimeoutMs"] == "2000" &&
+                    fields["probeSpacingMs"] == "200" &&
+                    fields["capMs"] == QUALITY_CAP_MS.toString()
+                ) {
+                    true to (fields.getValue("lossRatio").toDouble() to
+                        fields.getValue("medianPingMs").toLong())
+                } else {
+                    null
+                }
+            }
+            if (rustQuality != null && !rustQuality.first) return@Thread
             if (rtts.isEmpty()) return@Thread
             if (!active.get() || gen != generation || mySession != session) return@Thread
-            val median = rtts.sorted()[rtts.size / 2]
-            runCatching { callback(endpoint, failures.toDouble() / QUALITY_PROBES, median) }
+            val median = rustQuality?.second?.second ?: kotlinMedian ?: return@Thread
+            val loss = rustQuality?.second?.first ?: kotlinLoss
+            runCatching { callback(endpoint, loss, median) }
         }, "aether-quality").apply { isDaemon = true }.start()
     }
 
@@ -731,12 +1193,43 @@ class AetherController(
         val m = ENDPOINT_PATTERNS.firstNotNullOfOrNull { it.find(line) } ?: return null
         val raw = m.groupValues[1].trim().trimEnd('.', ',', ')', ']')
         // Only a validated ip:port (or [ipv6]:port) may be pinned.
-        val hostPort = HOST_PORT.matchEntire(raw) ?: return null
-        val port = hostPort.groupValues[3].toInt()
-        if (port !in 1..65535) return null
-        val v4 = hostPort.groupValues[2]
-        if (v4.isNotEmpty() && v4.split('.').any { it.toInt() > 255 }) return null
-        return raw
+        val hostPort = HOST_PORT.matchEntire(raw)
+        val kotlin = when {
+            hostPort == null -> null
+            hostPort.groupValues[3].toInt() !in 1..65535 -> null
+            hostPort.groupValues[2].isNotEmpty() &&
+                hostPort.groupValues[2].split('.').any { it.toInt() > 255 } -> null
+            else -> raw
+        }
+        // Rust-first (3.4.56, op aether_parse_endpoint): only a
+        // core log line already matching an endpoint pattern is
+        // sent (other log lines never cross). The Rust endpoint
+        // is used only on exact equality with the Kotlin
+        // validated endpoint, including both rejecting; null/
+        // malformed/disagreeing wire falls back to Kotlin, so
+        // only a validated ip:port / [ipv6]:port may be pinned.
+        val rust = rustBrainCall("aether_parse_endpoint", "\n\n$line")
+            ?.let { out ->
+                val fields = mutableMapOf<String, String>()
+                for (replyLine in out.split('\n')) {
+                    if (replyLine.isEmpty()) continue
+                    val i = replyLine.indexOf('=')
+                    if (i <= 0 ||
+                        fields.put(
+                            replyLine.substring(0, i),
+                            replyLine.substring(i + 1),
+                        ) != null
+                    ) {
+                        return@let null
+                    }
+                }
+                if (fields.keys != setOf("endpoint")) {
+                    null
+                } else {
+                    fields.getValue("endpoint").ifEmpty { null }
+                }
+            }
+        return if (rust == kotlin && rust != null) rust else kotlin
     }
 
     /** Zero Trust email code, delivered to the core on stdin. */

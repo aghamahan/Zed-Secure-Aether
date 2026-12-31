@@ -1,5 +1,6 @@
 package dev.cluvex.zedsecure.domain.config
 
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import kotlinx.serialization.Serializable
 
 /**
@@ -145,11 +146,20 @@ data class AetherProfile(
          * no US state) is migrated back to no lock once; choosing
          * "!IR" explicitly afterwards is kept.
          */
-        fun isEmptyConfigWithDefaultExit(profile: AetherProfile): Boolean =
-            profile.exitCountry.trim().uppercase() == EXIT_ANY_NOT_IR &&
+        fun isEmptyConfigWithDefaultExit(profile: AetherProfile): Boolean {
+            val kotlin = profile.exitCountry.trim().uppercase() == EXIT_ANY_NOT_IR &&
                 profile.endpoint.isBlank() &&
                 profile.team.isBlank() &&
                 profile.usState.isBlank()
+            // Rust-first (3.4.56, op aether_profile_decision):
+            // policy strings and blank-ness flags only; the team,
+            // endpoint and US-state values never cross the wire.
+            // Rust is used only on exact equality with Kotlin;
+            // null/malformed wire falls back to Kotlin unchanged.
+            val rust = aetherDecision(profile)?.get("isEmptyConfigWithDefaultExit")
+                ?.let { if (it == "1") true else if (it == "0") false else null }
+            return if (rust != null && rust == kotlin) rust else kotlin
+        }
 
         /**
          * Countries with a public NAT64 the Aether core knows
@@ -171,6 +181,18 @@ data class AetherProfile(
          * carrier (the core rejects the combination).
          */
         fun goolNat64Country(profile: AetherProfile): String? {
+            val kotlin = goolNat64CountryKotlin(profile)
+            // Rust-first (3.4.56, op aether_profile_decision):
+            // exact equality with Kotlin only; null/malformed
+            // wire falls back to the Kotlin decision unchanged.
+            val fields = aetherDecision(profile)
+            val rust = fields?.get("goolNat64Country")
+                ?.takeIf { it.isEmpty() || it in NAT64_EXIT_COUNTRIES }
+                ?.ifEmpty { null }
+            return if (fields != null && rust == kotlin) rust else kotlin
+        }
+
+        private fun goolNat64CountryKotlin(profile: AetherProfile): String? {
             if (profile.team.isNotBlank()) return null
             // 3.4.25: explicit MASQUE is the carrier gool runs
             // over, not a reason to gate a NAT64 exit behind a
@@ -190,22 +212,100 @@ data class AetherProfile(
          * "!IR" and needs no helper tunnel at all. Null only
          * for WireGuard / Zero Trust own paths. */
         const val NOT_IR_NAT64_COUNTRY = "NL"
-        fun notIrNat64Country(profile: AetherProfile): String? =
-            if (profile.exitCountry.trim().uppercase() == EXIT_ANY_NOT_IR)
-                goolNat64Country(profile.copy(exitCountry = NOT_IR_NAT64_COUNTRY))
-            else null
+        fun notIrNat64Country(profile: AetherProfile): String? {
+            val kotlin =
+                if (profile.exitCountry.trim().uppercase() == EXIT_ANY_NOT_IR)
+                    goolNat64CountryKotlin(
+                        profile.copy(exitCountry = NOT_IR_NAT64_COUNTRY),
+                    )
+                else null
+            // Rust-first (3.4.56, op aether_profile_decision):
+            // exact equality with Kotlin only; null/malformed
+            // wire falls back to the Kotlin decision unchanged.
+            val fields = aetherDecision(profile)
+            val rust = fields?.get("notIrNat64Country")
+                ?.takeIf { it.isEmpty() || it == NOT_IR_NAT64_COUNTRY }
+                ?.ifEmpty { null }
+            return if (fields != null && rust == kotlin) rust else kotlin
+        }
 
         /** True when the Psiphon handshake helper can steer the exit. */
-        fun handshakeSteerable(protocol: String, transport: String): Boolean =
-            protocol != PROTOCOL_WG && transport != TRANSPORT_H2
+        fun handshakeSteerable(protocol: String, transport: String): Boolean {
+            val kotlin = protocol != PROTOCOL_WG && transport != TRANSPORT_H2
+            // Rust-first (3.4.56, op aether_profile_decision):
+            // exact equality with Kotlin only, so a Rust skew can
+            // neither force steering nor skip it; null/malformed
+            // wire falls back to the Kotlin decision unchanged.
+            val rust = aetherDecision(
+                AetherProfile(protocol = protocol, transport = transport),
+            )?.get("handshakeSteerable")
+                ?.let { if (it == "1") true else if (it == "0") false else null }
+            return if (rust != null && rust == kotlin) rust else kotlin
+        }
 
         /** Readiness probe budget for a scan mode, mirroring Oblivion. */
-        fun probeBudgetMs(scanMode: String): Long = when (scanMode) {
-            SCAN_TURBO -> 45_000L
-            SCAN_THOROUGH -> 180_000L
-            SCAN_STEALTH -> 240_000L
-            SCAN_IRONCLAD -> 300_000L
-            else -> 120_000L
-        } + 60_000L
+        fun probeBudgetMs(scanMode: String): Long {
+            val kotlin = when (scanMode) {
+                SCAN_TURBO -> 45_000L
+                SCAN_THOROUGH -> 180_000L
+                SCAN_STEALTH -> 240_000L
+                SCAN_IRONCLAD -> 300_000L
+                else -> 120_000L
+            } + 60_000L
+            // Rust-first (3.4.56, op aether_profile_decision):
+            // exact equality with Kotlin only; null/malformed
+            // wire falls back to the Kotlin budget unchanged.
+            val rust = aetherDecision(AetherProfile(scanMode = scanMode))
+                ?.get("probeBudgetMs")?.toLongOrNull()
+            return if (rust != null && rust == kotlin) rust else kotlin
+        }
+
+        /**
+         * Rust-first (3.4.56, op aether_profile_decision) wire:
+         * exit/protocol/transport/scan-mode policy strings plus
+         * blank-ness flags. Team, endpoint, US-state and every
+         * access-token value stay in Kotlin and never cross.
+         * Strict parse: duplicate keys, a missing field or any
+         * extra field is malformed and returns null (fallback).
+         */
+        private fun aetherDecision(profile: AetherProfile): Map<String, String>? {
+            val wire = listOf(
+                profile.exitCountry, profile.protocol,
+                profile.transport, profile.scanMode,
+            )
+            if (wire.any { value -> value.any { it == '\n' || it == '\r' } }) {
+                return null
+            }
+            val out = rustBrainCall(
+                "aether_profile_decision",
+                buildString {
+                    appendLine("exitCountry=${profile.exitCountry}")
+                    appendLine("protocol=${profile.protocol}")
+                    appendLine("transport=${profile.transport}")
+                    appendLine("scanMode=${profile.scanMode}")
+                    appendLine("teamBlank=${if (profile.team.isBlank()) 1 else 0}")
+                    appendLine("endpointBlank=${if (profile.endpoint.isBlank()) 1 else 0}")
+                    appendLine("usStateBlank=${if (profile.usState.isBlank()) 1 else 0}")
+                    appendLine("usStateStrict=${if (profile.usStateStrict) 1 else 0}")
+                },
+            ) ?: return null
+            val fields = mutableMapOf<String, String>()
+            for (line in out.split('\n')) {
+                if (line.isEmpty()) continue
+                val i = line.indexOf('=')
+                if (i <= 0 ||
+                    fields.put(line.substring(0, i), line.substring(i + 1)) != null
+                ) {
+                    return null
+                }
+            }
+            val expected = setOf(
+                "goolNat64Country", "notIrNat64Country",
+                "handshakeSteerable", "probeBudgetMs",
+                "isEmptyConfigWithDefaultExit", "exitLocEnv",
+                "exitPolicyLabel",
+            )
+            return fields.takeIf { it.keys == expected }
+        }
     }
 }

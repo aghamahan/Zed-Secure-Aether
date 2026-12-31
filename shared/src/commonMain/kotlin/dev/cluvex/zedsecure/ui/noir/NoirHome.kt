@@ -100,6 +100,7 @@ import androidx.compose.ui.unit.sp
 import dev.cluvex.zedsecure.core.ConnectionFault
 import dev.cluvex.zedsecure.data.net.NetworkInfo
 import dev.cluvex.zedsecure.domain.config.Subscription
+import dev.cluvex.zedsecure.domain.config.expiryDecision
 import dev.cluvex.zedsecure.domain.model.ConnectionState
 import dev.cluvex.zedsecure.domain.model.NoirBlock
 import dev.cluvex.zedsecure.domain.model.NoirDensity
@@ -1214,17 +1215,19 @@ private fun PlanBlock(sub: Subscription, onClick: () -> Unit, modifier: Modifier
     val c = Noir.colors
     val motion = Noir.motion
     val now = currentTimeMillis()
-    val used = sub.used
+    // Rust-first (3.4.55, op x20_subscription_expiry) via
+    // Subscription.expiryDecision; Kotlin fraction/alert below.
+    val expiry = sub.expiryDecision(now)
+    val used = expiry.used
     val total = sub.total
     val fraction = if (used != null && total != null && total > 0) {
         (used.toDouble() / total).toFloat().coerceIn(0f, 1f)
     } else {
         null
     }
-    val expireAt = sub.expireAt
-    val expired = expireAt != null && expireAt <= now
-    val daysLeft = expireAt?.let { ((it - now) / 86_400_000L).toInt() }
-    val exhausted = fraction != null && fraction >= 1f
+    val expired = expiry.expired
+    val daysLeft = expiry.daysLeft
+    val exhausted = expiry.exhausted
     val usageText = when {
         used != null && total != null -> stringResource(
             Res.string.subs_usage,

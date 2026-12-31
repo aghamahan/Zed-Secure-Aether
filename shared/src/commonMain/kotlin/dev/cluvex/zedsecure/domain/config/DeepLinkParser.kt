@@ -173,12 +173,54 @@ data class DeepLinkPreview(
     val insecure: Boolean = false,
 ) {
     companion object {
+        private val INSECURE_REGEX =
+            Regex("(?i)(allowInsecure|allow_insecure|insecure|skip-cert-verify)[=:][ ]*(1|true)")
+
+        // Rust-first (3.4.55, op m15_deep_link_preview): preview
+        // detail (subscription host / config scheme) and the
+        // insecure-certificate flag. The link itself is a secret
+        // and never crosses the wire: only a synthetic text with
+        // the host or scheme (plus the matched insecure key,
+        // which carries no credential) is sent. Null brain,
+        // wire-unsafe detail, or a reply disagreeing with the
+        // Kotlin values returns null and Kotlin decides.
+        private fun rustPreview(
+            kind: String,
+            syntheticText: String,
+            expectedDetail: String,
+            expectedInsecure: Boolean,
+        ): Pair<String, Boolean>? {
+            if (syntheticText.any { it == '\n' || it == '\r' }) return null
+            val out = rustBrainCall(
+                "m15_deep_link_preview",
+                "kind=$kind\ntext=$syntheticText",
+            ) ?: return null
+            val fields = HashMap<String, String>()
+            for (line in out.split('\n')) {
+                val i = line.indexOf('=')
+                if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) return null
+            }
+            if (fields.keys != setOf("detail", "insecure")) return null
+            val insecure = when (fields["insecure"]) {
+                "1" -> true
+                "0" -> false
+                else -> return null
+            }
+            val detail = fields.getValue("detail")
+            return if (detail == expectedDetail && insecure == expectedInsecure) {
+                detail to insecure
+            } else {
+                null
+            }
+        }
+
         fun of(request: DeepLinkRequest): DeepLinkPreview = when (request) {
-            is DeepLinkRequest.Subscription -> DeepLinkPreview(
-                name = request.name,
-                detail = request.url.substringAfter("://").substringBefore('/').substringBefore('?')
-                    .substringAfterLast('@'),
-            )
+            is DeepLinkRequest.Subscription -> {
+                val host = request.url.substringAfter("://").substringBefore('/').substringBefore('?')
+                    .substringAfterLast('@')
+                val rust = rustPreview("subscription", "https://$host/", host, expectedInsecure = false)
+                DeepLinkPreview(name = request.name, detail = rust?.first ?: host)
+            }
             is DeepLinkRequest.ConfigText -> configPreview(request.text)
         }
 
@@ -199,12 +241,25 @@ data class DeepLinkPreview(
                 )
             }
             val parsed = runCatching { ConfigParser.parse(text) }.getOrNull()
-            val insecure = parsed?.tls?.allowInsecure == true ||
-                Regex("(?i)(allowInsecure|allow_insecure|insecure|skip-cert-verify)[=:][ ]*(1|true)").containsMatchIn(text)
+            val insecureMatch = INSECURE_REGEX.find(text)
+            val scheme = text.substringBefore("://")
+            // Only a plain scheme crosses the wire (see
+            // rustPreview); without "://" the whole text would be
+            // the "scheme", so those previews stay in Kotlin.
+            val rust = if ("://" in text && scheme.length in 1..32 &&
+                scheme.all { it.isLetterOrDigit() || it == '+' || it == '-' || it == '.' }
+            ) {
+                val synthetic = scheme + "://host" +
+                    (insecureMatch?.let { "?" + it.value } ?: "")
+                rustPreview("config", synthetic, scheme.uppercase(), insecureMatch != null)
+            } else {
+                null
+            }
+            val insecure = parsed?.tls?.allowInsecure == true || (rust?.second ?: (insecureMatch != null))
             return DeepLinkPreview(
                 name = parsed?.remark?.takeIf { it.isNotBlank() },
                 detail = parsed?.let { c -> "${c.protocol.label} · ${c.address}:${c.port}" }
-                    ?: text.substringBefore("://").uppercase(),
+                    ?: rust?.first ?: scheme.uppercase(),
                 insecure = insecure,
             )
         }

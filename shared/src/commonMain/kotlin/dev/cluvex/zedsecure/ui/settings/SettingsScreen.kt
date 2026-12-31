@@ -33,6 +33,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.cluvex.zedsecure.ui.platform.AutomaticRendering
 import dev.cluvex.zedsecure.ui.platform.LocalPlatform
 import dev.cluvex.zedsecure.domain.model.AppLanguage
+import dev.cluvex.zedsecure.domain.model.nativeName
 import dev.cluvex.zedsecure.domain.model.AppSettings
 import dev.cluvex.zedsecure.domain.model.RenderingMode
 import dev.cluvex.zedsecure.domain.model.FragmentPackets
@@ -709,11 +710,13 @@ private fun UiPage(
                 title = stringResource(Res.string.settings_language),
                 options = listOf(
                     AppLanguage.System to stringResource(Res.string.settings_language_system),
-                    AppLanguage.English to "English",
-                    AppLanguage.Persian to "فارسی",
-                    AppLanguage.Chinese to "中文",
-                    AppLanguage.Russian to "Русский",
-                    AppLanguage.Spanish to "Español",
+                    // Rust-first (3.4.54, op extra12_language_rtl,
+                    // names only); Kotlin names are the fallback.
+                    AppLanguage.English to AppLanguage.English.nativeName(),
+                    AppLanguage.Persian to AppLanguage.Persian.nativeName(),
+                    AppLanguage.Chinese to AppLanguage.Chinese.nativeName(),
+                    AppLanguage.Russian to AppLanguage.Russian.nativeName(),
+                    AppLanguage.Spanish to AppLanguage.Spanish.nativeName(),
                 ),
                 selected = s.language,
                 onSelected = onLanguage,
@@ -1769,7 +1772,7 @@ private fun SettingsBackupGroup(s: AppSettings, onUpdate: ((AppSettings) -> AppS
             },
             confirmButton = {
                 androidx.compose.material3.TextButton(
-                    enabled = backupPassword.length >= 12,
+                    enabled = backupPasswordAccepted(backupPassword.length),
                     onClick = {
                         val password = backupPassword.toCharArray()
                         backupPassword = ""
@@ -1801,7 +1804,7 @@ private fun SettingsBackupGroup(s: AppSettings, onUpdate: ((AppSettings) -> AppS
                                     platform.toast(invalid)
                                 } else {
                                     val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                                        repository.restoreBackup(backup.subscriptions, backup.profiles, backup.activeId)
+                                        restoreWithRustPlan(repository, backup)
                                     }
                                     backup.settings?.let { restored -> onUpdate { restored } }
                                     platform.toast(
@@ -1834,15 +1837,25 @@ private fun SettingsBackupGroup(s: AppSettings, onUpdate: ((AppSettings) -> AppS
                     if (!platform.sensitiveActionAllowed("backup-restore")) { platform.toast(invalid); return@SettingsActionRow }
                     scope.launch {
                         val pick = platform.pickFileBytes() ?: return@launch
+                        if (!importValidatePicked(pick.bytes.size)) {
+                            platform.toast(invalid)
+                            return@launch
+                        }
                         val text = pick.bytes.decodeToString()
-                        if (dev.cluvex.zedsecure.crypto.BackupCrypto.isEncrypted(text)) {
+                        // Rust-first (3.4.56, op m15_backup_envelope):
+                        // mark/version/presence flags only, in a
+                        // synthetic envelope; the backup body never
+                        // crosses. The validated route drives the
+                        // branch order below (encrypted -> password,
+                        // app backup, settings-only, invalid), with
+                        // the Rust fallback route used when the app
+                        // backup parse fails, exactly as Kotlin did.
+                        val (route, fallbackRoute) = backupEnvelopeRoute(text)
+                        if (route == "encrypted_password") {
                             pendingRestoreText = text
                             return@launch
                         }
-                        val backup = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                            dev.cluvex.zedsecure.data.config.AppBackup.read(text)
-                        }
-                        if (backup == null) {
+                        if (route == "settings_only") {
                             val settingsOnly = dev.cluvex.zedsecure.domain.model.SettingsBackup.read(text)
                             if (settingsOnly == null) {
                                 platform.toast(invalid)
@@ -1852,8 +1865,29 @@ private fun SettingsBackupGroup(s: AppSettings, onUpdate: ((AppSettings) -> AppS
                             }
                             return@launch
                         }
+                        if (route != "app_backup") {
+                            platform.toast(invalid)
+                            return@launch
+                        }
+                        val backup = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            dev.cluvex.zedsecure.data.config.AppBackup.read(text)
+                        }
+                        if (backup == null) {
+                            val settingsOnly = if (fallbackRoute == "settings_only") {
+                                dev.cluvex.zedsecure.domain.model.SettingsBackup.read(text)
+                            } else {
+                                null
+                            }
+                            if (settingsOnly == null) {
+                                platform.toast(invalid)
+                            } else {
+                                onUpdate { settingsOnly }
+                                platform.toast(imported)
+                            }
+                            return@launch
+                        }
                         val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                            repository.restoreBackup(backup.subscriptions, backup.profiles, backup.activeId)
+                            restoreWithRustPlan(repository, backup)
                         }
                         backup.settings?.let { restored -> onUpdate { restored } }
                         platform.toast(
@@ -1882,6 +1916,10 @@ private fun SettingsBackupGroup(s: AppSettings, onUpdate: ((AppSettings) -> AppS
                 if (!platform.sensitiveActionAllowed("settings-import")) { platform.toast(invalid); return@SettingsActionRow }
                 scope.launch {
                     val pick = platform.pickFileBytes() ?: return@launch
+                    if (!importValidatePicked(pick.bytes.size)) {
+                        platform.toast(invalid)
+                        return@launch
+                    }
                     val restored = dev.cluvex.zedsecure.domain.model.SettingsBackup.read(pick.bytes.decodeToString())
                     if (restored == null) {
                         platform.toast(invalid)
@@ -1892,6 +1930,255 @@ private fun SettingsBackupGroup(s: AppSettings, onUpdate: ((AppSettings) -> AppS
                 }
             },
         )
+    }
+}
+
+
+// Rust-first (3.4.56) backup helpers for SettingsBackupGroup.
+// Only flags, lengths, counts, ids and hashed url/payload tokens
+// cross to Rust; passwords, subscription urls, profile payloads
+// and backup bodies never do. Every helper validates the Rust
+// reply exactly against the Kotlin decision and falls back to
+// that Kotlin decision on null/malformed/mismatched wire.
+private fun settingsRustFields(op: String, input: String): Map<String, String>? {
+    val out = dev.cluvex.zedsecure.platform.rustBrainCall(op, input) ?: return null
+    val fields = mutableMapOf<String, String>()
+    for (line in out.split('\n')) {
+        val i = line.indexOf('=')
+        if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+            return null
+        }
+    }
+    return fields
+}
+
+// Rust-first (3.4.56, op m15_backup_password): length only, ANDed with the Kotlin gate.
+private fun backupPasswordAccepted(length: Int): Boolean {
+    val kotlinAccepted = length >= 12
+    val rust = settingsRustFields(
+        "m15_backup_password",
+        "passwordLength=$length",
+    )?.takeIf {
+        it == mapOf(
+            "accepted" to if (kotlinAccepted) "1" else "0",
+            "minPasswordLength" to "12",
+        )
+    }
+    return kotlinAccepted && (rust == null || rust.getValue("accepted") == "1")
+}
+
+// Rust-first (3.4.56, op extra12b_import_validate, kind=picked): size only. The picker
+// already caps at 64 MiB; this is the same cap, fail-closed, at
+// the restore/import branch.
+private fun importValidatePicked(sizeBytes: Int): Boolean {
+    val limit = 64 * 1024 * 1024
+    val kotlinAccept = sizeBytes in 0..limit
+    val rust = settingsRustFields(
+        "extra12b_import_validate",
+        "kind=picked\nsizeBytes=$sizeBytes",
+    )?.takeIf {
+        it == mapOf(
+            "decision" to if (kotlinAccept) "accept" else "reject_too_large",
+            "limitBytes" to limit.toString(),
+            "limitMiB" to "64",
+            "maxBytesRead" to (limit + 64 * 1024).toString(),
+            "failClosed" to "1",
+        )
+    }
+    return kotlinAccept && (rust == null || rust.getValue("decision") == "accept")
+}
+
+// Rust-first (3.4.56, op m15_backup_envelope): synthetic marks/version only.
+private fun backupEnvelopeRoute(text: String): Pair<String, String> {
+    val encrypted = text.contains("\"zedsecureEncryptedBackup\"")
+    val settingsMark = text.contains("\"zedsecureSettings\"")
+    val hasSettings = text.contains("\"settings\"")
+    val appVersion = Regex("\"zedsecureBackup\"\\s*:\\s*\"?(-?\\d+)")
+        .find(text)?.groupValues?.get(1)?.toIntOrNull()
+    val kotlinRoute: Pair<String, String> = when {
+        encrypted -> "encrypted_password" to "invalid"
+        (appVersion ?: 0) > 0 -> "app_backup" to
+            if (settingsMark && hasSettings) "settings_only" else "invalid"
+        settingsMark && hasSettings -> "settings_only" to "invalid"
+        else -> "invalid" to "invalid"
+    }
+    val synthetic = buildString {
+        append('{')
+        if (encrypted) append("\"zedsecureEncryptedBackup\":1,")
+        appVersion?.let { append("\"zedsecureBackup\":").append(it).append(',') }
+        if (settingsMark) append("\"zedsecureSettings\":1,")
+        if (hasSettings) append("\"settings\":{},")
+        if (last() == ',') deleteCharAt(lastIndex)
+        append('}')
+    }
+    val rust = settingsRustFields("m15_backup_envelope", synthetic)?.takeIf {
+        it == mapOf(
+            "route" to kotlinRoute.first,
+            "fallbackRoute" to kotlinRoute.second,
+            "appVersion" to (appVersion?.toString() ?: ""),
+            "encrypted" to if (encrypted) "1" else "0",
+            "settingsMark" to if (settingsMark) "1" else "0",
+            "hasSettings" to if (hasSettings) "1" else "0",
+            "plaintext" to
+                if (!encrypted && kotlinRoute.first != "invalid") "1" else "0",
+        )
+    }
+    return if (rust != null) {
+        rust.getValue("route") to rust.getValue("fallbackRoute")
+    } else {
+        kotlinRoute
+    }
+}
+
+// Rust-first (3.4.56, op m15_restore_backup_plan): ids, flags and hashed url/payload
+// tokens only. A validated total no-op plan skips the repository
+// merge (it would add and persist nothing and leave the active
+// profile untouched); otherwise the repository merge runs and
+// its result is authoritative for the toast counts.
+private fun restoreWithRustPlan(
+    repository: dev.cluvex.zedsecure.data.config.ConfigRepository,
+    backup: dev.cluvex.zedsecure.data.config.AppBackup.Contents,
+): dev.cluvex.zedsecure.data.config.ConfigRepository.RestoreResult {
+    val existingSubs = repository.subscriptions.value
+    val existingProfiles = repository.profiles.value
+    val activeExists = repository.activeId.value
+        ?.let { id -> existingProfiles.any { it.id == id } } == true
+
+    // Kotlin expected plan, mirroring ConfigRepository.restoreBackup.
+    val subIds = existingSubs.mapTo(HashSet()) { it.id }
+    val subUrls = existingSubs.mapNotNullTo(HashSet()) {
+        it.url.trim().takeIf(String::isNotEmpty)
+    }
+    val presentFeeds = HashSet<String>()
+    val addedSubIds = ArrayList<String>()
+    backup.subscriptions.filterNot { it.isGeph }.forEach { sub ->
+        val url = sub.url.trim()
+        when {
+            sub.id in subIds -> if (url.isNotEmpty()) presentFeeds += sub.id
+            url.isNotEmpty() && url in subUrls -> presentFeeds += sub.id
+            else -> {
+                addedSubIds += sub.id
+                subIds += sub.id
+                if (url.isNotEmpty()) subUrls += url
+            }
+        }
+    }
+    val profileIds = existingProfiles.mapTo(HashSet()) { it.id }
+    val payloads = existingProfiles.mapNotNullTo(HashSet()) { it.rawPayload() }
+    val addedProfiles = ArrayList<Pair<String, String>>()
+    backup.profiles.filterNot { it.isGeph }.forEach { profile ->
+        if (profile.subscriptionId in presentFeeds || profile.id in profileIds) {
+            return@forEach
+        }
+        val payload = profile.rawPayload()
+        if (payload != null && !profile.isLocked && payload in payloads) {
+            return@forEach
+        }
+        val effectiveSub =
+            if (profile.subscriptionId.isEmpty() || profile.subscriptionId in subIds) {
+                profile.subscriptionId
+            } else {
+                ""
+            }
+        addedProfiles += profile.id to effectiveSub
+        profileIds += profile.id
+        if (payload != null) payloads += payload
+    }
+    val expectedSetActive = backup.activeId
+        ?.takeIf { it.isNotEmpty() && !activeExists && it in profileIds }
+        .orEmpty()
+
+    fun token(value: String?): String =
+        if (value.isNullOrEmpty()) "" else "h${value.length}_${value.hashCode()}"
+    val allIds = existingSubs.map { it.id } + backup.subscriptions.map { it.id } +
+        existingProfiles.map { it.id } + backup.profiles.map { it.id } +
+        backup.profiles.map { it.subscriptionId } + listOfNotNull(backup.activeId)
+    val wireSafe = backup.activeId != "" &&
+        allIds.all { id -> id.none { it == '\t' || it == '\n' || it == '\r' } }
+    val rustPlan: Map<String, List<String>>? = if (!wireSafe) {
+        null
+    } else {
+        val input = buildString {
+            append("activeId=").append(backup.activeId.orEmpty()).append('\n')
+            append("activeExists=").append(if (activeExists) 1 else 0).append('\n')
+            existingSubs.forEach { sub ->
+                append("existingSub=").append(sub.id).append('\t')
+                    .append(token(sub.url.trim())).append('\t')
+                    .append(if (sub.isGeph) "geph" else "other").append('\n')
+            }
+            backup.subscriptions.forEach { sub ->
+                append("incomingSub=").append(sub.id).append('\t')
+                    .append(token(sub.url.trim())).append('\t')
+                    .append(if (sub.isGeph) "geph" else "other").append('\n')
+            }
+            existingProfiles.forEach { profile ->
+                val payload = profile.rawPayload()
+                append("existingProfile=").append(profile.id).append('\t')
+                    .append(if (payload != null) 1 else 0).append('\t')
+                    .append(token(payload)).append('\n')
+            }
+            backup.profiles.forEach { profile ->
+                val payload = profile.rawPayload()
+                append("incomingProfile=").append(profile.id).append('\t')
+                    .append(profile.subscriptionId).append('\t')
+                    .append(if (profile.isLocked) 1 else 0).append('\t')
+                    .append(if (profile.isGeph) 1 else 0).append('\t')
+                    .append(if (payload != null) 1 else 0).append('\t')
+                    .append(token(payload)).append('\n')
+            }
+        }
+        val out = dev.cluvex.zedsecure.platform.rustBrainCall(
+            "m15_restore_backup_plan",
+            input,
+        )
+        out?.let { wire ->
+            val fields = mutableMapOf<String, MutableList<String>>()
+            var malformed = false
+            for (line in wire.split('\n')) {
+                val i = line.indexOf('=')
+                if (i <= 0) {
+                    malformed = true
+                    break
+                }
+                fields.getOrPut(line.substring(0, i)) { mutableListOf() }
+                    .add(line.substring(i + 1))
+            }
+            if (malformed) null else fields
+        }?.takeIf { fields ->
+            fields["addedSubscriptions"] == listOf(addedSubIds.size.toString()) &&
+                fields["addedServers"] == listOf(addedProfiles.size.toString()) &&
+                (fields["addSub"] ?: emptyList()) == addedSubIds &&
+                (fields["presentFeed"] ?: emptyList()).toSet() == presentFeeds &&
+                (fields["addProfile"] ?: emptyList()) ==
+                addedProfiles.map { "${it.first}\t${it.second}" } &&
+                fields["setActive"] == listOf(expectedSetActive)
+        }
+    }
+
+    if (rustPlan != null && addedSubIds.isEmpty() && addedProfiles.isEmpty() &&
+        rustPlan.getValue("setActive").single().isEmpty()
+    ) {
+        return dev.cluvex.zedsecure.data.config.ConfigRepository.RestoreResult(0, 0)
+    }
+    val result = repository.restoreBackup(
+        backup.subscriptions,
+        backup.profiles,
+        backup.activeId,
+    )
+    // Toast counts come from the validated Rust plan when it
+    // agrees with the merge that actually ran; otherwise the
+    // repository result stands.
+    return if (rustPlan != null &&
+        rustPlan.getValue("addedSubscriptions").single().toIntOrNull() ==
+        result.subscriptions &&
+        rustPlan.getValue("addedServers").single().toIntOrNull() == result.servers
+    ) {
+        dev.cluvex.zedsecure.data.config.ConfigRepository.RestoreResult(
+            subscriptions = rustPlan.getValue("addedSubscriptions").single().toInt(),
+            servers = rustPlan.getValue("addedServers").single().toInt(),
+        )
+    } else {
+        result
     }
 }
 

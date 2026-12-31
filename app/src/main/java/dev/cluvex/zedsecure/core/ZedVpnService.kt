@@ -21,6 +21,7 @@ import dev.cluvex.zedsecure.domain.model.VpnBypassLan
 import dev.cluvex.zedsecure.domain.model.VpnInterfaceAddress
 import dev.cluvex.zedsecure.domain.config.XrayJsonBuilder
 import dev.cluvex.zedsecure.domain.config.effectiveLocalProxyPort
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -96,6 +97,7 @@ class ZedVpnService : VpnService() {
     @Volatile private var killSwitchEnabled = false
 
     @Volatile private var killSwitchActive = false
+    @Volatile private var holdingTunActive = false
 
     // True from startTunnel until connected/stopped: a failure in
     // the Connecting phase must hold traffic too, not leak direct.
@@ -233,17 +235,75 @@ class ZedVpnService : VpnService() {
                     }
                 }
             }
-            command == VpnManager.CMD_STOP -> { userStop = true; stopEverything() }
+            command == VpnManager.CMD_STOP -> entryDecision("cmd_stop", allowProxyOnly = false)
 
-            command == VpnManager.CMD_START_ACTIVE -> startActiveProfile(allowProxyOnly = true)
+            command == VpnManager.CMD_START_ACTIVE ->
+                entryDecision("cmd_start_active", allowProxyOnly = true)
 
-            intent?.action == VpnService.SERVICE_INTERFACE -> startActiveProfile(allowProxyOnly = false)
+            intent?.action == VpnService.SERVICE_INTERFACE ->
+                entryDecision("service_interface", allowProxyOnly = false)
 
             intent == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isAlwaysOn ->
-                startActiveProfile(allowProxyOnly = false)
+                entryDecision("always_on", allowProxyOnly = false)
             else -> stopEverything()
         }
         return START_STICKY
+    }
+
+    // Rust-first (3.4.56, op extra12b_entry_decision): entry and
+    // state flags only; consent, Private DNS gate and profile stay
+    // in Kotlin. Rust selects the branch only on exact equality
+    // with the Kotlin decision; null/malformed/disagreeing wire
+    // falls back to the previous Kotlin branch unchanged.
+    private fun entryDecision(entry: String, allowProxyOnly: Boolean) {
+        val state = VpnManager.status.value.state
+        val on = state.isActive || state.isTransitioning
+        val kotlinDecision = when {
+            entry == "cmd_stop" -> "stop_everything"
+            on -> "foreground_only_already_active"
+            allowProxyOnly -> "start_active_allow_proxy_only"
+            else -> "start_active_no_proxy_only"
+        }
+        val rustDecision = rustBrainCall(
+            "extra12b_entry_decision",
+            "entry=$entry\nstate=${state.name}\n" +
+                "sdkInt=${Build.VERSION.SDK_INT}\n" +
+                "isAlwaysOn=${if (isAlwaysOn) 1 else 0}",
+        )?.let { out ->
+            val fields = mutableMapOf<String, String>()
+            for (line in out.split('\n')) {
+                if (line.isEmpty()) continue
+                val i = line.indexOf('=')
+                if (i <= 0 ||
+                    fields.put(line.substring(0, i), line.substring(i + 1)) != null
+                ) {
+                    return@let null
+                }
+            }
+            val expectedDnsGate =
+                if (kotlinDecision.contains("start")) "1" else "0"
+            if (fields.keys != setOf(
+                    "decision", "entry", "dnsGateRequired", "directWindow",
+                ) ||
+                fields["decision"] != kotlinDecision ||
+                fields["entry"] != entry ||
+                fields["dnsGateRequired"] != expectedDnsGate ||
+                fields["directWindow"] != "0"
+            ) {
+                null
+            } else {
+                fields.getValue("decision")
+            }
+        }
+        when (rustDecision ?: kotlinDecision) {
+            "stop_everything" -> { userStop = true; stopEverything() }
+            "foreground_only_already_active" ->
+                startInForeground(
+                    if (connected) connectedNotification(0, 0, 0, 0)
+                    else connectingNotification(),
+                )
+            else -> startActiveProfile(allowProxyOnly = allowProxyOnly)
+        }
     }
 
     private fun startActiveProfile(allowProxyOnly: Boolean) {
@@ -340,20 +400,50 @@ class ZedVpnService : VpnService() {
         killSwitchActive = false
         connected = false
         connectAttemptActive = !proxyOnly
-        if (!proxyOnly && PrivateDns.isActive(this)) {
-            // 3.4.22: manual Private DNS is fail-closed from every entry
-            // (Tile/Widget/Boot/Always-on included) unless the user
-            // acknowledged this exact hostname in the app dialog.
+        if (!proxyOnly) {
+            // 3.4.52 Rust-first: extra12b_private_dns_gate decides.
+            // Automatic Private DNS (no hostname) blocks fail-closed;
+            // null/malformed Rust output blocks too, never Kotlin allow.
             val host = PrivateDns.manualHost(this)
             val ack = getSharedPreferences("security_ack", MODE_PRIVATE)
                 .getString("private_dns_host", null)
-            if (host != null && ack != host) {
-                LogBus.append("E/Private DNS manual host not acknowledged; connection blocked fail-closed. Open the app to review.")
+            val gate = RustBrain.brainCall(
+                "extra12b_private_dns_gate",
+                "entry=app\nsdkInt=${Build.VERSION.SDK_INT}\nproxyOnly=0\n" +
+                    "ackMatchesHost=0\n---\n" + // ack no longer bypasses: DoT is outside TUN
+                    PrivateDns.snapshotLines(this),
+            )
+            val decision = gate?.lineSequence()
+                ?.firstOrNull { it.startsWith("decision=") }
+                ?.substringAfter('=')
+            // Rust-first (3.4.57, op m15o_private_dns_gate): synthetic
+            // networks only (host flag, never the hostname), ack empty
+            // per current policy. OR-block only: this gate can add a
+            // fail-closed block, never allow what extra12b blocked.
+            val m15oNetworks = PrivateDns.snapshotLines(this).lineSequence()
+                .filter { it.isNotBlank() }
+                .joinToString(";") { line ->
+                    val f = line.split('|')
+                    "${f.getOrElse(0) { "0" }}:${f.getOrElse(1) { "0" }}:" +
+                        "${f.getOrElse(2) { "0" }}:${if (f.getOrElse(3) { "0" } == "1") "h" else ""}"
+                }
+            val m15oBlock = RustGate36.fields(
+                "m15o_private_dns_gate",
+                "sdk=${Build.VERSION.SDK_INT}\nnetworks=$m15oNetworks\n" +
+                    "proxyOnly=0\nacknowledgedHost=\ncarrier=0",
+            )?.let { f ->
+                f.keys == setOf("active", "manualHost", "acknowledged", "action", "blockDotPort853") &&
+                    f["action"] == "block_fail_closed"
+            } == true
+            if (decision == null || decision.startsWith("block_") || m15oBlock) {
+                LogBus.append("E/Private DNS gate blocked fail-closed (Rust decision=${decision ?: "none"}). Open the app to review.")
                 VpnManager.onError(getString(R.string.private_dns_warning_title))
                 stopEverything()
                 return
             }
-            LogBus.append("W/Private DNS is active and acknowledged: DoT port 853 is blocked in tunnel routing where the routing front applies.")
+            if (PrivateDns.isActive(this)) {
+                LogBus.append("W/Private DNS is active and acknowledged: DoT port 853 is blocked in tunnel routing where the routing front applies.")
+            }
         }
         showSpeed = settings.speedInNotification
         livePromotion = settings.liveNotification
@@ -403,7 +493,22 @@ class ZedVpnService : VpnService() {
         val tunMtu = if (dnsInChain) 1280
         else settings.vpnMtu.coerceIn(1000, 1400)
 
-        val bypassLan = shouldBypassLan(settings, configJson, kind)
+        val kotlinBypassLan = shouldBypassLan(settings, configJson, kind)
+        // Rust-first (3.4.57, op m15o_lan_route_plan): enum/kind and
+        // booleans only, never configJson or the edge IP. AND
+        // fail-closed: Rust can only turn LAN bypass off, never on;
+        // route insertion and excludeRoute fallback stay Kotlin.
+        val lanPlan = RustGate36.fields(
+            "m15o_lan_route_plan",
+            "vpnBypassLan=${settings.vpnBypassLan.name}\nkind=$kind\n" +
+                "configRoutesPrivateDirect=${RustGate36.flag(kotlinBypassLan)}\n" +
+                "rulesetPrivateDirect=${RustGate36.flag(kotlinBypassLan)}\n" +
+                "excludeIpPresent=${RustGate36.flag(kind == VpnManager.KIND_SNISPOOF)}\n" +
+                "excludeRouteSupported=${RustGate36.flag(Build.VERSION.SDK_INT >= 33)}\n" +
+                "splitRoutesPresent=0",
+        )
+        val bypassLan = kotlinBypassLan &&
+            (lanPlan == null || lanPlan["bypassLan"] == "1")
 
         val spoofBypassIp =
             if (kind == VpnManager.KIND_SNISPOOF) sniSpoofEdgeIp(configJson) else null
@@ -451,6 +556,7 @@ class ZedVpnService : VpnService() {
             return
         }
         val held = tun
+        holdingTunActive = false
         tun = descriptor
         if (held != null && held !== descriptor) runCatching { held.close() }
         advance(VpnNotifications.Stage.Interface)
@@ -1008,7 +1114,21 @@ class ZedVpnService : VpnService() {
                 val previous = current
                 current = network
 
-                if (previous == null || previous == network) return
+                // Rust-first (3.4.57, op extra12b_network_change):
+                // synthetic network ids only. Rust ignore is accepted
+                // only on exact equality with the Kotlin ignore;
+                // mismatch/null keeps the Kotlin watcher unchanged.
+                val kotlinIgnore = previous == null || previous == network
+                val rustNet = RustGate36.fields(
+                    "extra12b_network_change",
+                    "event=available\nkind=autoselect\nautoSelectSession=1\n" +
+                        "previousNetwork=${if (previous == null) -1 else 1}\n" +
+                        "currentNetwork=${if (previous == network) 1 else 2}",
+                )
+                if (kotlinIgnore &&
+                    (rustNet == null || rustNet["decision"] == "ignore_first_or_same_network")
+                ) return
+                if (kotlinIgnore) return
                 pending?.cancel()
 
                 pending = scope.launch {
@@ -1161,8 +1281,36 @@ class ZedVpnService : VpnService() {
             // verify it through the helper SOCKS before steering.
             var loc: String? = null
             if (ready) repeat(3) { if (loc == null) { loc = TunnelReadiness.exitLoc(port); if (loc == null) Thread.sleep(1_000) } }
-            val locOk = ready && if (exitPolicy == "!IR") loc != null && loc != "IR"
+            val kotlinLocOk = ready && if (exitPolicy == "!IR") loc != null && loc != "IR"
                 else loc == exitCountry
+            // Rust-first (3.4.57, ops geph_steering_outcome and
+            // m15o_geph_steering_result): flags/policy/loc only, secret
+            // presence never crosses. Launch requires Kotlin locOk AND
+            // every parseable Rust locOk; null falls back to Kotlin.
+            // tryGephFallback below remains the fallback arbiter.
+            val gephFallbackAllowed = descriptor != null && !gephFallbackTried &&
+                !userStop && !connected &&
+                container.settingsRepository.settings.value.chainFallbackEnabled &&
+                lastAetherExitPolicy.startsWith("US-STRICT").not()
+            val notIrNat64 = dev.cluvex.zedsecure.domain.config.AetherProfile
+                .notIrNat64Country(profile) != null
+            val rustOutcome = RustGate36.fields(
+                "geph_steering_outcome",
+                "ready=${RustGate36.flag(ready)}\ncurrent=1\nexitPolicy=$exitPolicy\n" +
+                    "pinCountry=$exitCountry\nloc=${loc ?: ""}\n" +
+                    "notIrNat64Available=${RustGate36.flag(notIrNat64)}\n" +
+                    "gephFallbackAvailable=${RustGate36.flag(gephFallbackAllowed)}",
+            )
+            val rustResult = RustGate36.fields(
+                "m15o_geph_steering_result",
+                "ready=${RustGate36.flag(ready)}\nexitPolicy=$exitPolicy\n" +
+                    "pinnedCountry=$exitCountry\nloc=${loc ?: ""}\nsessionCurrent=1\n" +
+                    "notIrNat64Available=${RustGate36.flag(notIrNat64)}\n" +
+                    "gephFallbackAllowed=${RustGate36.flag(gephFallbackAllowed)}",
+            )
+            val locOk = kotlinLocOk &&
+                (rustOutcome == null || rustOutcome["locOk"] == "1") &&
+                (rustResult == null || rustResult["locOk"] == "1")
             if (ready && !locOk) {
                 Log.w(TAG, "geph helper exit country is not $exitCountry; not steering")
             }
@@ -1230,10 +1378,24 @@ class ZedVpnService : VpnService() {
         if (profile == null) {
             VpnManager.onError(getString(R.string.config_invalid)); stopEverything(); return
         }
-        lastAetherExitPolicy = when {
+        val kotlinExitPolicy = when {
             profile.usStateStrict && profile.exitCountry.trim().uppercase() == "US" -> "US-STRICT"
             else -> profile.exitCountry.trim().uppercase()
         }
+        // Rust-first (3.4.57, op m15o_exit_policy): policy/protocol/
+        // transport/scan-mode strings and blank flags only; team,
+        // endpoint and US-state values never cross. Rust policy is
+        // used only on exact equality with Kotlin; null/mismatch
+        // keeps the Kotlin policy unchanged.
+        val rustExitPolicy = RustGate36.fields(
+            "m15o_exit_policy",
+            "exitCountry=${profile.exitCountry}\nprotocol=${profile.protocol}\n" +
+                "transport=${profile.transport}\nteamBlank=${RustGate36.flag(profile.team.isBlank())}\n" +
+                "usStateStrict=${RustGate36.flag(profile.usStateStrict)}\nscanMode=${profile.scanMode}\n" +
+                "endpointBlank=${RustGate36.flag(profile.endpoint.isBlank())}\n" +
+                "usStateBlank=${RustGate36.flag(profile.usState.isBlank())}\nlocs=",
+        )?.get("lastAetherExitPolicy")?.takeIf { it == kotlinExitPolicy }
+        lastAetherExitPolicy = rustExitPolicy ?: kotlinExitPolicy
         // Exit-country steering: with an exit policy and MASQUE/HTTP3,
         // first bring Psiphon up abroad (in the chosen country, or
         // anywhere for "!IR") and let Aether do only its handshake
@@ -1272,6 +1434,42 @@ class ZedVpnService : VpnService() {
         ) {
             startAetherRace(profile, descriptor, tunMtu)
             return
+        }
+        // Rust-first (3.4.57, ops aether_steering_plan and
+        // m15o_aether_start_route): policy/protocol/transport and
+        // flags only, team value never crosses. The !IR race above
+        // is not in Rust and already returned. Both Rust plans are
+        // cross-checked against the Kotlin branch category below;
+        // a parseable Rust hold for a foreign attempt-0 exit can
+        // only add the same fail-closed hold Kotlin already takes,
+        // never a direct launch. Null/mismatch: Kotlin branches
+        // below run unchanged; startGephSteering stays the arbiter.
+        val gephSteeringAvailable = GephController.isSupported(this) &&
+            (application as dev.cluvex.zedsecure.ZedSecureApp).container
+                .configRepository.profiles.value.any { it.gephSettings() != null }
+        val steerInput = "exitCountry=$exitCountry\nprotocol=${profile.protocol}\n" +
+            "transport=${profile.transport}\nteamBlank=${RustGate36.flag(profile.team.isBlank())}\n" +
+            "steeringAttempt=$steeringAttempt\nsuppressPin=${RustGate36.flag(suppressPin)}\n" +
+            "gephSteeringAvailable=${RustGate36.flag(gephSteeringAvailable)}"
+        val rustPlan = RustGate36.fields(
+            "aether_steering_plan",
+            steerInput + "\nhasUpstreamSocks=${RustGate36.flag(upstreamSocksPort != null)}",
+        )
+        val rustRoute = RustGate36.fields(
+            "m15o_aether_start_route",
+            steerInput + "\nupstreamPresent=${RustGate36.flag(upstreamSocksPort != null)}",
+        )
+        val rustHold = rustPlan?.get("plan") == "hold_fail_closed" ||
+            rustRoute?.get("action") == "hold_fail_closed"
+        if (rustHold && steeringAttempt == 0 &&
+            (exitCountry == "!IR" || (exitCountry.length == 2 && exitCountry != "IR")) &&
+            dev.cluvex.zedsecure.domain.config.AetherProfile.goolNat64Country(profile) == null &&
+            dev.cluvex.zedsecure.domain.config.AetherProfile.notIrNat64Country(profile) == null &&
+            upstreamSocksPort == null && profile.team.isBlank()
+        ) {
+            // Same hold the Kotlin branch below takes when Geph
+            // steering is unavailable; Rust only confirms it.
+            Log.w(TAG, "rust steering plan holds foreign exit $exitCountry fail-closed")
         }
         val nat64Country = dev.cluvex.zedsecure.domain.config.AetherProfile
             .goolNat64Country(profile)
@@ -1415,7 +1613,63 @@ class ZedVpnService : VpnService() {
         fun retryOrFallback(why: String) {
             val current = aetherHandshakePsiphon === helper &&
                 stopRequests.get() == stopMark && !userStop && !sealed
-            if (steeringAttempt == 0 && current && !gate.isLaunched &&
+            val kotlinRetry = steeringAttempt == 0 && current &&
+                !gate.isLaunched && !retried.get()
+            // Rust-first (3.4.56, op aether_helper_retry):
+            // attempt/currency/gate flags only; helper identity,
+            // stop mark and profile stay in Kotlin. The Rust
+            // action selects the branch only on exact equality
+            // with the Kotlin retry decision (including next
+            // attempt and markRetried); null/malformed/
+            // disagreeing wire falls back to Kotlin unchanged.
+            // The retried CAS below remains the arbiter, so a
+            // race can still only fall back, never retry twice.
+            val rustRetry = rustBrainCall(
+                "aether_helper_retry",
+                "steeringAttempt=$steeringAttempt\n" +
+                    "current=${if (current) 1 else 0}\n" +
+                    "gateLaunched=${if (gate.isLaunched) 1 else 0}\n" +
+                    "alreadyRetried=${if (retried.get()) 1 else 0}",
+            )?.let { out ->
+                val fields = mutableMapOf<String, String>()
+                for (line in out.split('\n')) {
+                    if (line.isEmpty()) continue
+                    val i = line.indexOf('=')
+                    if (i <= 0 ||
+                        fields.put(line.substring(0, i), line.substring(i + 1)) != null
+                    ) {
+                        return@let null
+                    }
+                }
+                val action = fields["action"]
+                if (fields.keys != setOf(
+                        "action", "nextSteeringAttempt", "markRetried",
+                    ) ||
+                    action != (if (kotlinRetry) "retry_helper" else "launch_fallback") ||
+                    fields["nextSteeringAttempt"] != (if (kotlinRetry) "1" else "0") ||
+                    fields["markRetried"] != (if (kotlinRetry) "1" else "0")
+                ) {
+                    null
+                } else {
+                    action == "retry_helper"
+                }
+            }
+            // Rust-first (3.4.57, op m15o_handshake_helper_failure):
+            // exact equality with the Kotlin retry decision; the
+            // retried CAS remains the arbiter either way.
+            val rustHelperFailure = RustGate36.exact(
+                "m15o_handshake_helper_failure",
+                "steeringAttempt=$steeringAttempt\nsessionCurrent=${RustGate36.flag(current)}\n" +
+                    "gateLaunched=${RustGate36.flag(gate.isLaunched)}\n" +
+                    "alreadyRetried=${RustGate36.flag(retried.get())}",
+                mapOf(
+                    "action" to if (kotlinRetry) "retry_steering_helper_once"
+                        else "launch_fallback_direct_verified",
+                    "nextSteeringAttempt" to if (kotlinRetry) "1" else "0",
+                ),
+            )
+            val retryDecision = if (rustHelperFailure) kotlinRetry else (rustRetry ?: kotlinRetry)
+            if (retryDecision &&
                 retried.compareAndSet(false, true)
             ) {
                 Log.w(TAG, "aether handshake helper $why; retrying steering helper once (attempt 2)")
@@ -1620,10 +1874,38 @@ class ZedVpnService : VpnService() {
         // the single-tunnel cache, or escalated.
         val singleTunnel = upstreamSocksPort == null
         val networkKind = if (singleTunnel) NetworkKind.current(this) else null
+        val rawPinnedEntry = if (singleTunnel && networkKind != null) {
+            EndpointCacheStore.get(this, networkKind)
+        } else {
+            null
+        }
+        // Rust-first (3.4.57, op m15o_endpoint_cache): synthetic
+        // endpoint sentinel, protocol/transport and quality numbers
+        // only; the real endpoint never crosses. AND fail-closed:
+        // Rust can only close pinning, never open it; null keeps
+        // the Kotlin eligibility below unchanged.
+        val rustPinEligible = rawPinnedEntry?.let { entry ->
+            RustGate36.fields(
+                "m15o_endpoint_cache",
+                "nowMs=${System.currentTimeMillis()}\n" +
+                    "incumbentEndpoint=INCUMBENT\nincumbentProtocol=${entry.protocol}\n" +
+                    "incumbentTransport=${entry.transport}\nincumbentLossRatio=${entry.lossRatio}\n" +
+                    "incumbentMedianPingMs=${entry.medianPingMs}\n" +
+                    "incumbentMeasuredAtMs=${entry.measuredAtMs}\n" +
+                    "incumbentPinFailures=${entry.pinFailures}\n" +
+                    "singleTunnel=${RustGate36.flag(singleTunnel)}\n" +
+                    "suppressPin=${RustGate36.flag(suppressPin)}\n" +
+                    "networkKindPresent=${RustGate36.flag(networkKind != null)}\n" +
+                    "profileEndpointBlank=${RustGate36.flag(profile.endpoint.isBlank())}\n" +
+                    "teamBlank=${RustGate36.flag(profile.team.isBlank())}\n" +
+                    "profileProtocol=${profile.protocol}\nprofileTransport=${profile.transport}",
+            )?.get("pinEligible")
+        }
         val pinnedEntry = if (singleTunnel && !suppressPin && networkKind != null &&
-            profile.endpoint.isBlank() && profile.team.isBlank()
+            profile.endpoint.isBlank() && profile.team.isBlank() &&
+            rustPinEligible != "0"
         ) {
-            EndpointCacheStore.get(this, networkKind)?.takeIf { entry ->
+            rawPinnedEntry?.takeIf { entry ->
                 EndpointCache.isFresh(entry, System.currentTimeMillis()) &&
                     entry.protocol == profile.protocol && entry.transport == profile.transport
             }
@@ -1750,6 +2032,49 @@ class ZedVpnService : VpnService() {
         bridged: java.util.concurrent.atomic.AtomicBoolean,
         controller: AetherController,
     ) {
+        // Rust-first (3.4.57, op m15o_aether_direct_relaunch): flags
+        // and policy only; secret presence is not sent (preflight is
+        // profile/settings only), so a Rust/Kotlin mismatch falls
+        // back to the Kotlin branches below and the CAS arbiter.
+        val relaunchNat64 = dev.cluvex.zedsecure.domain.config.AetherProfile
+            .notIrNat64Country(profile)
+        val relaunchPol = profile.exitCountry.trim().uppercase()
+        val relaunchForeign = relaunchPol == "!IR" ||
+            (relaunchPol.length == 2 && relaunchPol != "IR")
+        val relaunchGuards = !bridged.get() && !connected && aether === controller &&
+            !sealed && !userStop && !swappingCore && !reconnecting && !directRelaunched.get()
+        val relaunchGephAllowed = descriptor != null && !gephFallbackTried &&
+            !userStop && !connected &&
+            (application as dev.cluvex.zedsecure.ZedSecureApp).container
+                .settingsRepository.settings.value.chainFallbackEnabled
+        val kotlinRelaunchAction = when {
+            !relaunchGuards -> "ignore"
+            relaunchForeign && relaunchNat64 == null && relaunchGephAllowed -> "geph_fallback"
+            relaunchForeign && relaunchNat64 == null -> "hold_fail_closed"
+            relaunchNat64 != null -> "launch_gool_nat64_not_ir"
+            else -> "launch_direct_verified"
+        }
+        RustGate36.exact(
+            "m15o_aether_direct_relaunch",
+            "exitCountry=$relaunchPol\nbridged=${RustGate36.flag(bridged.get())}\n" +
+                "connected=${RustGate36.flag(connected)}\n" +
+                "controllerCurrent=${RustGate36.flag(aether === controller)}\n" +
+                "sealed=${RustGate36.flag(sealed)}\nuserStop=${RustGate36.flag(userStop)}\n" +
+                "swappingCore=${RustGate36.flag(swappingCore)}\n" +
+                "reconnecting=${RustGate36.flag(reconnecting)}\n" +
+                "directRelaunched=${RustGate36.flag(directRelaunched.get())}\n" +
+                "notIrNat64Available=${RustGate36.flag(relaunchNat64 != null)}\n" +
+                "descriptorPresent=${RustGate36.flag(descriptor != null)}\n" +
+                "gephFallbackAllowed=${RustGate36.flag(relaunchGephAllowed)}\n" +
+                "suppressPin=${RustGate36.flag(suppressPin)}",
+            mapOf(
+                "action" to kotlinRelaunchAction,
+                "directRelaunched" to if (kotlinRelaunchAction == "ignore") "0" else "1",
+                "verifyExitLoc" to "1",
+                "suppressPin" to if (kotlinRelaunchAction == "launch_gool_nat64_not_ir" ||
+                    suppressPin) "1" else "0",
+            ),
+        )
         if (bridged.get() || connected || aether !== controller) return
         if (sealed || userStop || swappingCore || reconnecting) return
         if (!directRelaunched.compareAndSet(false, true)) return
@@ -1833,6 +2158,22 @@ class ZedVpnService : VpnService() {
             exitCity = if (aetherPolicy.length == 2 || aetherPolicy == "!IR") "" else gephVpnProfile.gephSettings()!!.exitCity,
             exitHostname = if (aetherPolicy.length == 2 || aetherPolicy == "!IR") "" else gephVpnProfile.gephSettings()!!.exitHostname,
         )
+        // Rust-first (3.4.57, op m15o_geph_fallback_gate): flags,
+        // policy and pinned exit strings only; secret value never
+        // crosses, only its presence. AND fail-closed: a parseable
+        // Rust refusal blocks; null/mismatch keeps Kotlin checks
+        // above (which already passed) unchanged.
+        val gephSettings = gephVpnProfile.gephSettings()!!
+        val rustGephGate = RustGate36.fields(
+            "m15o_geph_fallback_gate",
+            "descriptorPresent=1\ngephFallbackTried=0\nuserStop=0\nconnected=0\n" +
+                "chainFallbackEnabled=1\ngephProfilePresent=1\ngephSecretPresent=1\n" +
+                "lastAetherExitPolicy=$aetherPolicy\n" +
+                "gephExitCountry=${gephSettings.exitCountry}\n" +
+                "gephExitCity=${gephSettings.exitCity}\n" +
+                "gephExitHostname=${gephSettings.exitHostname}",
+        )
+        if (rustGephGate != null && rustGephGate["allowed"] != "1") return false
         gephFallbackTried = true
         killSwitchEnabled = true
         outerPsiphon?.stop(); outerPsiphon = null
@@ -1987,6 +2328,68 @@ class ZedVpnService : VpnService() {
                 psiphonPairingAvailable = wrapper != null,
                 gephProfileAvailable = gephProfile != null,
                 killSwitchHolding = descriptor != null,
+            )
+            // Rust-first (3.4.57, ops extra12b_chain_fallback and
+            // m15o_aether_stopped_decision): flags/policy only, raw
+            // reason and wrapper never cross (synthetic reason).
+            // Exact equality with the Kotlin decision/stage above;
+            // NAT64 rotation and terminal/foreign branches already
+            // returned, so they are not modelled here. Mismatch or
+            // null keeps Kotlin; tryGephFallback stays the arbiter.
+            val gephAllowedHere = descriptor != null && !gephFallbackTried &&
+                !userStop && !connected && settings.chainFallbackEnabled &&
+                gephProfile != null && !lastAetherExitPolicy.startsWith("US-STRICT")
+            RustGate36.exact(
+                "extra12b_chain_fallback",
+                "userEnabled=${RustGate36.flag(settings.chainFallbackEnabled)}\n" +
+                    "explicitCrossChain=${RustGate36.flag(upstreamSocksPort != null)}\n" +
+                    "alreadyEscalated=${RustGate36.flag(chainEscalated)}\n" +
+                    "userStopped=${RustGate36.flag(userStop || swappingCore)}\n" +
+                    "sessionCurrent=${RustGate36.flag(sessionCurrent)}\n" +
+                    "establishedOnce=${RustGate36.flag(establishedOnce)}\n" +
+                    "pairingAvailable=${RustGate36.flag(wrapper != null)}\n" +
+                    "gephAvailable=${RustGate36.flag(gephProfile != null)}\n" +
+                    "killSwitchHolding=${RustGate36.flag(descriptor != null)}\n" +
+                    "currentStage=${if (chainEscalated) "PSIPHON_CHAIN" else "AETHER"}",
+                mapOf(
+                    "decision" to if (decision == ChainFallbackDecision.ESCALATE)
+                        "escalate_chain" else "surface_error",
+                    "nextStage" to stage.name,
+                    "directWindow" to "0",
+                ),
+            )
+            val kotlinStoppedAction = when {
+                decision == ChainFallbackDecision.ESCALATE && wrapper != null ->
+                    "chain_escalate_psiphon_carrier"
+                stage == FallbackStage.GEPH && gephAllowedHere -> "geph_fallback"
+                else -> "tunnel_failed"
+            }
+            RustGate36.exact(
+                "m15o_aether_stopped_decision",
+                "establishedOnce=${RustGate36.flag(establishedOnce)}\n" +
+                    "sessionCurrent=${RustGate36.flag(sessionCurrent)}\n" +
+                    "userStop=${RustGate36.flag(userStop)}\n" +
+                    "swappingCore=${RustGate36.flag(swappingCore)}\n" +
+                    "descriptorPresent=1\nreason=${if (terminalExit) "excluded country" else ""}\n" +
+                    "lastAetherExitPolicy=$lastAetherExitPolicy\n" +
+                    "pinnedEntryPresent=${RustGate36.flag(pinnedEntry != null)}\n" +
+                    "networkKindPresent=${RustGate36.flag(networkKind != null)}\n" +
+                    "pinRelaunched=${RustGate36.flag(pinRelaunched)}\n" +
+                    "chainFallbackEnabled=${RustGate36.flag(settings.chainFallbackEnabled)}\n" +
+                    "explicitCrossChain=${RustGate36.flag(upstreamSocksPort != null)}\n" +
+                    "chainEscalated=${RustGate36.flag(chainEscalated)}\n" +
+                    "pairingAvailable=${RustGate36.flag(wrapper != null)}\n" +
+                    "gephProfileAvailable=${RustGate36.flag(gephProfile != null)}\n" +
+                    "gephFallbackAllowed=${RustGate36.flag(gephAllowedHere)}",
+                mapOf(
+                    "action" to kotlinStoppedAction,
+                    "terminalExitRejected" to RustGate36.flag(terminalExit).toString(),
+                    "foreignPolicy" to RustGate36.flag(foreignPolicy).toString(),
+                    "chainDecision" to decision.name,
+                    "autoFallbackStage" to stage.name,
+                    "killSwitchEnabled" to if (kotlinStoppedAction == "tunnel_failed") "0" else "1",
+                    "suppressPin" to "0",
+                ),
             )
             if (stage == FallbackStage.GEPH && tryGephFallback(descriptor, tunMtu)) return
         }
@@ -2186,7 +2589,24 @@ class ZedVpnService : VpnService() {
                 TunnelReadiness.noteNetworkChanged()
                 val previous = underlyingNetwork
                 underlyingNetwork = network
-                if (previous == null || previous == network) return
+                // Rust-first (3.4.57, op extra12b_network_change):
+                // synthetic ids; exact-equality ignore only, the
+                // settle/rebuild guards below stay Kotlin.
+                val kotlinIgnore = previous == null || previous == network
+                val rustNet = RustGate36.fields(
+                    "extra12b_network_change",
+                    "event=available\nkind=$kind\n" +
+                        "reconnectOnNetworkChange=${RustGate36.flag(rebuilds)}\n" +
+                        "connected=${RustGate36.flag(connected)}\n" +
+                        "swappingCore=${RustGate36.flag(swappingCore)}\n" +
+                        "autoSelectSession=${RustGate36.flag(autoSelectSession)}\n" +
+                        "previousNetwork=${if (previous == null) -1 else 1}\n" +
+                        "currentNetwork=${if (previous == network) 1 else 2}",
+                )
+                if (kotlinIgnore &&
+                    (rustNet == null || rustNet["decision"] == "ignore_first_or_same_network")
+                ) return
+                if (kotlinIgnore) return
                 underlyingJob?.cancel()
                 underlyingJob = scope.launch {
                     delay(NETWORK_SETTLE_MS)
@@ -2385,6 +2805,16 @@ class ZedVpnService : VpnService() {
             var lastNotifySec = 0
             var wasAwake = true
             var shownKey: String? = null
+            var lastDataProbeSec = 0
+            var dataProbeFailures = 0
+            var dataProbeRunning = false
+            // 3.4.57 watchdog fix: real user traffic since the last
+            // probe proves the data plane alive even when the probe
+            // itself fails (transient cellular loss, probe host or
+            // DNS hiccup). Only consecutive probe failures with zero
+            // traffic may declare the plane dead; a false kill also
+            // reconnects onto a different US colo/state.
+            val trafficSinceProbe = java.util.concurrent.atomic.AtomicLong(0)
             while (isActive) {
                 kotlinx.coroutines.withTimeoutOrNull(waitMs) { statsWake.receive() }
                 val running = when (kind) {
@@ -2433,17 +2863,102 @@ class ZedVpnService : VpnService() {
 
                     else -> XrayController.readTrafficDelta()
                 }
-                totalDown += down
-                totalUp += up
+                // Rust-first (3.4.55, op extra12b_stats_aggregate):
+                // one delta sample per tick, numbers only. Null or
+                // malformed wire, fallback_kotlin, or any field
+                // disagreeing with the Kotlin sums below (incl. a
+                // negative delta, which Rust would clamp) falls
+                // back to the Kotlin body unchanged.
+                val rustStats = rustBrainCall(
+                    "extra12b_stats_aggregate",
+                    "mode=delta\nelapsedMs=${now - startedAt}\n---\n$down,$up,$spanMs",
+                )?.let { out ->
+                    val f = mutableMapOf<String, String>()
+                    for (line in out.split('\n')) {
+                        val i = line.indexOf('=')
+                        if (i <= 0 || f.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                            return@let null
+                        }
+                    }
+                    val rustDown = f["totalDown"]?.toLongOrNull()
+                    val rustUp = f["totalUp"]?.toLongOrNull()
+                    val rustDownBps = f["downBps"]?.toLongOrNull()
+                    val rustUpBps = f["upBps"]?.toLongOrNull()
+                    if (f["decision"] != "ok" || f["fallback_kotlin"] == "1" ||
+                        f["samples"] != "1" || f["rejected"] != "0" ||
+                        rustDown != down || rustUp != up ||
+                        rustDownBps != down * 1000L / spanMs ||
+                        rustUpBps != up * 1000L / spanMs ||
+                        f["elapsedSeconds"]?.toLongOrNull() != elapsed.toLong()
+                    ) {
+                        null
+                    } else {
+                        longArrayOf(rustDown!!, rustUp!!, rustDownBps!!, rustUpBps!!)
+                    }
+                }
+                totalDown += rustStats?.get(0) ?: down
+                totalUp += rustStats?.get(1) ?: up
+                trafficSinceProbe.addAndGet(down + up)
 
-                val downBps = down * 1000L / spanMs
-                val upBps = up * 1000L / spanMs
+                val downBps = rustStats?.get(2) ?: (down * 1000L / spanMs)
+                val upBps = rustStats?.get(3) ?: (up * 1000L / spanMs)
                 VpnManager.onMetrics(elapsed, downBps, upBps, totalDown, totalUp)
                 lastDownBps = downBps
                 lastUpBps = upBps
                 lastTotalDown = totalDown
                 lastTotalUp = totalUp
 
+                // 3.4.52 data-plane watchdog: connected + core alive
+                // but DNS/data EOF (device log) must not sit green
+                // with no traffic. Probe through tunnel SOCKS only;
+                // two consecutive failures hold fail-closed/retry.
+                val probePort = VpnManager.activeSocksPort
+                // 3.4.61: real user traffic since the last probe is
+                // itself proof the data plane lives (the 3.4.57 logic
+                // already treated it that way after a failed probe),
+                // so skip the network probe entirely while traffic
+                // flows. In silence the probe runs exactly as before.
+                if (awake && connected && !userStop && !dataProbeRunning &&
+                    elapsed >= 120 && elapsed - lastDataProbeSec >= 60 &&
+                    trafficSinceProbe.get() > 0
+                ) {
+                    trafficSinceProbe.set(0)
+                    lastDataProbeSec = elapsed
+                    dataProbeFailures = 0
+                }
+                if (awake && connected && !userStop && !dataProbeRunning &&
+                    probePort != null && probePort > 0 && elapsed >= 120 &&
+                    elapsed - lastDataProbeSec >= 60
+                ) {
+                    lastDataProbeSec = elapsed
+                    dataProbeRunning = true
+                    val sessionAtProbe = startMark
+                    val trafficAtProbe = trafficSinceProbe.getAndSet(0)
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val ok = TunnelReadiness.verify(
+                            probePort, timeoutMs = 10_000, attempts = 2,
+                            credentials = localAuth,
+                        )
+                        dataProbeRunning = false
+                        if (sessionAtProbe != startMark || userStop || !connected) return@launch
+                        val trafficDuringProbe = trafficSinceProbe.get()
+                        if (ok || trafficAtProbe > 0 || trafficDuringProbe > 0) {
+                            if (!ok) {
+                                LogBus.append(
+                                    "W/Data-plane probe failed but traffic is flowing; not killing tunnel",
+                                )
+                            }
+                            dataProbeFailures = 0
+                        } else {
+                            dataProbeFailures++
+                            LogBus.append("W/Data-plane probe failed ($dataProbeFailures/3); DNS/data may be dead")
+                            if (dataProbeFailures >= 3) {
+                                disconnectLog("DATA_PLANE_DEAD")
+                                onTunnelFailed(null)
+                            }
+                        }
+                    }
+                }
                 if (!awake) {
                     wasAwake = false
                     continue
@@ -2509,6 +3024,28 @@ class ZedVpnService : VpnService() {
         ).joinToString("|")
 
     private fun VpnService.Builder.applyAppRules(settings: AppSettings, selfInTunnel: Boolean = false) {
+        // Rust-first (3.4.57, op m15o_app_rules): flags/count only,
+        // package names never cross. Exact equality cross-check;
+        // Builder calls below stay Kotlin either way.
+        val splitOn = settings.perAppProxyEnabled && settings.perAppPackages.isNotEmpty()
+        val kotlinMode = when {
+            !splitOn -> "all_except_self"
+            settings.perAppBypassMode -> "bypass_listed_plus_self"
+            else -> "allow_listed_only"
+        }
+        val kotlinSelfAllowed = if (splitOn && settings.perAppBypassMode) false else selfInTunnel
+        RustGate36.exact(
+            "m15o_app_rules",
+            "selfInTunnel=${RustGate36.flag(selfInTunnel)}\n" +
+                "perAppProxyEnabled=${RustGate36.flag(settings.perAppProxyEnabled)}\n" +
+                "perAppPackageCount=${settings.perAppPackages.size}\n" +
+                "perAppBypassMode=${RustGate36.flag(settings.perAppBypassMode)}",
+            mapOf(
+                "mode" to kotlinMode,
+                "selfAllowed" to RustGate36.flag(kotlinSelfAllowed).toString(),
+                "selfDisallowed" to RustGate36.flag(!kotlinSelfAllowed).toString(),
+            ),
+        )
         val self = packageName
         if (!settings.perAppProxyEnabled || settings.perAppPackages.isEmpty()) {
             if (!selfInTunnel) runCatching { addDisallowedApplication(self) }
@@ -2765,6 +3302,60 @@ class ZedVpnService : VpnService() {
     }
 
     private fun stopEverything() {
+        // Rust-first (3.4.57, ops m15o_stop_everything_decision and
+        // m15o_orchestration_simulate): state flags only, snapshot
+        // before any mutation. Exact equality for the decision;
+        // simulation is shadow-only with rollback=1 and its output
+        // is never applied. User stop always tears down in Kotlin.
+        val kotlinHold = ownsEngines && !userStop && !proxyOnly &&
+            (killSwitchEnabled || chainEscalated || gephFallbackTried) &&
+            (connected || reconnecting || connectAttemptActive)
+        RustGate36.exact(
+            "m15o_stop_everything_decision",
+            "ownsEngines=${RustGate36.flag(ownsEngines)}\n" +
+                "killSwitchEnabled=${RustGate36.flag(killSwitchEnabled)}\n" +
+                "chainEscalated=${RustGate36.flag(chainEscalated)}\n" +
+                "gephFallbackTried=${RustGate36.flag(gephFallbackTried)}\n" +
+                "userStop=${RustGate36.flag(userStop)}\nproxyOnly=${RustGate36.flag(proxyOnly)}\n" +
+                "connected=${RustGate36.flag(connected)}\n" +
+                "reconnecting=${RustGate36.flag(reconnecting)}\n" +
+                "connectAttemptActive=${RustGate36.flag(connectAttemptActive)}",
+            if (!ownsEngines) mapOf(
+                "action" to "ignore_newer_session_owns",
+                "killSwitchEnabled" to RustGate36.flag(killSwitchEnabled).toString(),
+            ) else mapOf(
+                "action" to if (kotlinHold) "hold_traffic" else "teardown",
+                "killSwitchEnabled" to RustGate36.flag(
+                    killSwitchEnabled || chainEscalated || gephFallbackTried,
+                ).toString(),
+                "incrementStopRequests" to if (kotlinHold) "0" else "1",
+            ),
+        )
+        RustGate36.fields(
+            "m15o_orchestration_simulate",
+            "phase=connecting\nuserStop=${RustGate36.flag(userStop)}\n" +
+                "sealed=${RustGate36.flag(sealed)}\nproxyOnly=${RustGate36.flag(proxyOnly)}\n" +
+                "killSwitchEnabled=${RustGate36.flag(killSwitchEnabled)}\n" +
+                "killSwitchActive=${RustGate36.flag(killSwitchActive)}\n" +
+                "connected=${RustGate36.flag(connected)}\n" +
+                "reconnecting=${RustGate36.flag(reconnecting)}\n" +
+                "connectAttemptActive=${RustGate36.flag(connectAttemptActive)}\n" +
+                "swappingCore=${RustGate36.flag(swappingCore)}\n" +
+                "chainEscalated=${RustGate36.flag(chainEscalated)}\n" +
+                "gephFallbackTried=${RustGate36.flag(gephFallbackTried)}\n" +
+                "pinRelaunched=${RustGate36.flag(pinRelaunched)}\n" +
+                "directRelaunched=${RustGate36.flag(directRelaunched.get())}\n" +
+                "aetherTerminalExitRejected=${RustGate36.flag(aetherTerminalExitRejected)}\n" +
+                "startMark=$startMark\nstopRequests=${stopRequests.get()}\n" +
+                "retryDelayMs=$retryDelayMs\nevent=stop_everything\n" +
+                "ownsEngines=${RustGate36.flag(ownsEngines)}\n" +
+                "rollback=1\npreviousStageOk=0\nequalityProven=0\nphoneProven=0",
+        )?.let { sim ->
+            // Shadow only: output is validated, never applied.
+            if (sim["execution"] != "simulation_only" || sim["applyEffects"] != "0") {
+                Log.w(TAG, "orchestration simulation not simulation-only; ignoring")
+            }
+        }
         disconnectLog("STOP_EVERYTHING")
         if (!ownsEngines) {
             LogBus.append("I/A newer session owns the tunnel; the old one is not stopping it")
@@ -2789,6 +3380,7 @@ class ZedVpnService : VpnService() {
         dev.cluvex.zedsecure.domain.config.LocalProxyAuth.end()
         val tunToClose = tun
         tun = null
+        holdingTunActive = false
         connected = false
         VpnManager.onDisconnected(keepError = !userStop)
         statsJob?.cancel()
@@ -2813,6 +3405,7 @@ class ZedVpnService : VpnService() {
         LogBus.append("I/Disconnect came while connecting; closing what was still starting")
         val late = tun
         tun = null
+        holdingTunActive = false
         connected = false
         VpnManager.onDisconnected(keepError = true)
         beginTeardown()
@@ -2888,7 +3481,9 @@ class ZedVpnService : VpnService() {
     }
 
     private fun ensureKillSwitchTun(): Boolean {
-        if (tun != null) return true
+        // 3.4.52: an engine TUN (sing-box/OpenConnect) revokes the
+        // holding descriptor; tun != null alone is stale evidence.
+        if (holdingTunActive && tun != null) return true
         return runCatching {
             val b = Builder()
                 .setSession(getString(R.string.kill_switch))
@@ -2899,10 +3494,18 @@ class ZedVpnService : VpnService() {
                 .addAddress("fdfe:dcba:9876::2", 126)
                 .addRoute("0.0.0.0", 0)
                 .addRoute("::", 0)
+                .addDnsServer("1.1.1.1")
+                .addDnsServer("8.8.8.8")
 
             runCatching { b.addDisallowedApplication(packageName) }
-            tun = b.establish()
-            tun != null
+            val established = b.establish()
+            if (established != null) {
+                val stale = tun
+                tun = established
+                holdingTunActive = true
+                if (stale != null && stale !== established) runCatching { stale.close() }
+            }
+            established != null
         }.getOrElse {
             Log.w(TAG, "kill-switch tun failed", it)
             false
@@ -2917,14 +3520,33 @@ class ZedVpnService : VpnService() {
         // pairing/Geph existed (GIVE_UP): a connect attempt that
         // never established must not release traffic direct just
         // because the user kill switch was off.
-        val foreignPolicy = lastAetherExitPolicy == "!IR" ||
-            (lastAetherExitPolicy.length == 2 && lastAetherExitPolicy != "IR")
-        if (foreignPolicy || chainEscalated || gephFallbackTried ||
-            (!connected && connectAttemptActive &&
-                (application as dev.cluvex.zedsecure.ZedSecureApp).container
-                    .settingsRepository.settings.value.chainFallbackEnabled)
-        ) killSwitchEnabled = true
-        if (!proxyOnly && killSwitchEnabled && (connected || reconnecting || connectAttemptActive)) {
+        // 3.4.52 Rust-first kill-switch decision; null = hold.
+        val chainEnabled = (application as dev.cluvex.zedsecure.ZedSecureApp).container
+            .settingsRepository.settings.value.chainFallbackEnabled
+        val rustDecision = RustBrain.brainCall(
+            "m15o_tunnel_failed_decision",
+            listOf(
+                "userStop=${if (userStop) 1 else 0}",
+                "killSwitchActive=${if (killSwitchActive) 1 else 0}",
+                "swappingCore=${if (swappingCore) 1 else 0}",
+                "killSwitchEnabled=${if (killSwitchEnabled) 1 else 0}",
+                "lastAetherExitPolicy=$lastAetherExitPolicy",
+                "chainEscalated=${if (chainEscalated) 1 else 0}",
+                "gephFallbackTried=${if (gephFallbackTried) 1 else 0}",
+                "connected=${if (connected) 1 else 0}",
+                "connectAttemptActive=${if (connectAttemptActive) 1 else 0}",
+                "chainFallbackEnabled=${if (chainEnabled) 1 else 0}",
+                "proxyOnly=${if (proxyOnly) 1 else 0}",
+                "reconnecting=${if (reconnecting) 1 else 0}",
+            ).joinToString("\n"),
+        )
+        val rustAction = rustDecision?.lineSequence()
+            ?.firstOrNull { it.startsWith("action=") }?.substringAfter('=')
+        val rustKill = rustDecision?.lineSequence()
+            ?.firstOrNull { it.startsWith("killSwitchEnabled=") }?.substringAfter('=')
+        if (rustKill == "1" || rustAction == null) killSwitchEnabled = true
+        if (!proxyOnly && (rustAction == null || rustAction == "hold_traffic") &&
+            killSwitchEnabled && (connected || reconnecting || connectAttemptActive)) {
             if (!ensureKillSwitchTun()) {
                 LogBus.append("E/Kill switch could not establish holding TUN; staying in failed hold state and retrying instead of silently releasing traffic")
             }
@@ -2940,11 +3562,13 @@ class ZedVpnService : VpnService() {
         killSwitchActive = true
         reconnecting = false
         connected = false
+        // Holding first, engines second: no direct window.
+        val held = ensureKillSwitchTun()
         stopEngines()
-        if (!ensureKillSwitchTun()) {
+        if (!held && !ensureKillSwitchTun()) {
             scope.launch {
                 var delayMs = 500L
-                while (!userStop && killSwitchActive && tun == null) {
+                while (!userStop && killSwitchActive && !holdingTunActive) {
                     delay(delayMs)
                     if (ensureKillSwitchTun()) {
                         LogBus.append("I/Kill switch: holding TUN established on retry")
@@ -3005,6 +3629,68 @@ class ZedVpnService : VpnService() {
     }
 
     private fun networkCameBack() {
+        // Rust-first (3.4.55, op extra12_retry_backoff, mode=stale):
+        // scheduling decision only; the kill-switch hold itself is
+        // never released here. Null/malformed wire or any field
+        // disagreeing with the Kotlin gates below falls back to
+        // that Kotlin body unchanged.
+        val runningMs = if (reconnecting) {
+            (android.os.SystemClock.elapsedRealtime() - attemptStartedAt).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        val rustAction = rustBrainCall(
+            "extra12_retry_backoff",
+            "mode=stale" +
+                "\nrunningMs=$runningMs" +
+                "\nreconnecting=${if (reconnecting) 1 else 0}" +
+                "\nkillSwitchActive=${if (killSwitchActive) 1 else 0}" +
+                "\nuserStop=${if (userStop) 1 else 0}",
+        )?.let { out ->
+            val f = mutableMapOf<String, String>()
+            for (line in out.split('\n')) {
+                val i = line.indexOf('=')
+                if (i <= 0 || f.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                    return@let null
+                }
+            }
+            val expected = when {
+                userStop -> "ignore" to 0L
+                reconnecting && runningMs < STALE_ATTEMPT_MS -> "ignore" to 0L
+                reconnecting -> "restart_attempt" to 0L
+                !killSwitchActive -> "ignore" to 0L
+                else -> "schedule" to NETWORK_SETTLE_MS
+            }
+            val action = f["action"]
+            val delay = f["delayMs"]?.toLongOrNull()
+            val resetOk = if (expected.first == "ignore") {
+                f["resetDelayMs"] == null
+            } else {
+                f["resetDelayMs"]?.toLongOrNull() == RETRY_FIRST_MS
+            }
+            if (action == expected.first && delay == expected.second && resetOk &&
+                f.keys.all { it == "action" || it == "delayMs" || it == "resetDelayMs" }
+            ) {
+                action!! to delay!!
+            } else {
+                null
+            }
+        }
+        if (rustAction != null) {
+            when (rustAction.first) {
+                "restart_attempt" -> {
+                    LogBus.append("I/Kill switch: the network changed during a reconnect; starting it again")
+                    retryDelayMs = RETRY_FIRST_MS
+                    onTunnelFailed(null)
+                }
+                "schedule" -> {
+                    retryDelayMs = RETRY_FIRST_MS
+                    scheduleRetry(rustAction.second)
+                }
+                else -> Unit // ignore
+            }
+            return
+        }
         if (userStop) return
         if (reconnecting) {
             val running = android.os.SystemClock.elapsedRealtime() - attemptStartedAt
@@ -3040,6 +3726,36 @@ class ZedVpnService : VpnService() {
     }
 
     private fun retryFromHold() {
+        // Rust-first (3.4.57, op m15o_kill_switch_retry_decision):
+        // flags only. Exact equality with the Kotlin guards below;
+        // mismatch/null keeps Kotlin, hold is never released here.
+        val kotlinRetryAction = when {
+            userStop || !killSwitchActive || reconnecting -> "ignore"
+            holdWatch != null && holdNetworks.isEmpty() -> "wait_for_network"
+            aetherTerminalExitRejected && tun != null -> "geph_fallback_terminal_exit"
+            else -> "replan_and_start"
+        }
+        RustGate36.exact(
+            "m15o_kill_switch_retry_decision",
+            "event=retry_due\nuserStop=${RustGate36.flag(userStop)}\n" +
+                "reconnecting=${RustGate36.flag(reconnecting)}\nattemptRunningMs=0\n" +
+                "killSwitchActive=${RustGate36.flag(killSwitchActive)}\n" +
+                "holdWatchPresent=${RustGate36.flag(holdWatch != null)}\n" +
+                "networkPresent=${RustGate36.flag(holdNetworks.isNotEmpty())}\n" +
+                "aetherTerminalExitRejected=${RustGate36.flag(aetherTerminalExitRejected)}\n" +
+                "tunPresent=${RustGate36.flag(tun != null)}\n" +
+                "gephFallbackAllowed=${RustGate36.flag(aetherTerminalExitRejected && tun != null)}\n" +
+                "retryDelayMs=$retryDelayMs",
+            mapOf(
+                "action" to kotlinRetryAction,
+                "retryDelayMs" to retryDelayMs.toString(),
+                "nextRetryDelayMs" to (retryDelayMs * 2).coerceAtMost(RETRY_MAX_MS).toString(),
+                "networkSettleMs" to NETWORK_SETTLE_MS.toString(),
+                "reconnectAttemptMs" to RECONNECT_ATTEMPT_MS.toString(),
+                "resetStageGuards" to if (kotlinRetryAction == "replan_and_start" ||
+                    kotlinRetryAction == "geph_fallback_terminal_exit") "1" else "0",
+            ),
+        )
         if (userStop || !killSwitchActive || reconnecting) return
         if (holdWatch != null && holdNetworks.isEmpty()) {
             LogBus.append("I/Kill switch: no network yet; reconnecting once one is back")

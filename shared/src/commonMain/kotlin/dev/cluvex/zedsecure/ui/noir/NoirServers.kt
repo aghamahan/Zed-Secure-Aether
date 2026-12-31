@@ -97,6 +97,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.cluvex.zedsecure.core.VpnManager
 import dev.cluvex.zedsecure.domain.config.Subscription
+import dev.cluvex.zedsecure.domain.config.expiryDecision
 import dev.cluvex.zedsecure.domain.config.VpnProfile
 import dev.cluvex.zedsecure.domain.model.ConnectionState
 import dev.cluvex.zedsecure.domain.model.NoirDensity
@@ -605,13 +606,15 @@ fun NoirServersProviderCard(
 ) {
     val c = Noir.colors
     val now = currentTimeMillis()
-    val used = sub.used
+    // Rust-first (3.4.55, op x20_subscription_expiry) via
+    // Subscription.expiryDecision; Kotlin fraction/warning below.
+    val expiry = sub.expiryDecision(now)
+    val used = expiry.used
     val total = sub.total
     val fraction = if (used != null && total != null && total > 0) (used.toDouble() / total).toFloat().coerceIn(0f, 1f) else null
-    val expireAt = sub.expireAt
-    val expired = expireAt != null && expireAt <= now
-    val daysLeft = expireAt?.let { ((it - now) / 86_400_000L).toInt() }
-    val exhausted = fraction != null && fraction >= 1f
+    val expired = expiry.expired
+    val daysLeft = expiry.daysLeft
+    val exhausted = expiry.exhausted
     val warning = !expired && !exhausted && ((fraction != null && fraction >= 0.8f) || (daysLeft != null && daysLeft <= 3))
     val state = when {
         expired || exhausted -> c.bad

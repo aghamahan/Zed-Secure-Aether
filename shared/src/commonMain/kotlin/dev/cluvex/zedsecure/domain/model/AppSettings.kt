@@ -40,6 +40,70 @@ enum class AppLanguage(val tag: String?) {
     Spanish("es"),
 }
 
+// Rust-first (3.4.54, op extra12_language_rtl, names/language
+// modes only); null/malformed wire falls back to the Kotlin names.
+private fun AppLanguage.languageFields(): Map<String, String>? {
+    val out = rustBrainCall("extra12_language_rtl", "mode=names\nname=$name") ?: return null
+    val fields = mutableMapOf<String, String>()
+    for (line in out.split('\n')) {
+        val i = line.indexOf('=')
+        if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) return null
+    }
+    if (fields.keys != setOf("name", "tag", "english", "native", "rtl", "latinFonts")) return null
+    if (fields.getValue("name") != name || fields.getValue("tag") != tag.orEmpty()) return null
+    if (fields.getValue("english").isEmpty()) return null
+    if (fields.getValue("native").isEmpty() != (this == AppLanguage.System)) return null
+    val rtl = if (this == AppLanguage.Persian) "1" else "0"
+    if (fields.getValue("rtl") != rtl) return null
+    if (fields.getValue("latinFonts") != if (rtl == "1") "0" else "1") return null
+    return fields
+}
+
+fun AppLanguage.englishName(): String = languageFields()?.getValue("english") ?: when (this) {
+    AppLanguage.Persian -> "Persian"
+    AppLanguage.Chinese -> "Chinese"
+    AppLanguage.Russian -> "Russian"
+    AppLanguage.Spanish -> "Spanish"
+    AppLanguage.English -> "English"
+    AppLanguage.System -> "the language the user writes in"
+}
+
+fun AppLanguage.nativeName(): String = languageFields()?.getValue("native") ?: when (this) {
+    AppLanguage.Persian -> "فارسی"
+    AppLanguage.Chinese -> "中文"
+    AppLanguage.Russian -> "Русский"
+    AppLanguage.Spanish -> "Español"
+    AppLanguage.English -> "English"
+    AppLanguage.System -> ""
+}
+
+/** Stored enum name -> locale tag; unknown names stay null. */
+fun languageTagForStoredName(name: String): String? {
+    // Rust-first (3.4.54, op extra12_language_rtl, language mode).
+    if ('\n' !in name && '\r' !in name) {
+        val out = rustBrainCall("extra12_language_rtl", "mode=language\nname=$name")
+        if (out != null) {
+            val fields = mutableMapOf<String, String>()
+            var malformed = false
+            for (line in out.split('\n')) {
+                val i = line.indexOf('=')
+                if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                    malformed = true
+                    break
+                }
+            }
+            if (!malformed) {
+                if (fields["unknown"] == "1") return null
+                val known = AppLanguage.entries.firstOrNull { it.name == name }
+                if (known != null && fields["name"] == name &&
+                    fields["tag"] == known.tag.orEmpty() && "unknown" !in fields
+                ) return known.tag
+            }
+        }
+    }
+    return runCatching { AppLanguage.valueOf(name).tag }.getOrNull()
+}
+
 enum class RoutingMode { Global, BypassLan, BypassIran, BypassLanAndIran }
 
 enum class DomainStrategy(val value: String) {
@@ -555,13 +619,54 @@ data class AppSettings(
     // block back on at any time. Applies immediately.
     val allowScreenshots: Boolean = false,
 ) {
-    val useHevTun: Boolean get() = true
+    // Rust-first (3.4.55, op m15_settings_derived); the password
+    // crosses as length only and the username as a presence marker,
+    // so no secret is on the wire. Null/malformed wire, or a reply
+    // disagreeing with the Kotlin conditions, falls back to Kotlin
+    // at every site: a bad reply cannot force the local proxy or
+    // LAN sharing on or off.
+    internal fun rustSettingsDerived(): Map<String, String>? {
+        val vpn = runMode == RunMode.Vpn
+        val lanShare = proxySharing && socksUsername.isNotBlank() && socksPassword.length >= 16
+        val expected = mapOf(
+            "useHevTun" to "1",
+            "isVpnMode" to if (vpn) "1" else "0",
+            "localProxyForced" to if (vpn) "1" else "0",
+            "effectiveLocalProxy" to if (enableLocalProxy || vpn) "1" else "0",
+            "lanShare" to if (lanShare) "1" else "0",
+            "lanShareUsername" to if (lanShare) "user" else "",
+            "lanShareAuth" to "1",
+        )
+        val out = rustBrainCall(
+            "m15_settings_derived",
+            "runMode=${runMode.name}\n" +
+                "enableLocalProxy=${if (enableLocalProxy) 1 else 0}\n" +
+                "proxySharing=${if (proxySharing) 1 else 0}\n" +
+                "socksUsername=${if (socksUsername.isBlank()) "" else "user"}\n" +
+                "socksPasswordLength=${socksPassword.length}",
+        ) ?: return null
+        val fields = mutableMapOf<String, String>()
+        for (line in out.split('\n')) {
+            val i = line.indexOf('=')
+            if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) return null
+        }
+        return fields.takeIf { it == expected }
+    }
 
-    val localProxyForced: Boolean get() = runMode == RunMode.Vpn && useHevTun
+    val useHevTun: Boolean
+        get() = rustSettingsDerived()?.let { it.getValue("useHevTun") == "1" } ?: true
 
-    val effectiveLocalProxy: Boolean get() = enableLocalProxy || localProxyForced
+    val localProxyForced: Boolean
+        get() = rustSettingsDerived()?.let { it.getValue("localProxyForced") == "1" }
+            ?: (runMode == RunMode.Vpn)
 
-    val isVpnMode: Boolean get() = runMode == RunMode.Vpn
+    val effectiveLocalProxy: Boolean
+        get() = rustSettingsDerived()?.let { it.getValue("effectiveLocalProxy") == "1" }
+            ?: (enableLocalProxy || runMode == RunMode.Vpn)
+
+    val isVpnMode: Boolean
+        get() = rustSettingsDerived()?.let { it.getValue("isVpnMode") == "1" }
+            ?: (runMode == RunMode.Vpn)
 
     companion object {
         val DURATION_PATTERN = Regex("""[1-9]\d*(ms|s|m|h)""")

@@ -80,21 +80,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cluvex.zedsecure.domain.model.ConnectionState
 import dev.cluvex.zedsecure.domain.model.NoirConnect
+import dev.cluvex.zedsecure.ui.home.connectAccessibility
 import dev.cluvex.zedsecure.shared.resources.Res
-import dev.cluvex.zedsecure.shared.resources.action_cancel
 import dev.cluvex.zedsecure.shared.resources.action_connect
-import dev.cluvex.zedsecure.shared.resources.action_disconnect
 import dev.cluvex.zedsecure.shared.resources.action_retry
 import dev.cluvex.zedsecure.shared.resources.bento_slide_on
 import dev.cluvex.zedsecure.shared.resources.bento_slide_retry
 import dev.cluvex.zedsecure.shared.resources.bento_tap_cancel
 import dev.cluvex.zedsecure.shared.resources.noir_home_tap_disconnect
 import dev.cluvex.zedsecure.shared.resources.state_connected
-import dev.cluvex.zedsecure.shared.resources.state_connecting
 import dev.cluvex.zedsecure.shared.resources.state_disconnecting
-import dev.cluvex.zedsecure.shared.resources.state_error
-import dev.cluvex.zedsecure.shared.resources.state_idle
-import dev.cluvex.zedsecure.shared.resources.state_reconnecting
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
@@ -128,28 +123,6 @@ private class NoirConnectPhase(state: ConnectionState) {
     val idle = !on && !busy && !locked
     val error = state == ConnectionState.Error
 }
-
-@Composable
-private fun statusText(state: ConnectionState): String = stringResource(
-    when (state) {
-        ConnectionState.Idle -> Res.string.state_idle
-        ConnectionState.Connecting -> Res.string.state_connecting
-        ConnectionState.Connected -> Res.string.state_connected
-        ConnectionState.Reconnecting -> Res.string.state_reconnecting
-        ConnectionState.Disconnecting -> Res.string.state_disconnecting
-        ConnectionState.Error -> Res.string.state_error
-    },
-)
-
-@Composable
-private fun actionText(phase: NoirConnectPhase): String = stringResource(
-    when {
-        phase.on -> Res.string.action_disconnect
-        phase.busy -> Res.string.action_cancel
-        phase.error -> Res.string.action_retry
-        else -> Res.string.action_connect
-    },
-)
 
 @Composable
 internal fun NoirConnectControl(
@@ -193,8 +166,11 @@ private fun PillControl(
     val motion = look.motion
     val haptics = rememberNoirHaptics()
     val phase = NoirConnectPhase(state)
-    val action = actionText(phase)
-    val status = statusText(state)
+    // Rust-first (3.4.54, op final8_accessibility_description,
+    // connect control only); Kotlin logic is the fallback.
+    val a11y = remember(state) { connectAccessibility(state, "noir") }
+    val action = stringResource(a11y.action)
+    val status = stringResource(a11y.status)
     val idleLabel = stringResource(if (phase.error) Res.string.action_retry else Res.string.action_connect)
     val onLabel = stringResource(Res.string.state_connected)
     val interaction = remember { MutableInteractionSource() }
@@ -237,7 +213,7 @@ private fun PillControl(
                 .clickable(
                     interactionSource = interaction,
                     indication = noirHighlight(Color.Black.copy(alpha = 0.1f)),
-                    enabled = !phase.locked,
+                    enabled = a11y.enabled,
                     onClickLabel = action,
                     role = Role.Button,
                     onClick = {
@@ -308,8 +284,11 @@ private fun RingControl(
     val motion = look.motion
     val haptics = rememberNoirHaptics()
     val phase = NoirConnectPhase(state)
-    val action = actionText(phase)
-    val status = statusText(state)
+    // Rust-first (3.4.54, op final8_accessibility_description,
+    // connect control only); Kotlin logic is the fallback.
+    val a11y = remember(state) { connectAccessibility(state, "noir") }
+    val action = stringResource(a11y.action)
+    val status = stringResource(a11y.status)
     val interaction = remember { MutableInteractionSource() }
     val fill by animateColorAsState(if (phase.on) c.accent else c.raised2, motion.tween(500), label = "noir-ring-fill")
     val tint by animateColorAsState(
@@ -339,7 +318,7 @@ private fun RingControl(
                 .clickable(
                     interactionSource = interaction,
                     indication = noirHighlight(),
-                    enabled = !phase.locked,
+                    enabled = a11y.enabled,
                     onClickLabel = action,
                     role = Role.Button,
                     onClick = {
@@ -435,8 +414,11 @@ private fun SlideControl(
     val phase = NoirConnectPhase(state)
     val pinned = phase.on || phase.busy
     val rest = if (pinned) 1f else 0f
-    val action = actionText(phase)
-    val status = statusText(state)
+    // Rust-first (3.4.54, op final8_accessibility_description,
+    // connect control only); Kotlin logic is the fallback.
+    val a11y = remember(state) { connectAccessibility(state, "noir") }
+    val action = stringResource(a11y.action)
+    val status = stringResource(a11y.status)
     val hint = stringResource(
         when {
             phase.locked -> Res.string.state_disconnecting
@@ -516,7 +498,7 @@ private fun SlideControl(
                     contentDescription = action
                     stateDescription = status
                     onClick(label = action) {
-                        if (!phase.locked) onToggle()
+                        if (a11y.enabled) onToggle()
                         true
                     }
                 },

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -75,11 +76,16 @@ fun HomeScreen(
     // 3.4.37: keep the State holder; per-second metrics are read only
     // in leaf scopes inside NoirHome, not by the whole home screen.
     val uiState = connectionVm.ui.collectAsStateWithLifecycle()
-    val ui by uiState
-    val live = ui.state == ConnectionState.Connected
+    // 3.4.60: actually defer the reads (the comment above promised
+    // this, but `val ui by uiState` read the whole Status here, so
+    // every per-second metrics tick recomposed the home screen).
+    val live by remember(uiState) {
+        derivedStateOf { uiState.value.state == ConnectionState.Connected }
+    }
+    val sessionId by remember(uiState) { derivedStateOf { uiState.value.sessionId } }
     val held by homeVm.info.collectAsStateWithLifecycle()
 
-    val exitKey = NetworkInfoRepository.exitKey(ui.sessionId, exitGeneration)
+    val exitKey = NetworkInfoRepository.exitKey(sessionId, exitGeneration)
     val locating = live && showConnectionInfo
     val blank = remember(locating) { NetworkInfo(loading = locating, pingLoading = locating, placeLoading = locating) }
     val info = held.takeIf { it.exitKey == exitKey } ?: blank

@@ -30,10 +30,33 @@ object AppLog {
                 append(LogBus.clean(android.util.Log.getStackTraceString(tr)))
             }
         }
+        // Rust-first (3.4.54, op extra12_diagnostics_missing):
+        // app_log metadata only (level/logcat/inApp); the cleaned
+        // line itself never crosses. Null or malformed wire falls
+        // back to the Kotlin gate below.
+        val rustLogcat = RustBrain.brainCall(
+            "extra12_diagnostics_missing",
+            "mode=app_log\npriority=$priority\ndebug=${if (dev.cluvex.zedsecure.BuildConfig.DEBUG) 1 else 0}",
+        )?.let { out ->
+            val map = out.lineSequence().mapNotNull { line ->
+                val i = line.indexOf('=')
+                if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+            }.toMap()
+            val expectedLevel = when (priority) {
+                VERBOSE -> "V"; DEBUG -> "D"; INFO -> "I"; WARN -> "W"; else -> "E"
+            }
+            if (map["level"] == expectedLevel && map["inApp"] == "1") {
+                when (map["logcat"]) { "1" -> true; "0" -> false; else -> null }
+            } else {
+                null
+            }
+        }
         // Diagnostic logs are off in release logcat; only warnings
         // and errors (already redacted) reach the system log. The
         // in-app log remains memory-only and user-exported.
-        val written = if (!dev.cluvex.zedsecure.BuildConfig.DEBUG && priority < WARN) {
+        val toLogcat = rustLogcat
+            ?: (dev.cluvex.zedsecure.BuildConfig.DEBUG || priority >= WARN)
+        val written = if (!toLogcat) {
             0
         } else when (priority) {
             VERBOSE -> android.util.Log.v(tag, safe)

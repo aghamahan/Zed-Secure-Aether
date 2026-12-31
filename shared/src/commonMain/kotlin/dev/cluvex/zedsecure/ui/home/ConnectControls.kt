@@ -41,14 +41,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.cluvex.zedsecure.domain.model.ConnectionState
 import dev.cluvex.zedsecure.domain.model.ConnectButtonStyle
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.action_cancel
 import dev.cluvex.zedsecure.shared.resources.action_connect
 import dev.cluvex.zedsecure.shared.resources.action_disconnect
+import dev.cluvex.zedsecure.shared.resources.action_retry
 import dev.cluvex.zedsecure.shared.resources.ic_bolt
 import dev.cluvex.zedsecure.shared.resources.ic_close
+import dev.cluvex.zedsecure.shared.resources.state_connected
 import dev.cluvex.zedsecure.shared.resources.state_connecting
 import dev.cluvex.zedsecure.shared.resources.state_disconnecting
+import dev.cluvex.zedsecure.shared.resources.state_error
+import dev.cluvex.zedsecure.shared.resources.state_idle
+import dev.cluvex.zedsecure.shared.resources.state_reconnecting
+import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
@@ -96,19 +103,89 @@ private fun contentFor(state: ConnectionState, container: Color): Color = when {
     else -> if (container.luminance() > 0.5f) Color(0xFF10131A) else Color.White
 }
 
-@Composable
-private fun label(state: ConnectionState): String = stringResource(
-    when {
-        state == ConnectionState.Disconnecting -> Res.string.state_disconnecting
-
-        state.isTransitioning -> Res.string.action_cancel
-        state.isActive -> Res.string.action_disconnect
-        else -> Res.string.action_connect
-    },
+internal data class ConnectAccessibility(
+    val action: StringResource,
+    val status: StringResource,
+    val enabled: Boolean,
 )
 
-private val ConnectionState.acceptsTap: Boolean
-    get() = this != ConnectionState.Disconnecting
+// Rust-first (3.4.54, op final8_accessibility_description,
+// connect control only); null/malformed wire falls back to the
+// current Kotlin label/enabled logic for each surface. There is
+// no app-lock state at these sites, so app_locked is not sent.
+internal fun connectAccessibility(
+    state: ConnectionState,
+    surface: String,
+): ConnectAccessibility {
+    val statusFallback = when (state) {
+        ConnectionState.Idle -> Res.string.state_idle
+        ConnectionState.Connecting -> Res.string.state_connecting
+        ConnectionState.Connected -> Res.string.state_connected
+        ConnectionState.Reconnecting -> Res.string.state_reconnecting
+        ConnectionState.Disconnecting -> Res.string.state_disconnecting
+        ConnectionState.Error -> Res.string.state_error
+    }
+    val actionFallback = if (surface == "noir") {
+        when {
+            state == ConnectionState.Connected -> Res.string.action_disconnect
+            state == ConnectionState.Connecting ||
+                state == ConnectionState.Reconnecting -> Res.string.action_cancel
+            state == ConnectionState.Error -> Res.string.action_retry
+            else -> Res.string.action_connect
+        }
+    } else {
+        when {
+            state == ConnectionState.Disconnecting -> Res.string.state_disconnecting
+            state.isTransitioning -> Res.string.action_cancel
+            state.isActive -> Res.string.action_disconnect
+            else -> Res.string.action_connect
+        }
+    }
+    val fallback = ConnectAccessibility(
+        action = actionFallback,
+        status = statusFallback,
+        enabled = state != ConnectionState.Disconnecting,
+    )
+    val out = rustBrainCall(
+        "final8_accessibility_description",
+        "control=connect\nsurface=$surface\nstate=${state.name.lowercase()}",
+    ) ?: return fallback
+    val fields = mutableMapOf<String, String>()
+    for (line in out.split('\n')) {
+        val i = line.indexOf('=')
+        if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+            return fallback
+        }
+    }
+    if (fields.keys != setOf(
+            "stage", "design", "execute_kotlin", "lock_bypass", "role",
+            "content_description_key", "state_description_key",
+            "click_label_key", "icon_decorative",
+            "server_name_in_description", "enabled",
+            "interaction_allowed", "valid",
+        ) || fields["stage"] != "accessibility" || fields["design"] != "noir" ||
+        fields["execute_kotlin"] != "1" || fields["lock_bypass"] != "0" ||
+        fields["role"] != "button" || fields["icon_decorative"] != "1" ||
+        fields["server_name_in_description"] != "0" || fields["valid"] != "1" ||
+        fields["content_description_key"] != fields["click_label_key"] ||
+        fields["state_description_key"] != "state_${state.name.lowercase()}" ||
+        fields["enabled"] !in setOf("0", "1") ||
+        fields["interaction_allowed"] != fields["enabled"]
+    ) return fallback
+    val action = when (fields["content_description_key"]) {
+        "action_connect" -> Res.string.action_connect
+        "action_disconnect" -> Res.string.action_disconnect
+        "action_cancel" -> Res.string.action_cancel
+        "action_retry" -> Res.string.action_retry
+        "state_disconnecting" -> Res.string.state_disconnecting
+        else -> return fallback
+    }
+    return ConnectAccessibility(
+        action = action,
+        status = statusFallback,
+        enabled = fields.getValue("enabled") == "1",
+    )
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -120,6 +197,7 @@ private fun RingConnect(
     compact: Boolean,
     modifier: Modifier,
 ) {
+    val a11y = remember(state) { connectAccessibility(state, "legacy") }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.94f else 1f, label = "ring-scale")
@@ -129,7 +207,7 @@ private fun RingConnect(
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Surface(
             onClick = onToggle,
-            enabled = state.acceptsTap,
+            enabled = a11y.enabled,
             shape = CircleShape,
             color = container,
             contentColor = content,
@@ -145,7 +223,7 @@ private fun RingConnect(
                 } else {
                     Icon(
                         painterResource(if (state.isActive) Res.drawable.ic_close else Res.drawable.ic_bolt),
-                        contentDescription = label(state),
+                        contentDescription = stringResource(a11y.action),
                         modifier = Modifier.size(if (compact) 38.dp else 46.dp),
                     )
                 }
@@ -164,11 +242,12 @@ private fun BarConnect(
     compact: Boolean,
     modifier: Modifier,
 ) {
+    val a11y = remember(state) { connectAccessibility(state, "legacy") }
     val container = containerFor(state, custom, customActive)
     val content = contentFor(state, container)
     Surface(
         onClick = onToggle,
-        enabled = state.acceptsTap,
+        enabled = a11y.enabled,
         shape = RoundedCornerShape(14.dp),
         color = container,
         contentColor = content,
@@ -191,7 +270,7 @@ private fun BarConnect(
             }
             Spacer(Modifier.width(12.dp))
             Text(
-                label(state),
+                stringResource(a11y.action),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -209,6 +288,7 @@ private fun IconConnect(
     compact: Boolean,
     modifier: Modifier,
 ) {
+    val a11y = remember(state) { connectAccessibility(state, "legacy") }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val radius by animateDpAsState(if (pressed) 34.dp else 24.dp, label = "icon-radius")
@@ -217,7 +297,7 @@ private fun IconConnect(
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Surface(
             onClick = onToggle,
-            enabled = state.acceptsTap,
+            enabled = a11y.enabled,
             shape = RoundedCornerShape(radius),
             color = container,
             contentColor = content,
@@ -230,7 +310,7 @@ private fun IconConnect(
                 } else {
                     Icon(
                         painterResource(if (state.isActive) Res.drawable.ic_close else Res.drawable.ic_bolt),
-                        contentDescription = label(state),
+                        contentDescription = stringResource(a11y.action),
                         modifier = Modifier.size(30.dp),
                     )
                 }
@@ -249,12 +329,13 @@ private fun SwitchConnect(
     compact: Boolean,
     modifier: Modifier,
 ) {
+    val a11y = remember(state) { connectAccessibility(state, "legacy") }
     val container = containerFor(state, custom, customActive)
     val content = contentFor(state, container)
     val align by animateFloatAsState(if (state.isActive) 1f else -1f, label = "switch-align")
     Surface(
         onClick = onToggle,
-        enabled = state.acceptsTap,
+        enabled = a11y.enabled,
         shape = RoundedCornerShape(34.dp),
         color = container,
         contentColor = content,
@@ -287,7 +368,7 @@ private fun SwitchConnect(
             }
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 AnimatedContent(
-                    targetState = label(state),
+                    targetState = stringResource(a11y.action),
                     transitionSpec = { fadeIn() togetherWith fadeOut() },
                     label = "switch-label",
                 ) { text ->

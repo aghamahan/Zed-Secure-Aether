@@ -32,8 +32,10 @@ import dev.cluvex.zedsecure.core.VpnManager
 import dev.cluvex.zedsecure.core.platform.LocaleManager
 import dev.cluvex.zedsecure.data.config.ConfigRepository
 import dev.cluvex.zedsecure.data.settings.SettingsRepository
+import dev.cluvex.zedsecure.domain.model.RunMode
 import dev.cluvex.zedsecure.domain.model.ThemeMode
 import dev.cluvex.zedsecure.platform.AndroidPlatform
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import dev.cluvex.zedsecure.ui.MainScaffold
 import dev.cluvex.zedsecure.ui.platform.FilePick
 import dev.cluvex.zedsecure.ui.platform.LocalPlatform
@@ -305,10 +307,44 @@ class MainActivity : ComponentActivity() {
     /** FLAG_SECURE on = screenshots blocked (default); off only
      *  when the user allowed screenshots in settings. */
     private fun applyScreenshotPolicy(allowScreenshots: Boolean) {
-        if (allowScreenshots) {
-            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-        } else {
+        // Rust-first (3.4.55, op x20_lock_screenshot): the
+        // allow-screenshots flag and entry kind only, no profile
+        // or setting value crosses the wire. There is no app-lock
+        // feature or unlock state in the app, so lock_enabled is
+        // truthfully 0 and Rust must not require an unlock or
+        // allow an entry bypass. Null/malformed wire or a
+        // decision disagreeing with the Kotlin policy below
+        // falls back to that policy unchanged, so FLAG_SECURE is
+        // never weakened.
+        val rustSecure = rustBrainCall(
+            "x20_lock_screenshot",
+            "allow_screenshots=${if (allowScreenshots) 1 else 0}\n" +
+                "lock_enabled=0\n" +
+                "now_ms=${System.currentTimeMillis()}\n" +
+                "entry=app",
+        )?.let { out ->
+            val fields = mutableMapOf<String, String>()
+            for (line in out.split('\n')) {
+                val i = line.indexOf('=')
+                if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                    return@let null
+                }
+            }
+            val flagSecure = fields["flag_secure"]
+            if ((flagSecure != "0" && flagSecure != "1") ||
+                (flagSecure == "1") == allowScreenshots ||
+                fields["require_unlock"] != "0" ||
+                fields["entry_bypass"] != "0"
+            ) {
+                null
+            } else {
+                flagSecure == "1"
+            }
+        }
+        if (rustSecure ?: !allowScreenshots) {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 
@@ -374,14 +410,23 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
         setContent {
             val settings by repo.settings.collectAsStateWithLifecycle()
-            val dark = when (settings.themeMode) {
-                ThemeMode.System -> isSystemInDarkTheme()
-                ThemeMode.Light -> false
-                ThemeMode.Dark -> true
-            }
+            val systemDark = isSystemInDarkTheme()
+            // Rust-first (3.4.54, op x20_theme_appearance): dark
+            // decision only; accent/profile/icon stay Kotlin. Null
+            // or malformed wire falls back to the Kotlin when below.
+            val dark = rustBrainCall(
+                "x20_theme_appearance",
+                "mode=${settings.themeMode.name.lowercase()}\nsystem_dark=${if (systemDark) 1 else 0}",
+            )?.lineSequence()?.firstOrNull { it.startsWith("dark=") }
+                ?.removePrefix("dark=")
+                ?.let { if (it == "1") true else if (it == "0") false else null }
+                ?: when (settings.themeMode) {
+                    ThemeMode.System -> systemDark
+                    ThemeMode.Light -> false
+                    ThemeMode.Dark -> true
+                }
             val langTag = settings.language.tag ?: resources.configuration.locales[0].language
             val noirBars = settings.appDesign == dev.cluvex.zedsecure.domain.model.AppDesign.Noir
-            val systemDark = isSystemInDarkTheme()
             var noirBarsApplied by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
             androidx.compose.runtime.LaunchedEffect(noirBars, systemDark) {
                 if (noirBars || noirBarsApplied) {
@@ -504,10 +549,83 @@ class MainActivity : ComponentActivity() {
         }
         if (planning) return
         val splitSettings = settingsRepository.settings.value
-        val emptySplit = (splitSettings.perAppProxyEnabled && !splitSettings.perAppBypassMode &&
+        val kotlinEmptySplit = (splitSettings.perAppProxyEnabled && !splitSettings.perAppBypassMode &&
             splitSettings.perAppPackages.isEmpty()) ||
             (splitSettings.perAppConfigEnabled && splitSettings.perAppConfigRoutes.isEmpty())
-        if (emptySplit) {
+        // Rust-first (3.4.56, op m15o_empty_split_gate): flags
+        // and counts only; package names and route profile ids
+        // never cross the wire. Block is OR: either Kotlin or a
+        // well-formed Rust empty-split decision shows the dialog
+        // below, so Rust can only add the block, never remove
+        // it. Null/malformed wire falls back to Kotlin alone.
+        val rustEmptySplit = rustBrainCall(
+            "m15o_empty_split_gate",
+            "perAppProxyEnabled=${if (splitSettings.perAppProxyEnabled) 1 else 0}\n" +
+                "perAppBypassMode=${if (splitSettings.perAppBypassMode) 1 else 0}\n" +
+                "perAppPackageCount=${splitSettings.perAppPackages.size}\n" +
+                "perAppConfigEnabled=${if (splitSettings.perAppConfigEnabled) 1 else 0}\n" +
+                "perAppConfigRouteCount=${splitSettings.perAppConfigRoutes.size}",
+        )?.let { out ->
+            val fields = mutableMapOf<String, String>()
+            for (line in out.split('\n')) {
+                if (line.isEmpty()) continue
+                val i = line.indexOf('=')
+                if (i <= 0 ||
+                    fields.put(line.substring(0, i), line.substring(i + 1)) != null
+                ) {
+                    return@let null
+                }
+            }
+            val empty = fields["emptySplit"]
+            val action = fields["action"]
+            if (fields.keys != setOf("emptySplit", "action") ||
+                (empty != "0" && empty != "1") ||
+                (empty == "1") != (action == "dialog_pick_disable_or_cancel") ||
+                (empty == "0" && action != "proceed")
+            ) {
+                null
+            } else {
+                empty == "1"
+            }
+        }
+        // Rust-first (3.4.57, op extra12b_split_match): block gate
+        // only, with a synthetic query/self package and an empty
+        // body, so no package name and no route profile id ever
+        // crosses the wire; the empty body reproduces exactly the
+        // empty-split condition. Block is OR: a well-formed Rust
+        // block_empty_split_dialog decision shows the dialog
+        // below, Rust can only add the block, never remove it.
+        // Null/malformed wire falls back to the gates above.
+        val rustSplitBlock = rustBrainCall(
+            "extra12b_split_match",
+            "perAppEnabled=${if (splitSettings.perAppProxyEnabled) 1 else 0}\n" +
+                "bypassMode=${if (splitSettings.perAppBypassMode) 1 else 0}\n" +
+                "perAppConfigEnabled=${if (splitSettings.perAppConfigEnabled) 1 else 0}\n" +
+                "selfInTunnel=0\n" +
+                "queryPackage=query.app\nselfPackage=self.app",
+        )?.let { out ->
+            val fields = mutableMapOf<String, String>()
+            for (line in out.split('\n')) {
+                if (line.isEmpty()) continue
+                val i = line.indexOf('=')
+                if (i <= 0 ||
+                    fields.put(line.substring(0, i), line.substring(i + 1)) != null
+                ) {
+                    return@let null
+                }
+            }
+            if (fields.keys != setOf("decision", "directWindow") ||
+                fields["directWindow"] != "0" ||
+                fields["decision"] !in setOf(
+                    "block_empty_split_dialog", "tunnel_default_exit",
+                )
+            ) {
+                null
+            } else {
+                fields["decision"] == "block_empty_split_dialog"
+            }
+        }
+        if (kotlinEmptySplit || rustEmptySplit == true || rustSplitBlock == true) {
             // Split tunnel on with zero apps silently blackholes user
             // traffic; never connect in that state without a choice.
             android.app.AlertDialog.Builder(this)
@@ -526,7 +644,34 @@ class MainActivity : ComponentActivity() {
                 .show()
             return
         }
-        if (androidPlatform.privateDnsServerName() != null) {
+        // Rust-first (3.4.55, op x20_warning_dialog): kind/flags
+        // only — the Private DNS host name never crosses the wire,
+        // and a remembered acknowledgement never bypasses this
+        // dialog (remembered=0, as in the service gate). Only an
+        // explicit Rust show+block decision takes this path;
+        // null/malformed wire falls back to the Kotlin check.
+        val privateDnsHost = androidPlatform.privateDnsServerName()
+        val rustWarn = if (privateDnsHost == null) {
+            null
+        } else {
+            rustBrainCall(
+                "x20_warning_dialog",
+                "kind=private_dns\nacknowledged=0\nremembered=0",
+            )?.let { out ->
+                val fields = out.lineSequence().mapNotNull { line ->
+                    val i = line.indexOf('=')
+                    if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+                }.toMap()
+                if (fields["show"] == "1" && fields["block_action"] == "1" &&
+                    fields["allow_remember"] == "1"
+                ) {
+                    true
+                } else {
+                    null
+                }
+            }
+        }
+        if (rustWarn == true || (rustWarn == null && privateDnsHost != null)) {
             // Blocking confirmation: manual Private DNS (DoT) can resolve
             // outside the tunnel and may never enter the TUN, so a toast
             // is not enough. User must explicitly accept the leak risk.
@@ -621,12 +766,65 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun maybeRequestNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                != android.content.pm.PackageManager.PERMISSION_GRANTED
-            ) {
-                notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        // Rust-first (3.4.55, op x20_permission_battery): permission
+        // and battery flags only, no profile/config crosses the
+        // wire. run_mode maps by consent requirement: Kotlin also
+        // requires VPN consent for SystemProxy, so only ProxyOnly
+        // is consent-exempt here (as in BootReceiver). The camera
+        // is only wanted in QrScanActivity, so want_camera is 0
+        // at this site and Rust must not block on it; the battery
+        // warning is validated but stays a warning, never a gate.
+        // Null/malformed wire or a decision disagreeing with the
+        // Kotlin ask list below falls back to that list unchanged.
+        val sdk = Build.VERSION.SDK_INT
+        val notifGranted = sdk < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val vpnGranted = VpnService.prepare(this) == null
+        val cameraGranted = checkSelfPermission(android.Manifest.permission.CAMERA) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val batteryExempt = androidPlatform.isIgnoringBatteryOptimizations
+        val powerSave = getSystemService(android.os.PowerManager::class.java)
+            ?.isPowerSaveMode == true
+        val runMode = settingsRepository.settings.value.runMode
+        val kotlinAsk = buildList {
+            if (runMode != RunMode.ProxyOnly && !vpnGranted) add("vpn")
+            if (sdk >= Build.VERSION_CODES.TIRAMISU && !notifGranted) add("notifications")
+        }
+        val rustAsk = rustBrainCall(
+            "x20_permission_battery",
+            "vpn_granted=${if (vpnGranted) 1 else 0}\n" +
+                "notif_granted=${if (notifGranted) 1 else 0}\n" +
+                "sdk=$sdk\n" +
+                "camera_granted=${if (cameraGranted) 1 else 0}\n" +
+                "want_camera=0\n" +
+                "battery_exempt=${if (batteryExempt) 1 else 0}\n" +
+                "power_save=${if (powerSave) 1 else 0}\n" +
+                "run_mode=${if (runMode == RunMode.ProxyOnly) "proxy_only" else "vpn"}",
+        )?.let { out ->
+            val fields = mutableMapOf<String, String>()
+            for (line in out.split('\n')) {
+                val i = line.indexOf('=')
+                if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                    return@let null
+                }
             }
+            val askField = fields["ask"] ?: return@let null
+            val ask = askField.takeIf { it.isNotEmpty() }?.split(',') ?: emptyList()
+            if (ask != kotlinAsk ||
+                fields["block_connect"] !=
+                (if (runMode != RunMode.ProxyOnly && !vpnGranted) "1" else "0") ||
+                fields["warn_battery"] !=
+                (if (!batteryExempt || powerSave) "1" else "0") ||
+                fields["camera_blocked"] != "0"
+            ) {
+                null
+            } else {
+                ask
+            }
+        }
+        if ("notifications" in (rustAsk ?: kotlinAsk)) {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 

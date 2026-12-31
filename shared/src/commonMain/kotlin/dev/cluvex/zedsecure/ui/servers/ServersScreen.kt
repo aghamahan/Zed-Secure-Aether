@@ -92,6 +92,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardActions
 import dev.cluvex.zedsecure.ui.platform.mouseDragScrollVertical
 import dev.cluvex.zedsecure.ui.noir.noirServersRise
+import dev.cluvex.zedsecure.platform.rustBrainCall
 
 @Composable
 fun ServersScreen(
@@ -284,7 +285,9 @@ fun ServersScreen(
 
     fun importFromClipboard() {
         val text = platform.readClipboard()
-        if (text.isNullOrBlank()) {
+        // x20_clipboard_parse (see clipboardAction): empty means
+        // no non-blank line, exactly the old blank check.
+        if (clipboardAction(text) == "empty" || text.isNullOrBlank()) {
             toastRes(Res.string.paste_empty)
             return
         }
@@ -354,21 +357,95 @@ fun ServersScreen(
     // recomposition, including every ping result during a sweep.
     val servers = remember(profiles) { profiles.filterNot { it.isLocked } }
 
-    val chainCandidates = remember(servers) {
-        servers.filter {
-            it.rawPayload() != null && (!it.isCustom || it.isServerless) && !it.isManagedTunnel && !it.isProxyChain &&
-                !it.isSingBoxConfig
+    // Rust-first (3.4.55, op server_candidates): only profile ids
+    // and boolean flags cross; rawPayload presence is a flag, the
+    // payload itself never rides the wire. Null/malformed wire or
+    // an id the pipe/comma wire cannot carry falls back to the
+    // Kotlin filters below, unchanged.
+    // 3.4.60: structural key + id lists. Keying on the profile list
+    // re-ran this JNI (and rawPayload string builds) on every ping
+    // result; ping/name edits do not change candidacy. Ids are mapped
+    // back onto the current profiles each recomposition, so rows
+    // never show stale ping values.
+    val candidatesKey = remember(profiles) {
+        var h = profiles.size
+        for (profile in profiles) {
+            h = 31 * h + profile.id.hashCode()
+            h = 31 * h + (profile.source::class.simpleName?.hashCode() ?: 0)
+            h = 31 * h + listOf(
+                profile.isCustom, profile.isServerless, profile.isManagedTunnel,
+                profile.isProxyChain, profile.isSingBoxConfig, profile.isCrossChain,
+                profile.isSniSpoof, profile.isIkev2, profile.canCarryChain,
+                profile.canDialThroughProxy, profile.isLocked,
+            ).hashCode()
         }
+        h
     }
-
-    val spoofCandidates = remember(servers) {
-        servers.filter {
-            it.rawPayload() != null && !it.isManagedTunnel && !it.isProxyChain &&
-                !it.isCrossChain && !it.isSniSpoof && !it.isIkev2
+    val candidateIds = remember(candidatesKey) {
+            fun flag(value: Boolean) = if (value) "1" else "0"
+            val wireSafe = profiles.none { profile ->
+                profile.id.isEmpty() || profile.id.any { it in "|,\n\r" }
+            }
+            val rust = if (!wireSafe) {
+                null
+            } else {
+                rustBrainCall(
+                    "server_candidates",
+                    profiles.joinToString("\n") { profile ->
+                        listOf(
+                            profile.id,
+                            flag(profile.rawPayload() != null),
+                            flag(profile.isCustom),
+                            flag(profile.isServerless),
+                            flag(profile.isManagedTunnel),
+                            flag(profile.isProxyChain),
+                            flag(profile.isSingBoxConfig),
+                            flag(profile.isCrossChain),
+                            flag(profile.isSniSpoof),
+                            flag(profile.isIkev2),
+                            flag(profile.canCarryChain),
+                            flag(profile.canDialThroughProxy),
+                            flag(profile.isLocked),
+                        ).joinToString("|")
+                    },
+                )?.let { out -> parseServerWireFields(out) }?.let { fields ->
+                    if (fields.keys != setOf(
+                            "chainCandidates", "spoofCandidates",
+                            "crossCarriers", "crossExits",
+                        )
+                    ) {
+                        null
+                    } else {
+                        listOf(
+                            "chainCandidates", "spoofCandidates",
+                            "crossCarriers", "crossExits",
+                        ).map { key ->
+                            fields.getValue(key)
+                                .takeIf { it.isNotEmpty() }?.split(',').orEmpty()
+                        }.takeIf { lists ->
+                            lists.all { ids -> profilesInIdOrder(servers, ids) != null }
+                        }
+                    }
+                }
+            }
+            rust ?: listOf(
+                servers.filter {
+                    it.rawPayload() != null && (!it.isCustom || it.isServerless) && !it.isManagedTunnel && !it.isProxyChain &&
+                        !it.isSingBoxConfig
+                },
+                servers.filter {
+                    it.rawPayload() != null && !it.isManagedTunnel && !it.isProxyChain &&
+                        !it.isCrossChain && !it.isSniSpoof && !it.isIkev2
+                },
+                servers.filter { it.canCarryChain && !it.isCrossChain },
+                servers.filter { it.canDialThroughProxy && !it.isCrossChain },
+            ).map { list -> list.map { it.id } }
         }
-    }
-    val crossCarriers = remember(servers) { servers.filter { it.canCarryChain && !it.isCrossChain } }
-    val crossExits = remember(servers) { servers.filter { it.canDialThroughProxy && !it.isCrossChain } }
+    val serversById = remember(servers) { servers.associateBy { it.id } }
+    val chainCandidates = candidateIds[0].mapNotNull { serversById[it] }
+    val spoofCandidates = candidateIds[1].mapNotNull { serversById[it] }
+    val crossCarriers = candidateIds[2].mapNotNull { serversById[it] }
+    val crossExits = candidateIds[3].mapNotNull { serversById[it] }
 
     val udpMismatchTemplate = stringResource(Res.string.crosschain_udp_unsupported)
     val crossPairError: (VpnProfile, VpnProfile) -> String? = { inner, outer ->
@@ -377,17 +454,15 @@ fun ServersScreen(
         }
     }
 
+    // Rust-first (3.4.53, op active_group_index); null brain keeps
+    // the neutral first tab instead of a second Kotlin decision.
     val activeGroupIndex: () -> Int = {
-        val active = when {
-            activeId != null && AutoSelectIds.isAuto(activeId) ->
-                runCatching { AutoSelectIds.subscriptionOf(activeId!!) }.getOrNull().orEmpty()
-            else -> profiles.firstOrNull { it.id == activeId }?.subscriptionId.orEmpty()
-        }
-        when {
-            active.isEmpty() -> if (showAllGroup) 0 else 1
-            else -> subscriptions.indexOfFirst { it.id == active }.takeIf { it >= 0 }?.plus(2)
-                ?: if (showAllGroup) 0 else 1
-        }
+        val rows = profiles.joinToString("\n") { "${it.id}|${it.subscriptionId}" }
+        rustBrainCall(
+            "active_group_index",
+            "activeId=${activeId.orEmpty()}\nshowAllGroup=${if (showAllGroup) 1 else 0}\nsubIds=${subscriptions.joinToString(",") { it.id }}\n$rows",
+        )?.lineSequence()?.firstOrNull { it.startsWith("groupIndex=") }
+            ?.substringAfter('=')?.toIntOrNull() ?: if (showAllGroup) 0 else 1
     }
 
     var groupIndex by rememberSaveable { mutableIntStateOf(activeGroupIndex()) }
@@ -397,11 +472,12 @@ fun ServersScreen(
     LaunchedEffect(groupIndex) { openSubscriptionId = subscriptions.getOrNull(groupIndex - 2)?.id }
     LaunchedEffect(subscriptions) {
         val id = openSubscriptionId ?: return@LaunchedEffect
-        val index = subscriptions.indexOfFirst { it.id == id }
-        when {
-            index >= 0 && index + 2 != groupIndex -> groupIndex = index + 2
-            index < 0 -> groupIndex = activeGroupIndex()
-        }
+        // Rust-first (3.4.53, op group_index_reconcile).
+        rustBrainCall(
+            "group_index_reconcile",
+            "groupIndex=$groupIndex\nactiveGroupIndex=${activeGroupIndex()}\nsubIds=${subscriptions.joinToString(",") { it.id }}\nopenSubscriptionId=$id\nopenSubscriptionPresent=1",
+        )?.lineSequence()?.firstOrNull { it.startsWith("groupIndex=") }
+            ?.substringAfter('=')?.toIntOrNull()?.let { groupIndex = it }
     }
 
     fun afterUpdatePlan() = dev.cluvex.zedsecure.data.config.SubscriptionAutoUpdate.AfterUpdate(
@@ -434,29 +510,71 @@ fun ServersScreen(
         if (!showAllGroup && groupIndex == 0) groupIndex = activeGroupIndex()
     }
 
-    val shown = when {
-        subscriptions.isEmpty() || groupIndex == 0 -> servers
-        groupIndex == 1 -> servers.filter { it.subscriptionId.isEmpty() }
-        else -> subscriptions.getOrNull(groupIndex - 2)?.let { sub ->
-            servers.filter { it.subscriptionId == sub.id }
-        } ?: servers
+    // Rust-first (3.4.55, op server_group_plan): shown ids, header
+    // count, auto-select scope/id and label kind come from Rust;
+    // only ids, subscription ids and locked flags cross.
+    // autoMemberCount/activeId are not sent (the member list is
+    // derived from the scope below), so autoCardVisible/Active
+    // are validated, not used. Null/malformed wire or an id the
+    // pipe/comma wire cannot carry falls back to the Kotlin
+    // group logic below, unchanged.
+    // 3.4.60: structural keys instead of allocating id/Triple lists
+    // as remember keys on every recomposition (every ping result).
+    val groupPlanKey = remember(profiles, subscriptions) {
+        var h = profiles.size
+        for (profile in profiles) {
+            h = 31 * h + profile.id.hashCode()
+            h = 31 * h + profile.subscriptionId.hashCode()
+            h = 31 * h + if (profile.isLocked) 1 else 0
+        }
+        for (sub in subscriptions) h = 31 * h + sub.id.hashCode()
+        h
+    }
+    val groupPlan = remember(groupIndex, groupPlanKey) {
+        serverGroupPlan(profiles, subscriptions.map { it.id }, groupIndex)
     }
 
-    val headerCount = shown.size
-
-    val autoScope: String? = when {
-        subscriptions.isEmpty() || groupIndex == 0 -> null
-        groupIndex == 1 -> ""
-        else -> subscriptions.getOrNull(groupIndex - 2)?.id
+    val shown = remember(servers, groupPlan, subscriptions, groupIndex) {
+        groupPlan?.let { plan ->
+            if (plan.shownIds == servers.map { it.id }) {
+                servers
+            } else {
+                profilesInIdOrder(servers, plan.shownIds)
+            }
+        } ?: when {
+            subscriptions.isEmpty() || groupIndex == 0 -> servers
+            groupIndex == 1 -> servers.filter { it.subscriptionId.isEmpty() }
+            else -> subscriptions.getOrNull(groupIndex - 2)?.let { sub ->
+                servers.filter { it.subscriptionId == sub.id }
+            } ?: servers
+        }
     }
-    val autoId = AutoSelectIds.of(autoScope)
+
+    val headerCount = groupPlan?.headerCount ?: shown.size
+
+    val autoScope: String? = if (groupPlan != null) {
+        groupPlan.autoScope
+    } else {
+        when {
+            subscriptions.isEmpty() || groupIndex == 0 -> null
+            groupIndex == 1 -> ""
+            else -> subscriptions.getOrNull(groupIndex - 2)?.id
+        }
+    }
+    val autoId = groupPlan?.autoId ?: AutoSelectIds.of(autoScope)
     val autoMembers = remember(profiles, autoScope) { repository.autoSelectMembers(autoScope) }
     val autoSession by AutoSelect.session.collectAsStateWithLifecycle()
     val autoLive = autoSession?.takeIf { it.profileId == autoId }
-    val autoLabel = when (autoScope) {
-        null -> stringResource(Res.string.auto_group_all)
-        "" -> stringResource(Res.string.group_manual)
-        else -> subscriptions.firstOrNull { it.id == autoScope }?.name.orEmpty()
+    val autoLabel = when (groupPlan?.autoLabelKind) {
+        "group_manual" -> stringResource(Res.string.group_manual)
+        "subscription_name" ->
+            subscriptions.firstOrNull { it.id == autoScope }?.name.orEmpty()
+        "auto_group_all" -> stringResource(Res.string.auto_group_all)
+        else -> when (autoScope) {
+            null -> stringResource(Res.string.auto_group_all)
+            "" -> stringResource(Res.string.group_manual)
+            else -> subscriptions.firstOrNull { it.id == autoScope }?.name.orEmpty()
+        }
     }
 
     var selecting by remember { mutableStateOf(false) }
@@ -464,10 +582,18 @@ fun ServersScreen(
 
     var moveSelectionTo by remember { mutableStateOf(false) }
     var confirmDeleteSelection by remember { mutableStateOf(false) }
-    val shownIds = shown.map { it.id }
+    val shownIds = remember(shown) { shown.map { it.id } }
 
     androidx.compose.runtime.LaunchedEffect(shownIds) {
-        if (selecting) selected = selected.intersect(shownIds.toSet())
+        if (selecting) {
+            // Rust-first (3.4.53, op selection_intersect); null brain
+            // leaves the selection untouched.
+            rustBrainCall(
+                "selection_intersect",
+                "selecting=1\nselectedIds=${selected.joinToString(",")}\nshownIds=${shownIds.joinToString(",")}",
+            )?.lineSequence()?.firstOrNull { it.startsWith("selectedIds=") }
+                ?.substringAfter('=')?.let { selected = if (it.isEmpty()) emptySet() else it.split(',').toSet() }
+        }
     }
     var showAutoSheet by remember { mutableStateOf(false) }
     if (showAutoSheet) {
@@ -702,7 +828,67 @@ fun ServersScreen(
                 }
             }
             if (subscriptions.isNotEmpty()) {
-                val counts = remember(servers) { servers.groupingBy { it.subscriptionId }.eachCount() }
+                // Rust-first (3.4.55, op x20_config_grouping):
+                // index ids only (profile/subscription ids never
+                // cross the wire); Rust partitions manual /
+                // subscription / geph groups and Kotlin recounts
+                // its own tabs from that partition, so a geph
+                // profile still counts under its subscription tab
+                // exactly as before. Null/malformed wire or a
+                // partition that is not every index exactly once
+                // falls back to the Kotlin grouping below.
+                // 3.4.60: counts depend only on subscriptionId/isGeph;
+                // a ping result must not re-run this JNI.
+                val countsKey = remember(servers) {
+                    var h = servers.size
+                    for (profile in servers) {
+                        h = 31 * h + profile.subscriptionId.hashCode()
+                        h = 31 * h + if (profile.isGeph) 1 else 0
+                    }
+                    h
+                }
+                val counts = remember(countsKey) {
+                    val subIndex = servers.map { it.subscriptionId }
+                        .filter { it.isNotEmpty() }.distinct()
+                        .withIndex().associate { (i, id) -> id to i }
+                    val rows = servers.mapIndexed { index, profile ->
+                        val sub = subIndex[profile.subscriptionId]?.toString().orEmpty()
+                        "$index|$sub|${if (profile.isGeph) "geph" else "profile"}"
+                    }.joinToString("\n")
+                    val rustCounts = rustBrainCall(
+                        "x20_config_grouping",
+                        "---\n$rows",
+                    )?.let { out ->
+                        val fields = out.lineSequence().mapNotNull { line ->
+                            val i = line.indexOf('=')
+                            if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+                        }.toMap()
+                        val groups = fields["groups"]?.toIntOrNull() ?: return@let null
+                        if (groups < 0) return@let null
+                        val seen = mutableListOf<Int>()
+                        for (g in 0 until groups) {
+                            val key = fields["group$g"] ?: return@let null
+                            if (key != "manual" && key != "geph" &&
+                                !(key.startsWith("sub:") &&
+                                    key.removePrefix("sub:").toIntOrNull()
+                                        ?.let { it in subIndex.values } == true)
+                            ) {
+                                return@let null
+                            }
+                            val ids = fields["group${g}_ids"] ?: return@let null
+                            if (ids.isEmpty()) return@let null
+                            seen += ids.split(',').map { it.toIntOrNull() ?: return@let null }
+                        }
+                        if (seen.size != servers.size ||
+                            seen.toSet() != servers.indices.toSet()
+                        ) {
+                            null
+                        } else {
+                            seen.groupingBy { servers[it].subscriptionId }.eachCount()
+                        }
+                    }
+                    rustCounts ?: servers.groupingBy { it.subscriptionId }.eachCount()
+                }
 
                 val manualCount = counts[""] ?: 0
                 LaunchedEffect(showAllGroup) { if (!showAllGroup && groupIndex == 0) groupIndex = if (manualCount > 0) 1 else 2 }
@@ -843,8 +1029,7 @@ fun ServersScreen(
                 val card: @Composable (VpnProfile, Int, Int) -> Unit = { profile, position, count ->
                     val onCardClick = {
                         if (selecting) {
-                            selected = if (profile.id in selected) selected - profile.id
-                            else selected + profile.id
+                            selected = toggleSelectedId(selected, profile.id)
                         } else {
                             repository.setActive(profile.id)
                             onServerActivated()
@@ -939,11 +1124,59 @@ fun ServersScreen(
                 LaunchedEffect(shown) { order = shown }
                 val reorderState = rememberReorderableLazyGridState(gridState) { from, to ->
 
-                    val fromIndex = order.indexOfFirst { it.id == from.key }
-                    val toIndex = order.indexOfFirst { it.id == to.key }
-                    if (fromIndex >= 0 && toIndex >= 0) {
-                        order = order.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
+                    // Rust-first (3.4.53, op server_reorder_move); null
+                    // brain leaves the order untouched.
+                    rustBrainCall(
+                        "server_reorder_move",
+                        "ids=${order.joinToString(",") { it.id }}\nfromKey=${from.key}\ntoKey=${to.key}",
+                    )?.lineSequence()?.firstOrNull { it.startsWith("ids=") }
+                        ?.substringAfter('=')?.takeIf { it.isNotEmpty() }?.let { ids ->
+                            val byId = order.associateBy { it.id }
+                            val next = ids.split(',').mapNotNull { byId[it] }
+                            if (next.size == order.size) order = next
+                        }
+                }
+                // Rust-first (3.4.53, op server_search_filter); null
+                // brain shows the unfiltered order. 3.4.60: hoisted out
+                // of the grid content lambda and remembered on a
+                // structural key — it used to rebuild every row string
+                // and cross JNI on the main thread at every
+                // recomposition, including every ping result. Ping
+                // values are not part of the key; visible rows are
+                // mapped back onto the current order below.
+                val searchKey = remember(order) {
+                    var h = order.size
+                    for (profile in order) {
+                        h = 31 * h + profile.id.hashCode()
+                        h = 31 * h + profile.name.hashCode()
+                        h = 31 * h + profile.address.hashCode()
+                        h = 31 * h + profile.transportLabel.hashCode()
+                        h = 31 * h + profile.protocol.hashCode()
                     }
+                    h
+                }
+                val (searchKeepIds, searchNoMatch) = remember(searchKey, query, selecting) {
+                    val searchRows = order.joinToString("\n") { profile ->
+                        listOf(
+                            profile.id, profile.name, profile.address,
+                            profile.transportLabel, profile.protocol,
+                        ).joinToString("|") { it.replace('|', ' ').replace('\n', ' ') }
+                    }
+                    val searchOut = rustBrainCall(
+                        "server_search_filter",
+                        "query=${query.replace('\n', ' ')}\nselecting=${if (selecting) 1 else 0}\n$searchRows",
+                    )
+                    val visibleIds = searchOut?.lineSequence()
+                        ?.firstOrNull { it.startsWith("visibleIds=") }?.substringAfter('=')
+                    val keep = visibleIds?.let {
+                        if (it.isEmpty()) emptySet() else it.split(',').toSet()
+                    }
+                    val noMatch = searchOut?.lineSequence()
+                        ?.firstOrNull { it.startsWith("noMatch=") }?.substringAfter('=') == "1"
+                    keep to noMatch
+                }
+                val visibleOrder = if (searchKeepIds == null) order else {
+                    order.filter { it.id in searchKeepIds }
                 }
                 Box(Modifier.fillMaxSize()) {
                     LazyVerticalGrid(
@@ -987,12 +1220,7 @@ fun ServersScreen(
                                 )
                             }
                         }
-                        val needle = query.trim().lowercase()
-                        val visibleOrder = if (needle.isEmpty()) order else order.filter { p ->
-                            p.name.lowercase().contains(needle) || p.address.lowercase().contains(needle) ||
-                                p.transportLabel.lowercase().contains(needle) || p.protocol.lowercase().contains(needle)
-                        }
-                        if (needle.isNotEmpty() && visibleOrder.isEmpty()) {
+                        if (searchNoMatch) {
                             item(key = "noir-no-match", span = { GridItemSpan(maxLineSpan) }) {
                                 dev.cluvex.zedsecure.ui.noir.NoirServersNoMatch(onClear = { query = "" })
                             }
@@ -1007,7 +1235,7 @@ fun ServersScreen(
                                         .then(if (position == 0) Modifier.tourTarget(TourTargets.SERVER_CARD) else Modifier)
                                         .then(
 
-                                            if (selecting || needle.isNotEmpty()) Modifier
+                                            if (selecting || query.isNotBlank()) Modifier
                                             else Modifier.longPressDraggableHandle(
                                                 onDragStopped = { repository.reorder(order.map { it.id }) },
                                             ),
@@ -1657,7 +1885,27 @@ fun ServersScreen(
     renameTarget?.let { target ->
         var name by remember(target.id) { mutableStateOf(target.name) }
         val save = {
-            repository.rename(target.id, name.trim().ifBlank { target.name })
+            // Rust-first (3.4.55, op x20_name_validation): Rust
+            // validates/trims the candidate name only (no config
+            // or secret crosses). A name Rust rejects (over 64
+            // chars, separator/bidi/control chars) or null/
+            // malformed wire keeps the previous Kotlin candidate
+            // unchanged, so no previously accepted name is lost.
+            val candidate = name.trim().ifBlank { target.name }
+            val rustName = rustBrainCall(
+                "x20_name_validation",
+                "---\n$candidate\n",
+            )?.let { out ->
+                val fields = out.lineSequence().mapNotNull { line ->
+                    val i = line.indexOf('=')
+                    if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+                }.toMap()
+                fields["name"]?.takeIf {
+                    fields["ok"] == "1" && fields["errors"].isNullOrEmpty() &&
+                        fields["desc_len"] == "0" && it == candidate
+                }
+            }
+            repository.rename(target.id, rustName ?: candidate)
             renameTarget = null
         }
         AlertDialog(
@@ -1841,6 +2089,213 @@ fun ServersScreen(
             },
         )
     }
+}
+
+
+private data class ServerGroupPlan(
+    val shownIds: List<String>,
+    val headerCount: Int,
+    val autoScope: String?,
+    val autoId: String,
+    val autoLabelKind: String,
+)
+
+// Strict key=value wire parse for the 3.4.55 server ops: a
+// duplicate or malformed line makes the whole reply malformed.
+private fun parseServerWireFields(out: String): Map<String, String>? {
+    val fields = mutableMapOf<String, String>()
+    for (line in out.split('\n')) {
+        val i = line.indexOf('=')
+        if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+            return null
+        }
+    }
+    return fields
+}
+
+// Rust-first (3.4.56, op x20_favorites_history): the multi-select
+// id list has exactly the favorites-list toggle semantics (append
+// when absent, remove when present); there is no separate
+// favorites/history store in the app. Ids only cross the wire.
+// Null brain, wire-unsafe ids, malformed wire, or a list
+// disagreeing with the Kotlin toggle falls back to Kotlin.
+private fun toggleSelectedId(selected: Set<String>, id: String): Set<String> {
+    val kotlin = if (id in selected) selected - id else selected + id
+    fun wireSafe(value: String) = value.isNotEmpty() && value.length <= 128 &&
+        value.all { it.isLetterOrDigit() && it.code < 128 || it in "-_.:" }
+    if (!wireSafe(id) || selected.any { !wireSafe(it) }) return kotlin
+    val fields = rustBrainCall(
+        "x20_favorites_history",
+        "op=toggle_fav\nid=$id\nfavorites=${selected.joinToString(",")}\nhistory=\ncap=20",
+    )?.let { parseServerWireFields(it) } ?: return kotlin
+    if (fields.keys != setOf("favorites", "history", "is_favorite") ||
+        fields["history"] != "" ||
+        fields["is_favorite"] != if (id in kotlin) "1" else "0"
+    ) {
+        return kotlin
+    }
+    val rust = fields.getValue("favorites")
+        .takeIf { it.isNotEmpty() }?.split(',').orEmpty()
+    return if (rust == kotlin.toList()) rust.toSet() else kotlin
+}
+
+// Rust-first (3.4.56, op x20_clipboard_parse): classify only.
+// The clipboard text is a secret and never crosses; Kotlin
+// classifies each line locally and only synthetic placeholder
+// lines (scheme/kind markers) ride the wire. The returned
+// action decides the empty-clipboard branch; import itself
+// stays with importPasted, which also handles the text forms
+// (WireGuard/JSON/Clash/OVPN) this classifier calls ignore.
+// Null brain, oversized text, malformed wire, or a reply
+// disagreeing with the Kotlin classification falls back to the
+// Kotlin action.
+private fun clipboardAction(text: String?): String {
+    val kotlinEmpty = text.isNullOrBlank()
+    if (text == null || text.length > 64 * 1024) {
+        return if (kotlinEmpty) "empty" else "import"
+    }
+    val schemes = setOf(
+        "vless", "vmess", "trojan", "ss", "hysteria", "hysteria2", "hy2",
+        "wireguard", "wg", "awg", "socks", "socks5", "snispoof",
+        "zedsecure", "ssh", "tor", "psiphon", "geph",
+    )
+    val kinds = ArrayList<String>()
+    val synthetic = ArrayList<String>()
+    var firstScheme = ""
+    for (raw in text.lines()) {
+        val line = raw.trim()
+        if (line.isEmpty()) continue
+        val scheme = if ("://" in line) {
+            line.substringBefore("://").lowercase()
+        } else {
+            null
+        }
+        val kind = when {
+            scheme != null && scheme in schemes -> "config"
+            scheme == "https" -> "subscription"
+            scheme == "http" -> "insecure_http"
+            scheme != null -> "unknown"
+            line.length >= 16 && line.all {
+                it.isLetterOrDigit() && it.code < 128 || it in "+/=-_"
+            } -> "base64_blob"
+            else -> "text"
+        }
+        kinds += kind
+        synthetic += when (kind) {
+            "config" -> {
+                if (firstScheme.isEmpty()) firstScheme = scheme.orEmpty()
+                "$scheme://x"
+            }
+            "subscription" -> "https://x"
+            "insecure_http" -> "http://x"
+            "unknown" -> "zzz://x"
+            "base64_blob" -> "AAAAAAAAAAAAAAAA"
+            else -> "x"
+        }
+        if (kinds.size > 200) return if (kotlinEmpty) "empty" else "import"
+    }
+    val importable = kinds.count { it in setOf("config", "subscription", "base64_blob") }
+    val kotlinAction = when {
+        kinds.isEmpty() -> "empty"
+        importable > 0 -> "import"
+        else -> "ignore"
+    }
+    val fields = rustBrainCall(
+        "x20_clipboard_parse",
+        "---\n" + synthetic.joinToString("\n"),
+    )?.let { parseServerWireFields(it) } ?: return kotlinAction
+    if (fields.keys != setOf("action", "lines", "importable", "kinds", "first_scheme") ||
+        fields["lines"] != kinds.size.toString() ||
+        fields["importable"] != importable.toString() ||
+        fields["kinds"] != kinds.joinToString(",") ||
+        fields["first_scheme"] != firstScheme
+    ) {
+        return kotlinAction
+    }
+    return fields.getValue("action").takeIf { it == kotlinAction } ?: kotlinAction
+}
+
+// The ids must be a subsequence of the server ids (duplicates
+// included), so a malformed reply can never invent or reorder
+// a profile; anything else returns null for the Kotlin fallback.
+private fun profilesInIdOrder(
+    servers: List<VpnProfile>,
+    ids: List<String>,
+): List<VpnProfile>? {
+    val out = ArrayList<VpnProfile>(ids.size)
+    var index = 0
+    for (id in ids) {
+        while (index < servers.size && servers[index].id != id) index++
+        if (index >= servers.size) return null
+        out += servers[index]
+        index++
+    }
+    return out
+}
+
+private fun serverGroupPlan(
+    profiles: List<VpnProfile>,
+    subIds: List<String>,
+    groupIndex: Int,
+): ServerGroupPlan? {
+    val wireSafe = profiles.none { profile ->
+        profile.id.isEmpty() ||
+            profile.id.any { it in "|,\n\r" } ||
+            profile.subscriptionId.any { it in "|\n\r" }
+    } && subIds.none { subId ->
+        subId.isEmpty() || subId.any { it in "|,\n\r" }
+    }
+    if (!wireSafe) return null
+    val rows = profiles.joinToString("\n") { profile ->
+        "${profile.id}|${profile.subscriptionId}|${if (profile.isLocked) 1 else 0}"
+    }
+    val fields = rustBrainCall(
+        "server_group_plan",
+        "groupIndex=$groupIndex\nsubIds=${subIds.joinToString(",")}" +
+            "\nautoMemberCount=0\nactiveId=\n$rows",
+    )?.let { parseServerWireFields(it) } ?: return null
+    if (fields.keys != setOf(
+            "shownIds", "headerCount", "autoScopeKind", "autoScopeId",
+            "autoId", "autoLabelKind", "autoCardVisible", "autoCardActive",
+        ) ||
+        fields["autoCardVisible"] !in setOf("0", "1") ||
+        fields["autoCardActive"] !in setOf("0", "1")
+    ) {
+        return null
+    }
+    val shownIds = fields.getValue("shownIds")
+        .takeIf { it.isNotEmpty() }?.split(',').orEmpty()
+    val headerCount = fields["headerCount"]?.toIntOrNull() ?: return null
+    if (headerCount != shownIds.size) return null
+    val servers = profiles.filterNot { it.isLocked }
+    if (profilesInIdOrder(servers, shownIds) == null) return null
+    val scopeKind = fields.getValue("autoScopeKind")
+    val scopeId = fields.getValue("autoScopeId")
+    val autoScope: String? = when (scopeKind) {
+        "all" -> if (scopeId.isEmpty()) null else return null
+        "manual" -> if (scopeId.isEmpty()) "" else return null
+        "sub" -> if (scopeId in subIds) scopeId else return null
+        else -> return null
+    }
+    val expectedAutoId = when (scopeKind) {
+        "manual" -> "auto:manual"
+        "sub" -> "auto:sub:$scopeId"
+        else -> "auto:all"
+    }
+    if (fields["autoId"] != expectedAutoId) return null
+    val expectedLabelKind = when (scopeKind) {
+        "manual" -> "group_manual"
+        "sub" -> "subscription_name"
+        else -> "auto_group_all"
+    }
+    if (fields["autoLabelKind"] != expectedLabelKind) return null
+    return ServerGroupPlan(
+        shownIds = shownIds,
+        headerCount = headerCount,
+        autoScope = autoScope,
+        autoId = expectedAutoId,
+        autoLabelKind = expectedLabelKind,
+    )
 }
 
 @Composable

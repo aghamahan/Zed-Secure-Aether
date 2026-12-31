@@ -45,11 +45,15 @@ object SecurityGuard {
 
     fun check(context: Context): Report {
         val reasons = mutableListOf<String>()
+        val suPresent = suPaths.any { File(it).exists() }
+        val rootArtifactPresent = rootArtifacts.any { File(it).exists() }
+        val testKeys = Build.TAGS?.contains("test-keys") == true
+        val nativeRoot = RustBrain.nativeRootCheck()
         var rooted = false
-        if (suPaths.any { File(it).exists() }) { rooted = true; reasons += "su binary present" }
-        if (rootArtifacts.any { File(it).exists() }) { rooted = true; reasons += "root framework artifact present" }
-        if (Build.TAGS?.contains("test-keys") == true) { rooted = true; reasons += "test-keys build" }
-        if (RustBrain.nativeRootCheck()) { rooted = true; reasons += "native root check" }
+        if (suPresent) { rooted = true; reasons += "su binary present" }
+        if (rootArtifactPresent) { rooted = true; reasons += "root framework artifact present" }
+        if (testKeys) { rooted = true; reasons += "test-keys build" }
+        if (nativeRoot) { rooted = true; reasons += "native root check" }
 
         var tampered = false
         val cert = signingCertSha256(context)
@@ -59,8 +63,53 @@ object SecurityGuard {
             !cert.equals(PLAY_CERT_SHA256, ignoreCase = true)) {
             tampered = true; reasons += "signing certificate mismatch"
         }
-        if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+        val debuggable =
+            context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        if (debuggable) {
             tampered = true; reasons += "debuggable build"
+        }
+        // Rust-first (3.4.57, op m15o_security_guard_report): the
+        // Android probes stay in Kotlin; only their flags and the
+        // public signing-certificate hash cross the wire. The
+        // merge is AND on sensitiveFeaturesAllowed only: a
+        // well-formed, internally consistent Rust report saying
+        // sensitive features are not allowed makes the report
+        // unsafe even if Kotlin saw nothing, while Rust can
+        // never clear a Kotlin rooted/tampered finding.
+        // Null/malformed/inconsistent wire falls back to the
+        // Kotlin report unchanged.
+        val rustSensitiveAllowed = RustGate36.fields(
+            "m15o_security_guard_report",
+            "suPresent=${RustGate36.flag(suPresent)}\n" +
+                "rootArtifactPresent=${RustGate36.flag(rootArtifactPresent)}\n" +
+                "testKeys=${RustGate36.flag(testKeys)}\n" +
+                "nativeRoot=${RustGate36.flag(nativeRoot)}\n" +
+                "certSha256=${cert.orEmpty()}\n" +
+                "debuggable=${RustGate36.flag(debuggable)}",
+        )?.let { f ->
+            val rustRooted = f["rooted"]
+            val rustTampered = f["tampered"]
+            val rustUnsafe = f["unsafe"]
+            val rustSensitive = f["sensitiveFeaturesAllowed"]
+            if (f.keys != setOf(
+                    "rooted", "tampered", "unsafe",
+                    "sensitiveFeaturesAllowed", "reasons",
+                ) ||
+                rustRooted !in setOf("0", "1") ||
+                rustTampered !in setOf("0", "1") ||
+                rustUnsafe !in setOf("0", "1") ||
+                rustSensitive !in setOf("0", "1") ||
+                (rustUnsafe == "1") != (rustRooted == "1" || rustTampered == "1") ||
+                (rustSensitive == "1") == (rustUnsafe == "1")
+            ) {
+                null
+            } else {
+                rustSensitive == "1"
+            }
+        }
+        if (rustSensitiveAllowed == false && !rooted && !tampered) {
+            tampered = true
+            reasons += "native security guard report"
         }
         return Report(rooted, tampered, reasons)
     }

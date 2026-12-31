@@ -171,6 +171,24 @@ private class TrafficAccountant(
             var lastDown = 0L
             var lastUp = 0L
             var activeId: String? = null
+            // 3.4.61: accumulate usage locally and flush every 20s
+            // (or on disconnect / member switch). addUsage maps the
+            // whole profile list and emits a new StateFlow value;
+            // doing that every metrics tick recomposed the scaffold
+            // root once a second for the whole connection.
+            var pendingId: String? = null
+            var pendingDown = 0L
+            var pendingUp = 0L
+            var lastFlushSec = 0
+            fun flushUsage() {
+                val id = pendingId ?: return
+                if (pendingDown > 0 || pendingUp > 0) {
+                    repository.addUsage(id, pendingDown, pendingUp, persist = false)
+                }
+                pendingId = null
+                pendingDown = 0
+                pendingUp = 0
+            }
 
             VpnManager.status.collect { s ->
                 when (s.state) {
@@ -188,12 +206,21 @@ private class TrafficAccountant(
                         val dDown = (s.totalDownload - lastDown).coerceAtLeast(0)
                         val dUp = (s.totalUpload - lastUp).coerceAtLeast(0)
                         if (dDown > 0 || dUp > 0) {
-                            repository.addUsage(id, dDown, dUp, persist = false)
+                            if (pendingId != null && pendingId != id) flushUsage()
+                            pendingId = id
+                            pendingDown += dDown
+                            pendingUp += dUp
                             lastDown = s.totalDownload
                             lastUp = s.totalUpload
                         }
+                        if (s.durationSeconds - lastFlushSec >= 20) {
+                            lastFlushSec = s.durationSeconds
+                            flushUsage()
+                        }
                     }
                     ConnectionState.Idle, ConnectionState.Error -> {
+                        flushUsage()
+                        lastFlushSec = 0
                         activeId?.let { repository.addUsage(it, 0, 0, persist = true) }
                         activeId = null
                         session = -1

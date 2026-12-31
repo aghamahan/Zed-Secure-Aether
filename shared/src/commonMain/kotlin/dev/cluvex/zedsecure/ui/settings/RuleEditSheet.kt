@@ -64,7 +64,9 @@ fun RuleEditSheet(
     val domainList = domain.toList()
     val ipList = ip.toList()
     val protocolList = protocol.toList()
-    val networkTypeList = networkTypes.split(',').filter { it in RulesetItem.NETWORK_TYPES }
+    // Rust-first (3.4.54, op m15_ruleset_item) via
+    // filteredNetworkTypes; Kotlin filter is its fallback.
+    val networkTypeList = RulesetItem.filteredNetworkTypes(networkTypes.split(','))
     val domainError = domainList.firstNotNullOfOrNull { RuleValidation.checkDomainEntry(it) }
     val ipError = ipList.firstNotNullOfOrNull { RuleValidation.checkIpEntry(it) }
     val portValid = RuleValidation.isValidPort(port)

@@ -1,6 +1,7 @@
 package dev.cluvex.zedsecure.core
 
 import dev.cluvex.zedsecure.core.AppLog as Log
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
@@ -40,8 +41,96 @@ object TunnelReadiness {
             val bytes = minOf(probeBytes, tunBytes)
             val dnsOk = bytes > 0 && dnsViaSocks(socksPort, timeoutMs, credentials)
             val evidence = Evidence(bytes, dnsOk, generation, dev.cluvex.zedsecure.core.VpnManager.status.value.sessionId, epoch, networkEpoch.get())
-            if (accepts(evidence)) return true
-            if (i < attempts - 1) Thread.sleep(700)
+            val kotlinReady = accepts(evidence)
+            // Rust-first (op tunnel_readiness_plan): attempt
+            // counts, the Kotlin evidence verdict and a
+            // credentials-present flag only; credentials, host
+            // and port values never cross. Greeting/auth/connect
+            // observations stay inside socks5Connect, so they
+            // ride neutral and their outputs are validated as
+            // constants, never consumed. Ready is AND, never
+            // OR: a validated Rust non-ready blocks a Kotlin
+            // ready fail-closed, and Rust ready alone can
+            // never override failed Kotlin evidence;
+            // null/malformed wire falls back to Kotlin. The
+            // retry delay is consumed only on exact equality.
+            val credentialsPresent =
+                (credentials
+                    ?: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.current) != null
+            val kotlinAction = when {
+                kotlinReady -> "ready"
+                i + 1 < attempts -> "retry"
+                else -> "fail"
+            }
+            val rustPlan = rustBrainCall(
+                "tunnel_readiness_plan",
+                buildString {
+                    appendLine("attempts=$attempts")
+                    appendLine("attempt=${i + 1}")
+                    appendLine("probeOk=${if (kotlinReady) 1 else 0}")
+                    appendLine(
+                        "credentialsPresent=" +
+                            if (credentialsPresent) 1 else 0,
+                    )
+                    appendLine("greetingMethod=")
+                    appendLine("authReplyStatus=-1")
+                    appendLine("connectReplyStatus=-1")
+                },
+            )?.let { out ->
+                val fields = mutableMapOf<String, String>()
+                for (line in out.split('\n')) {
+                    if (line.isEmpty()) continue
+                    val idx = line.indexOf('=')
+                    if (idx <= 0 ||
+                        fields.put(
+                            line.substring(0, idx),
+                            line.substring(idx + 1),
+                        ) != null
+                    ) {
+                        return@let null
+                    }
+                }
+                fields.takeIf {
+                    it.keys == setOf(
+                        "action", "retryDelayMs", "probeHost",
+                        "probePort", "defaultTimeoutMs", "traceHost",
+                        "tracePort", "traceTimeoutMs",
+                        "socksConnectTimeoutMs", "socksMethodsOffered",
+                        "socksAction", "authAccepted",
+                        "connectAccepted",
+                    ) &&
+                        it["action"] in setOf("ready", "retry", "fail") &&
+                        it["retryDelayMs"] == "700" &&
+                        it["probeHost"] == PROBE_HOST &&
+                        it["probePort"] == PROBE_PORT.toString() &&
+                        it["defaultTimeoutMs"] ==
+                        DNS_TUNNEL_TIMEOUT_MS.toString() &&
+                        it["traceHost"] == "www.cloudflare.com" &&
+                        it["tracePort"] == "443" &&
+                        it["traceTimeoutMs"] == "10000" &&
+                        it["socksConnectTimeoutMs"] == "5000" &&
+                        it["socksMethodsOffered"] == if (
+                            credentialsPresent
+                        ) {
+                            "none,userpass"
+                        } else {
+                            "none"
+                        } &&
+                        it["socksAction"] == "fail" &&
+                        it["authAccepted"] == "0" &&
+                        it["connectAccepted"] == "0"
+                }
+            }
+            val rustAction = rustPlan?.get("action")
+            if (kotlinReady && (rustAction == null || rustAction == "ready")) {
+                return true
+            }
+            if (i < attempts - 1) {
+                val retryDelayMs = rustPlan
+                    ?.takeIf { it["action"] == kotlinAction }
+                    ?.get("retryDelayMs")?.toLongOrNull() ?: 700L
+                Thread.sleep(retryDelayMs)
+            }
         }
         return false
     }
@@ -57,8 +146,7 @@ object TunnelReadiness {
         socksPort: Int,
         timeoutMs: Int = 10_000,
         credentials: dev.cluvex.zedsecure.domain.config.LocalProxyAuth.Credentials? = null,
-    ): String? =
-        traceFields(socksPort, timeoutMs, credentials = credentials)?.first?.get("loc")?.uppercase()?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }
+    ): String? = exitTrace(socksPort, timeoutMs, credentials = credentials)?.loc
 
     fun exitColo(socksPort: Int, timeoutMs: Int = 10_000): String? {
         val trace = exitTrace(socksPort, timeoutMs) ?: return null
@@ -85,11 +173,51 @@ object TunnelReadiness {
         // closed probe, never an accepted unknown exit. loc and
         // colo come atomically from this one in-tunnel TLS trace
         // response, never from a direct request.
+        val kotlinLoc = fields["loc"]?.uppercase()
+            ?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }
+        val kotlinColo = fields["colo"]?.uppercase()
+            ?.takeIf { it.length == 3 && it.all { c -> c in 'A'..'Z' } }
+        // Rust-first (3.4.56, op exit_trace_parse): only the
+        // loc/colo trace fields cross the wire; the trace ip
+        // (and every other field) is never sent. Rust loc/colo
+        // are used only on exact equality with the Kotlin strict
+        // parse above, including exitColo's US-only rule and
+        // probeReadable; null/malformed/disagreeing wire falls
+        // back to the Kotlin parse unchanged (fail-closed: a
+        // malformed loc stays null, never an accepted exit).
+        val rust = rustBrainCall(
+            "exit_trace_parse",
+            "probeSucceeded=1\n\n" +
+                "loc=${fields["loc"].orEmpty()}\n" +
+                "colo=${fields["colo"].orEmpty()}",
+        )?.let { out ->
+            val parsed = mutableMapOf<String, String>()
+            for (line in out.split('\n')) {
+                if (line.isEmpty()) continue
+                val i = line.indexOf('=')
+                if (i <= 0 ||
+                    parsed.put(line.substring(0, i), line.substring(i + 1)) != null
+                ) {
+                    return@let null
+                }
+            }
+            val rustLoc = parsed["loc"]?.ifEmpty { null }
+            val rustColo = parsed["colo"]?.ifEmpty { null }
+            val rustExitColo = parsed["exitColo"]?.ifEmpty { null }
+            val kotlinExitColo = if (kotlinLoc != "US") null else kotlinColo
+            if (parsed.keys != setOf("loc", "colo", "exitColo", "probeReadable") ||
+                rustLoc != kotlinLoc || rustColo != kotlinColo ||
+                rustExitColo != kotlinExitColo ||
+                parsed["probeReadable"] != if (kotlinLoc != null) "1" else "0"
+            ) {
+                null
+            } else {
+                rustLoc to rustColo
+            }
+        }
         return ExitTrace(
-            loc = fields["loc"]?.uppercase()
-                ?.takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } },
-            colo = fields["colo"]?.uppercase()
-                ?.takeIf { it.length == 3 && it.all { c -> c in 'A'..'Z' } },
+            loc = rust?.first ?: kotlinLoc,
+            colo = rust?.second ?: kotlinColo,
             bytes = bytes,
         )
     }

@@ -51,12 +51,47 @@ class AndroidTunnelTester : TunnelTester {
                     out.write(byteArrayOf(5, 1, 2))
                     out.flush()
                     val greet = readN(inp, 2)
-                    require(greet[0] == 5.toByte() && greet[1] == 2.toByte()) { "SOCKS greeting refused" }
+                    // Rust-first (3.4.56, op extra12_probe_readiness,
+                    // modes socks_greeting/socks_auth/socks_connect):
+                    // reply bytes as hex and an auth-presence flag
+                    // only; the probe credentials never cross. This
+                    // wires the op here instead of TunnelReadiness
+                    // (owned by another section). Validated Rust
+                    // actions are ANDed with the exact Kotlin reply
+                    // checks; null/malformed/mismatched wire falls
+                    // back to those checks alone.
+                    fun rustAction(input: String, expected: Map<String, String>): Map<String, String>? {
+                        val outWire = RustBrain.brainCall("extra12_probe_readiness", input)
+                            ?: return null
+                        val fields = mutableMapOf<String, String>()
+                        for (line in outWire.split('\n')) {
+                            val i = line.indexOf('=')
+                            if (i <= 0 ||
+                                fields.put(line.substring(0, i), line.substring(i + 1)) != null
+                            ) {
+                                return null
+                            }
+                        }
+                        return if (fields == expected) fields else null
+                    }
+                    fun hex(bytes: ByteArray): String =
+                        bytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+                    val greetOk = greet[0] == 5.toByte() && greet[1] == 2.toByte()
+                    val rustGreet = rustAction(
+                        "mode=socks_greeting\nreply=${hex(greet)}\nhasAuth=1",
+                        mapOf("action" to if (greetOk) "auth" else "fail"),
+                    )
+                    require(greetOk && rustGreet?.get("action") != "fail") { "SOCKS greeting refused" }
                     val u = probeUser.toByteArray(); val pw = probePass.toByteArray()
                     out.write(byteArrayOf(1, u.size.toByte()) + u + byteArrayOf(pw.size.toByte()) + pw)
                     out.flush()
                     val authReply = readN(inp, 2)
-                    require(authReply[1] == 0.toByte()) { "SOCKS auth refused" }
+                    val authOk = authReply[1] == 0.toByte()
+                    val rustAuth = rustAction(
+                        "mode=socks_auth\nreply=${hex(authReply)}",
+                        mapOf("action" to if (authOk) "connect" else "fail"),
+                    )
+                    require(authOk && rustAuth?.get("action") != "fail") { "SOCKS auth refused" }
                     val ssh = settings.sshEnabled && settings.sshHost.isNotBlank()
                     val target = if (ssh) Target(settings.sshHost, settings.sshPort, "") else targetOf(url)
                     val host = target.host.toByteArray()
@@ -64,10 +99,41 @@ class AndroidTunnelTester : TunnelTester {
                     out.flush()
                     val head = readN(inp, 4)
                     require(head[1] == 0.toByte()) { "tunnel could not connect (${head[1].toInt() and 0xFF})" }
+                    // Rust-first (3.4.56, op extra12_probe_readiness,
+                    // mode socks_connect): the validated skipBytes
+                    // value drives the bound-address read for the
+                    // three SOCKS address types; an unknown type or
+                    // an EOF domain length keeps the exact Kotlin
+                    // behaviour below.
                     when (head[3].toInt()) {
-                        1 -> readN(inp, 6)
-                        4 -> readN(inp, 18)
-                        3 -> readN(inp, inp.read() + 2)
+                        1, 4 -> {
+                            val kotlinSkip = if (head[3].toInt() == 1) 6 else 18
+                            val rustSkip = rustAction(
+                                "mode=socks_connect\nreply=${hex(head)}",
+                                mapOf(
+                                    "action" to "ready",
+                                    "skipBytes" to kotlinSkip.toString(),
+                                ),
+                            )?.get("skipBytes")?.toIntOrNull()
+                            readN(inp, rustSkip ?: kotlinSkip)
+                        }
+                        3 -> {
+                            val domainLen = inp.read()
+                            val kotlinSkip = domainLen + 2
+                            val rustSkip = if (domainLen >= 0) {
+                                rustAction(
+                                    "mode=socks_connect\nreply=${hex(head)}" +
+                                        "\ndomainLen=$domainLen",
+                                    mapOf(
+                                        "action" to "ready",
+                                        "skipBytes" to kotlinSkip.toString(),
+                                    ),
+                                )?.get("skipBytes")?.toIntOrNull()
+                            } else {
+                                null
+                            }
+                            readN(inp, rustSkip ?: kotlinSkip)
+                        }
                     }
                     val setup = elapsed(start)
                     if (ssh) {

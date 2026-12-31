@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import dev.cluvex.zedsecure.core.AppLog as Log
 import dev.cluvex.zedsecure.domain.config.OpenConnectProfile
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -387,7 +388,7 @@ class OpenConnectController(
             if (addr6 != null) addAddress(addr6, prefix6(ip.netmask6))
             else if (ip.splitIncludes.isEmpty()) addAddress("fdfe:dcba:9876::3", 126)
             val gatewayDns = ip.DNS.orEmpty().filter { it.isNotBlank() }
-            val dns = gatewayDns.ifEmpty { fallbackDns.filter { it.isNotBlank() } }
+            val dns = gatewayDns.ifEmpty { fallbackDns.filter { it.isNotBlank() } }.ifEmpty { listOf("1.1.1.1", "8.8.8.8") }
             dns.forEach { d -> runCatching { addDnsServer(d) } }
             if (gatewayDns.isEmpty()) {
                 onLog(
@@ -555,7 +556,61 @@ class OpenConnectController(
         }
 
         private fun cleanupCertMaterial() {
-            runCatching { File(filesDir, "openconnect").listFiles()?.forEach { it.delete() } }
+            val dir = File(filesDir, "openconnect")
+            val children = runCatching { dir.listFiles()?.toList() }.getOrNull().orEmpty()
+            // Rust-first (3.4.55, op extra12b_cache_cleanup,
+            // event=cert_cleanup): direct-child names/kinds only,
+            // cert contents never cross. Null/malformed wire,
+            // fallback_kotlin, a symlink or wire-unsafe name, or a
+            // delete list that is not exactly every direct child
+            // falls back to the Kotlin delete below, so cert
+            // material is never kept by a short Rust selection.
+            val wireSafe = children.all { child ->
+                child.name.isNotEmpty() &&
+                    child.name.none { it == '|' || it == ',' || it == '\n' || it == '\r' } &&
+                    runCatching {
+                        child.canonicalPath == File(dir.canonicalFile, child.name).path
+                    }.getOrDefault(false)
+            }
+            val rustDelete = if (!wireSafe) {
+                null
+            } else {
+                val body = children.joinToString("\n") { child ->
+                    "files/openconnect/${child.name}|" +
+                        "${if (child.isDirectory) "dir" else "file"}|0"
+                }
+                rustBrainCall(
+                    "extra12b_cache_cleanup",
+                    "event=cert_cleanup" +
+                        "\nephemeral=${if (EphemeralMode.enabled) 1 else 0}" +
+                        "\ncoreRunning=0\n---\n$body",
+                )?.let { out ->
+                    val f = mutableMapOf<String, String>()
+                    for (line in out.split('\n')) {
+                        val i = line.indexOf('=')
+                        if (i <= 0 || f.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                            return@let null
+                        }
+                    }
+                    val expected = children.map { "files/openconnect/${it.name}" }.sorted()
+                    val delete = f["delete"]?.takeIf { it.isNotEmpty() }
+                        ?.split(',') ?: emptyList()
+                    if (f["decision"] != "ok" || f["fallback_kotlin"] == "1" ||
+                        f["wipe"] != "0" || f["kept"] != "0" || f["rejected"] != "0" ||
+                        delete != expected
+                    ) {
+                        null
+                    } else {
+                        delete
+                    }
+                }
+            }
+            if (rustDelete != null) {
+                val byPath = children.associateBy { "files/openconnect/${it.name}" }
+                rustDelete.forEach { path -> runCatching { byPath.getValue(path).delete() } }
+                return
+            }
+            runCatching { dir.listFiles()?.forEach { it.delete() } }
         }
     }
 

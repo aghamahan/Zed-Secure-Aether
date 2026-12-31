@@ -18,6 +18,22 @@ object PrivateDns {
         }
     }.getOrNull()
 
+    /** Rust gate input lines: vpn|internet|privateDnsActive|manualHost. */
+    fun snapshotLines(context: Context): String = runCatching {
+        if (Build.VERSION.SDK_INT < 28) return@runCatching ""
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching ""
+        cm.allNetworks.joinToString("\n") { n ->
+            val caps = cm.getNetworkCapabilities(n)
+            val lp = cm.getLinkProperties(n)
+            listOf(
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) 1 else 0,
+                if (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true) 1 else 0,
+                if (lp?.isPrivateDnsActive == true) 1 else 0,
+                if (!lp?.privateDnsServerName.isNullOrBlank()) 1 else 0,
+            ).joinToString("|")
+        }
+    }.getOrDefault("")
+
     fun isActive(context: Context): Boolean = runCatching {
         if (Build.VERSION.SDK_INT < 28) return@runCatching false
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching false

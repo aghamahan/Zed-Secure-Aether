@@ -41,6 +41,7 @@ import dev.cluvex.zedsecure.domain.model.AppSettings
 import dev.cluvex.zedsecure.domain.model.ConnectionState
 import dev.cluvex.zedsecure.platform.AppInfo
 import dev.cluvex.zedsecure.platform.currentTimeMillis
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.*
 import kotlinx.coroutines.launch
@@ -48,6 +49,125 @@ import dev.cluvex.zedsecure.ui.platform.LocalPlatform
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 import dev.cluvex.zedsecure.ui.platform.appVerticalScroll
+
+private data class NudgeDecision(
+    val stampLastCheckOnly: Boolean,
+    val checkDue: Boolean,
+    val showUpdate: Boolean,
+    val showRate: Boolean,
+)
+
+// Rust-first (3.4.55, op final8_in_app_update, phase=check);
+// null/malformed wire falls back to op m15_nudge below, then to
+// the current Kotlin gates in NudgeHost. Version strings with
+// newlines cannot cross the kv wire exactly. busy/manual stay
+// neutral (0): dialog display is already busy-gated in the
+// composable, and the rate stamp must keep its Kotlin timing.
+// showUpdate keeps the m15 check-due gate (checkDue && dialog).
+private fun nudgeDecision(
+    nowMs: Long,
+    settings: AppSettings,
+    latestVersion: String,
+    currentVersion: String,
+    distribution: Distribution,
+): NudgeDecision? {
+    val versions = listOf(
+        latestVersion, currentVersion, settings.dismissedUpdateVersion,
+    )
+    if (versions.any { it != it.trim() || '\n' in it || '\r' in it }) return null
+    if (nowMs >= 0 && settings.lastUpdateCheckMs >= 0 &&
+        settings.dismissedUpdateAtMs >= 0 && settings.ratePromptLastShownMs >= 0 &&
+        settings.successfulConnections >= 0 &&
+        latestVersion.length <= 64 && currentVersion.length <= 64
+    ) {
+        val final8 = rustBrainCall(
+            "final8_in_app_update",
+            "phase=check" +
+                "\nnow_ms=$nowMs" +
+                "\nlast_check_ms=${settings.lastUpdateCheckMs}" +
+                "\ncurrent_version=$currentVersion" +
+                "\nlatest_version=$latestVersion" +
+                "\ndismissed_version=${settings.dismissedUpdateVersion}" +
+                "\ndismissed_at_ms=${settings.dismissedUpdateAtMs}" +
+                "\nbusy=0" +
+                "\ndistribution=" + if (distribution == Distribution.PlayStore) "play" else "github" +
+                "\nsuccessful_connections=${settings.successfulConnections}" +
+                "\nrate_last_ms=${settings.ratePromptLastShownMs}" +
+                "\nrate_never=${if (settings.rateNeverAsk) 1 else 0}" +
+                "\nmanual=0",
+        )?.let { wire ->
+            val f = mutableMapOf<String, String>()
+            for (line in wire.split('\n')) {
+                val i = line.indexOf('=')
+                if (i <= 0 || f.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                    return@let null
+                }
+            }
+            val bits = listOf(
+                "execute_kotlin", "silent_install", "consent_required",
+                "preserve_config", "preserve_secret", "corrupt_version",
+                "update_available", "downgrade_rejected", "seed_last_check",
+                "check_due", "fetch_allowed", "snoozed", "show_dialog",
+                "held_by_busy", "rate_show",
+            )
+            val valid = f.keys == setOf(
+                "stage", "flip_order", "phase", "compare", "next_check_ms",
+            ) + bits.toSet() &&
+                f["stage"] == "update" && f["flip_order"] == "last" &&
+                f["phase"] == "check" && f["execute_kotlin"] == "1" &&
+                f["silent_install"] == "0" && f["consent_required"] == "1" &&
+                f["preserve_config"] == "1" && f["preserve_secret"] == "1" &&
+                bits.all { f[it] == "0" || f[it] == "1" } &&
+                f["compare"] in setOf("-1", "0", "1", "none") &&
+                (f["update_available"] == "1") == (f["compare"] == "1") &&
+                (f["downgrade_rejected"] == "1") == (f["compare"] == "-1") &&
+                f["fetch_allowed"] == f["check_due"] &&
+                f["held_by_busy"] == "0" &&
+                (f["seed_last_check"] != "1" || f["check_due"] == "0") &&
+                f["next_check_ms"]?.toLongOrNull() == nowMs + 12L * 60 * 60 * 1000
+            if (!valid) {
+                null
+            } else {
+                NudgeDecision(
+                    stampLastCheckOnly = f.getValue("seed_last_check") == "1",
+                    checkDue = f.getValue("check_due") == "1",
+                    showUpdate = f.getValue("check_due") == "1" &&
+                        f.getValue("show_dialog") == "1",
+                    showRate = f.getValue("rate_show") == "1",
+                )
+            }
+        }
+        if (final8 != null) return final8
+    }
+    val out = rustBrainCall(
+        "m15_nudge",
+        "nowMs=$nowMs\n" +
+            "lastUpdateCheckMs=${settings.lastUpdateCheckMs}\n" +
+            "latestVersion=$latestVersion\n" +
+            "currentVersion=$currentVersion\n" +
+            "dismissedUpdateVersion=${settings.dismissedUpdateVersion}\n" +
+            "dismissedUpdateAtMs=${settings.dismissedUpdateAtMs}\n" +
+            "distribution=${distribution.name}\n" +
+            "rateNeverAsk=${if (settings.rateNeverAsk) 1 else 0}\n" +
+            "successfulConnections=${settings.successfulConnections}\n" +
+            "ratePromptLastShownMs=${settings.ratePromptLastShownMs}",
+    ) ?: return null
+    val fields = mutableMapOf<String, String>()
+    for (line in out.split('\n')) {
+        val i = line.indexOf('=')
+        if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) return null
+    }
+    if (fields.keys != setOf(
+            "stampLastCheckOnly", "checkDue", "showUpdate", "snoozed", "showRate",
+        ) || fields.values.any { it != "0" && it != "1" }
+    ) return null
+    return NudgeDecision(
+        stampLastCheckOnly = fields.getValue("stampLastCheckOnly") == "1",
+        checkDue = fields.getValue("checkDue") == "1",
+        showUpdate = fields.getValue("showUpdate") == "1",
+        showRate = fields.getValue("showRate") == "1",
+    )
+}
 
 @Composable
 fun NudgeHost(
@@ -65,11 +185,29 @@ fun NudgeHost(
 
     LaunchedEffect(settings.lastUpdateCheckMs) {
         val now = currentTimeMillis()
-        if (settings.lastUpdateCheckMs == 0L) {
-            onUpdateSettings { it.copy(lastUpdateCheckMs = now) }
-            return@LaunchedEffect
+        // Rust-first (3.4.55, op final8_in_app_update). Before the fetch there
+        // is no latest version yet, so only the stamp/check-due
+        // gates of this call are used; showUpdate is decided by a
+        // second call below with the fetched version.
+        val gate = nudgeDecision(
+            now, settings, AppInfo.versionName, AppInfo.versionName,
+            platform.distribution,
+        )
+        if (gate != null) {
+            if (gate.stampLastCheckOnly) {
+                onUpdateSettings { it.copy(lastUpdateCheckMs = now) }
+                return@LaunchedEffect
+            }
+            if (!gate.checkDue) return@LaunchedEffect
+        } else {
+            if (settings.lastUpdateCheckMs == 0L) {
+                onUpdateSettings { it.copy(lastUpdateCheckMs = now) }
+                return@LaunchedEffect
+            }
+            if (now - settings.lastUpdateCheckMs < NudgePolicy.UPDATE_CHECK_INTERVAL_MS) {
+                return@LaunchedEffect
+            }
         }
-        if (now - settings.lastUpdateCheckMs < NudgePolicy.UPDATE_CHECK_INTERVAL_MS) return@LaunchedEffect
 
         onUpdateSettings { it.copy(lastUpdateCheckMs = now) }
         val socks = if (VpnManager.status.value.state == ConnectionState.Connected) {
@@ -83,6 +221,14 @@ fun NudgeHost(
             socks,
             settings.language.tag ?: "en",
         ) ?: return@LaunchedEffect
+        val decision = nudgeDecision(
+            now, settings, info.versionName, AppInfo.versionName,
+            platform.distribution,
+        )
+        if (decision != null) {
+            if (decision.showUpdate) pendingUpdate = info
+            return@LaunchedEffect
+        }
         if (UpdateChecker.compareVersions(info.versionName, AppInfo.versionName) <= 0) return@LaunchedEffect
         val snoozed = info.versionName == settings.dismissedUpdateVersion &&
             now - settings.dismissedUpdateAtMs < NudgePolicy.UPDATE_DISMISS_SNOOZE_MS
@@ -90,10 +236,23 @@ fun NudgeHost(
     }
 
     LaunchedEffect(settings.successfulConnections, settings.ratePromptLastShownMs) {
+        val now = currentTimeMillis()
+        // Rust-first (3.4.55, op final8_in_app_update); only showRate of this
+        // call is used, so the version fields are neutral.
+        val decision = nudgeDecision(
+            now, settings, AppInfo.versionName, AppInfo.versionName,
+            platform.distribution,
+        )
+        if (decision != null) {
+            if (decision.showRate) {
+                showRate = true
+                onUpdateSettings { it.copy(ratePromptLastShownMs = now) }
+            }
+            return@LaunchedEffect
+        }
         if (platform.distribution != Distribution.PlayStore) return@LaunchedEffect
         if (settings.rateNeverAsk) return@LaunchedEffect
         if (settings.successfulConnections < NudgePolicy.RATE_MIN_CONNECTIONS) return@LaunchedEffect
-        val now = currentTimeMillis()
         if (now - settings.ratePromptLastShownMs < NudgePolicy.RATE_INTERVAL_MS) return@LaunchedEffect
         showRate = true
         onUpdateSettings { it.copy(ratePromptLastShownMs = now) }

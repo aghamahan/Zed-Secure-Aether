@@ -529,8 +529,21 @@ object ConfigParser {
         value?.trim()?.substringBefore('-')?.trim()?.toIntOrNull()?.takeIf { it > 0 }
 
     fun looksLikeWireguardConf(text: String): Boolean {
-        rustBrainBool("config_wg_conf_like", text)?.let { return it }
-        return looksLikeWireguardConfFallback(text)
+        val kotlin = looksLikeWireguardConfFallback(text)
+        // Rust-first (3.4.56, op wg_conf_like): only the canonical
+        // section-header lines cross the wire, never the conf body
+        // (PrivateKey/PresharedKey stay in Kotlin). Null brain or a
+        // reply disagreeing with Kotlin falls back to Kotlin.
+        val headers = text.lineSequence().mapNotNull { raw ->
+            when (raw.trim().trim(BOM).lowercase()) {
+                "[interface]" -> "[Interface]"
+                "[peer]" -> "[Peer]"
+                else -> null
+            }
+        }.joinToString("\n")
+        val rust = rustBrainBool("wg_conf_like", headers)
+        val rustConfig = rustBrainBool("config_wg_conf_like", headers)
+        return if (rust != null && rust == kotlin && rustConfig == kotlin) rust else kotlin
     }
 
     private fun looksLikeWireguardConfFallback(text: String): Boolean {
@@ -546,10 +559,24 @@ object ConfigParser {
     }
 
     fun wireguardConfName(text: String): String {
-        rustBrainCall("config_wg_conf_name", text)?.let { out ->
-            okB64Payload(out)?.let { return it }
-        }
-        return wireguardConfNameFallback(text)
+        val kotlin = wireguardConfNameFallback(text)
+        // Rust-first (3.4.56, op wg_conf_name): only name comment
+        // lines cross the wire (display name only, never keys).
+        // Null brain or a reply disagreeing with Kotlin falls
+        // back to Kotlin.
+        val nameLines = text.lineSequence()
+            .map { it.trim().trim(BOM) }
+            .filter { it.startsWith("#") || it.startsWith(";") }
+            .filter { line ->
+                val body = line.drop(1).trim()
+                val sep = body.indexOfFirst { it == '=' || it == ':' }
+                sep > 0 && body.take(sep).trim().equals("name", ignoreCase = true)
+            }
+            .joinToString("\n")
+        val rust = rustBrainCall("wg_conf_name", nameLines)
+        val rustConfig = rustBrainCall("config_wg_conf_name", nameLines)
+            ?.let { out -> okB64Payload(out) }
+        return if (rust != null && rust == kotlin && rustConfig == kotlin) rust else kotlin
     }
 
     private fun wireguardConfNameFallback(text: String): String = text.lineSequence()
@@ -670,7 +697,17 @@ object ConfigParser {
         return LinkParts(userInfo, host, port, query, fragment)
     }
 
-    private fun decodeRemark(s: String): String = percentDecode(s)
+    private fun decodeRemark(s: String): String {
+        // Rust-first (3.4.56, op percent_decode): the remark is a
+        // display name, not a credential, so it may cross. The
+        // plain Rust decoder is lossy where Kotlin is exact
+        // (signed hex, invalid UTF-8), so its reply is used only
+        // on exact equality with the Kotlin decode; null or any
+        // mismatch keeps the existing exact Kotlin path.
+        val kotlin = percentDecodeFallback(s)
+        val rust = rustBrainCall("percent_decode", s)
+        return if (rust != null && rust == kotlin) rust else percentDecode(s)
+    }
 
     fun percentDecode(s: String): String {
         rustBrainCall("config_percent_decode", s)?.let { out ->

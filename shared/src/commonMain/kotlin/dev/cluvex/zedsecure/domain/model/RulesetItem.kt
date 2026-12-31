@@ -34,11 +34,63 @@ data class RulesetItem(
 
         const val OUTBOUND_PROFILE_PREFIX = "profile:"
 
-        fun profileTag(profileId: String): String = "$OUTBOUND_PROFILE_PREFIX$profileId"
+        // Rust-first (3.4.54, op m15_ruleset_item); null/malformed
+        // wire falls back to the current Kotlin logic at each site.
+        private fun rulesetItemDecision(input: String): Map<String, String>? {
+            val out = rustBrainCall("m15_ruleset_item", input) ?: return null
+            val fields = mutableMapOf<String, String>()
+            for (line in out.split('\n')) {
+                val i = line.indexOf('=')
+                if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) return null
+            }
+            if (fields.keys != setOf(
+                    "profileId", "profileTag", "isEmpty", "appliesOn",
+                    "networkTypeFiltered", "transferKeep",
+                )
+            ) return null
+            val booleans = listOf("isEmpty", "appliesOn", "transferKeep").map { fields.getValue(it) }
+            if (booleans.any { it != "0" && it != "1" }) return null
+            if ((fields.getValue("transferKeep") == "1") == (fields.getValue("isEmpty") == "1")) return null
+            val filtered = fields.getValue("networkTypeFiltered")
+            if (filtered.isNotEmpty() && filtered.split(',').any { it !in NETWORK_TYPES }) return null
+            return fields
+        }
 
-        fun profileIdOf(outboundTag: String): String? =
-            outboundTag.removePrefix(OUTBOUND_PROFILE_PREFIX)
+        fun profileTag(profileId: String): String {
+            // The kv wire trims values, so ids it cannot represent
+            // exactly stay on the Kotlin path; Rust also returns an
+            // empty tag for an empty id, unlike Kotlin's "profile:".
+            if (profileId.isNotEmpty() && profileId == profileId.trim() &&
+                '\n' !in profileId && '\r' !in profileId
+            ) {
+                val tag = rulesetItemDecision("profileId=$profileId")?.getValue("profileTag")
+                if (tag != null && (tag.isEmpty() == profileId.isEmpty()) &&
+                    (tag.isEmpty() || tag.startsWith(OUTBOUND_PROFILE_PREFIX))
+                ) return tag
+            }
+            return "$OUTBOUND_PROFILE_PREFIX$profileId"
+        }
+
+        fun profileIdOf(outboundTag: String): String? {
+            if (outboundTag == outboundTag.trim() && '\n' !in outboundTag && '\r' !in outboundTag) {
+                val id = rulesetItemDecision("outboundTag=$outboundTag")?.getValue("profileId")
+                if (id != null) return id.ifEmpty { null }
+            }
+            return outboundTag.removePrefix(OUTBOUND_PROFILE_PREFIX)
                 .takeIf { it != outboundTag && it.isNotBlank() }
+        }
+
+        fun filteredNetworkTypes(types: List<String>): List<String> {
+            val csv = types.joinToString(",")
+            if (csv == csv.trim() && types.none { ',' in it || '\n' in it || '\r' in it }) {
+                val filtered = rulesetItemDecision("networkType=$csv")
+                    ?.getValue("networkTypeFiltered")
+                if (filtered != null) {
+                    return if (filtered.isEmpty()) emptyList() else filtered.split(',')
+                }
+            }
+            return types.filter { it in NETWORK_TYPES }
+        }
 
         private var seq = 0
 
@@ -49,11 +101,41 @@ data class RulesetItem(
     }
 
     val isEmpty: Boolean
-        get() = domain.isEmpty() && ip.isEmpty() && port.isBlank() &&
-            network.isBlank() && protocol.isEmpty() && networkType.isEmpty()
+        get() {
+            // Rust-first (3.4.54, op m15_ruleset_item); presence
+            // markers keep rule contents off the wire, since this
+            // decision only depends on emptiness/blankness.
+            fun marker(present: Boolean) = if (present) "x" else ""
+            val decision = rulesetItemDecision(
+                "domain=${marker(domain.isNotEmpty())}\n" +
+                    "ip=${marker(ip.isNotEmpty())}\n" +
+                    "port=${marker(port.isNotBlank())}\n" +
+                    "network=${marker(network.isNotBlank())}\n" +
+                    "protocol=${marker(protocol.isNotEmpty())}\n" +
+                    "networkType=${marker(networkType.isNotEmpty())}",
+            )
+            if (decision != null) return decision.getValue("isEmpty") == "1"
+            return domain.isEmpty() && ip.isEmpty() && port.isBlank() &&
+                network.isBlank() && protocol.isEmpty() && networkType.isEmpty()
+        }
 
-    fun appliesOn(currentNetworkType: String?): Boolean =
-        networkType.isEmpty() || (currentNetworkType != null && currentNetworkType in networkType)
+    fun appliesOn(currentNetworkType: String?): Boolean {
+        // Rust-first (3.4.54, op m15_ruleset_item); empty-string
+        // type tokens are not representable in the csv wire.
+        val csv = networkType.joinToString(",")
+        val current = currentNetworkType.orEmpty()
+        if (networkType.none { it.isEmpty() || ',' in it || '\n' in it || '\r' in it } &&
+            csv == csv.trim() && current == current.trim() &&
+            '\n' !in current && '\r' !in current
+        ) {
+            val decision = rulesetItemDecision(
+                "networkType=$csv\ncurrentNetworkType=$current",
+            )
+            if (decision != null) return decision.getValue("appliesOn") == "1"
+        }
+        return networkType.isEmpty() ||
+            (currentNetworkType != null && currentNetworkType in networkType)
+    }
 }
 
 class RulesetPreset(val label: String, private val make: () -> List<RulesetItem>) {
@@ -153,15 +235,76 @@ enum class RoutingPresetType(val country: String? = null) {
 }
 
 object RoutingPresets {
-    fun apply(existing: List<RulesetItem>, incoming: List<RulesetItem>): List<RulesetItem> =
-        existing.filter { it.locked } + incoming
+    fun apply(existing: List<RulesetItem>, incoming: List<RulesetItem>): List<RulesetItem> {
+        // Rust-first (3.4.54, op m15_routing_preset_apply); indices
+        // cross the wire instead of ids so duplicate/odd ids in
+        // stored rules cannot alias two different rules.
+        val input = buildString {
+            existing.forEachIndexed { index, rule ->
+                appendLine("existing=$index\t${if (rule.locked) 1 else 0}")
+            }
+            incoming.indices.forEach { index ->
+                appendLine("incoming=${existing.size + index}")
+            }
+        }
+        val out = rustBrainCall("m15_routing_preset_apply", input)
+        if (out != null) {
+            val all = existing + incoming
+            val kept = mutableListOf<RulesetItem>()
+            val seen = mutableSetOf<Int>()
+            var malformed = false
+            if (out.isNotEmpty()) {
+                for (line in out.split('\n')) {
+                    val index = line.removePrefix("keep=")
+                        .takeIf { it != line }?.toIntOrNull()
+                    if (index == null || index !in all.indices || !seen.add(index) ||
+                        (index < existing.size && !existing[index].locked)
+                    ) {
+                        malformed = true
+                        break
+                    }
+                    kept += all[index]
+                }
+            }
+            // Locked existing and every incoming rule must survive.
+            if (!malformed &&
+                existing.indices.all { !existing[it].locked || it in seen } &&
+                incoming.indices.all { existing.size + it in seen }
+            ) return kept
+        }
+        return existing.filter { it.locked } + incoming
+    }
 
-    fun rules(type: RoutingPresetType): List<RulesetItem> = when (type) {
-        RoutingPresetType.IranWhitelist -> iranWhitelist()
-        RoutingPresetType.ChinaWhitelist -> chinaWhitelist()
-        RoutingPresetType.ChinaBlacklist -> chinaBlacklist()
-        RoutingPresetType.Global -> global()
-        RoutingPresetType.RussiaWhitelist -> russiaWhitelist()
+    fun rules(type: RoutingPresetType): List<RulesetItem> {
+        val kotlinRules = when (type) {
+            RoutingPresetType.IranWhitelist -> iranWhitelist()
+            RoutingPresetType.ChinaWhitelist -> chinaWhitelist()
+            RoutingPresetType.ChinaBlacklist -> chinaBlacklist()
+            RoutingPresetType.Global -> global()
+            RoutingPresetType.RussiaWhitelist -> russiaWhitelist()
+        }
+        // Rust-first (3.4.56, op m15_routing_preset_rules): preset
+        // name only. Null brain, malformed wire, or rules
+        // disagreeing with the Kotlin list fall back to Kotlin,
+        // so a bad reply cannot change direct/proxy/block routing.
+        // (The Rust RussiaWhitelist currently adds a Block ads
+        // rule Kotlin does not have; equality keeps Kotlin there.)
+        val out = rustBrainCall("m15_routing_preset_rules", type.name) ?: return kotlinRules
+        if (out.isEmpty()) return kotlinRules
+        val rustRules = mutableListOf<RulesetItem>()
+        for (line in out.split('\n')) {
+            val fields = line.removePrefix("rule=").takeIf { it != line }?.split('\t')
+            if (fields?.size != 7) return kotlinRules
+            if (fields[0].isEmpty() || fields[1] !in RulesetItem.OUTBOUND_TAGS) return kotlinRules
+            fun csv(value: String) = if (value.isEmpty()) emptyList() else value.split(',')
+            rustRules += rule(fields[0], fields[1], csv(fields[2]), csv(fields[3]),
+                fields[4], fields[5], csv(fields[6]))
+        }
+        fun shape(rules: List<RulesetItem>) = rules.map {
+            listOf(it.remarks, it.outboundTag, it.domain.joinToString(","),
+                it.ip.joinToString(","), it.port, it.network, it.protocol.joinToString(","))
+        }
+        return if (shape(rustRules) == shape(kotlinRules)) rustRules else kotlinRules
     }
 
     private fun rule(
@@ -197,9 +340,42 @@ object RoutingPresets {
 
     data class RegionDns(val name: String, val address: String)
 
-    // Rust-first (3.4.36, op m15_region_direct_dns); null brain
-    // means no region DNS override.
+    // Rust-first (3.4.55, op extra12_geo_ruleset, mode=region_dns);
+    // region code only. Null/malformed wire or a name/address pair
+    // that is not the known pair for the code falls back to op
+    // m15_region_direct_dns below; null brain means no override.
     fun regionDirectDns(code: String): RegionDns? {
+        if ('\n' !in code && '\r' !in code) {
+            val rust = rustBrainCall(
+                "extra12_geo_ruleset",
+                "mode=region_dns\ncode=$code",
+            )?.let { wire ->
+                val f = mutableMapOf<String, String>()
+                for (line in wire.split('\n')) {
+                    val i = line.indexOf('=')
+                    if (i <= 0 || f.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                        return@let null
+                    }
+                }
+                if (f.keys != setOf("name", "address")) return@let null
+                val expected = when (code.trim().uppercase()) {
+                    "IR" -> "Shecan" to "178.22.122.100"
+                    "CN" -> "AliDNS" to "223.5.5.5"
+                    "RU" -> "Yandex" to "77.88.8.8"
+                    else -> "" to ""
+                }
+                if (f.getValue("name") == expected.first &&
+                    f.getValue("address") == expected.second
+                ) {
+                    expected
+                } else {
+                    null
+                }
+            }
+            if (rust != null) {
+                return if (rust.first.isEmpty()) null else RegionDns(rust.first, rust.second)
+            }
+        }
         val out = rustBrainCall("m15_region_direct_dns", code) ?: return null
         var name = ""
         var address = ""
@@ -216,7 +392,7 @@ object RoutingPresets {
 
     fun forRegion(code: String, options: RegionOptions = RegionOptions()): List<RulesetItem> {
         val cc = code.trim().lowercase().takeIf { it.length == 2 && it.all { ch -> ch in 'a'..'z' } }
-        return buildList {
+        val kotlinRules = buildList {
             if (options.directTorrent && !options.proxyAll) add(rule("Bypass BitTorrent", RulesetItem.OUTBOUND_DIRECT, protocol = listOf("bittorrent")))
             if (options.blockQuic) add(blockUdp443())
             if (options.blockAds) add(rule("Block ads", RulesetItem.OUTBOUND_BLOCK, domain = listOf("geosite:category-ads-all")))
@@ -250,6 +426,37 @@ object RoutingPresets {
                 }
             }
         }
+        // Rust-first (3.4.55, op m15_routing_for_region); region
+        // code and option flags only. Null/malformed wire, a
+        // wire-breaking code, or rules disagreeing with the Kotlin
+        // list fall back to Kotlin, so a bad reply cannot change
+        // direct/proxy/block routing or the DNS rules.
+        if (code.any { it == '\n' || it == '\r' }) return kotlinRules
+        fun flag(value: Boolean) = if (value) 1 else 0
+        val out = rustBrainCall(
+            "m15_routing_for_region",
+            "code=$code\n" +
+                "directLocal=${flag(options.directLocal)}\n" +
+                "blockAds=${flag(options.blockAds)}\n" +
+                "blockQuic=${flag(options.blockQuic)}\n" +
+                "directTorrent=${flag(options.directTorrent)}\n" +
+                "proxyAll=${flag(options.proxyAll)}",
+        ) ?: return kotlinRules
+        if (out.isEmpty()) return kotlinRules
+        val rustRules = mutableListOf<RulesetItem>()
+        for (line in out.split('\n')) {
+            val fields = line.removePrefix("rule=").takeIf { it != line }?.split('\t')
+            if (fields?.size != 7) return kotlinRules
+            if (fields[0].isEmpty() || fields[1] !in RulesetItem.OUTBOUND_TAGS) return kotlinRules
+            fun csv(value: String) = if (value.isEmpty()) emptyList() else value.split(',')
+            rustRules += rule(fields[0], fields[1], csv(fields[2]), csv(fields[3]),
+                fields[4], fields[5], csv(fields[6]))
+        }
+        fun shape(rules: List<RulesetItem>) = rules.map {
+            listOf(it.remarks, it.outboundTag, it.domain.joinToString(","), it.ip.joinToString(","),
+                it.port, it.network, it.protocol.joinToString(","))
+        }
+        return if (shape(rustRules) == shape(kotlinRules)) rustRules else kotlinRules
     }
 
     private fun iranWhitelist() = listOf(

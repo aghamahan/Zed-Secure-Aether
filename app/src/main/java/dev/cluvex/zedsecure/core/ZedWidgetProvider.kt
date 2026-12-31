@@ -21,6 +21,7 @@ import dev.cluvex.zedsecure.data.settings.SettingsRepository
 import dev.cluvex.zedsecure.domain.model.AppSettings
 import dev.cluvex.zedsecure.domain.model.ConnectionState
 import dev.cluvex.zedsecure.domain.model.ThemeMode
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import dev.cluvex.zedsecure.ui.format.formatRate
 
 open class ZedWidgetProvider : AppWidgetProvider() {
@@ -48,6 +49,30 @@ open class ZedWidgetProvider : AppWidgetProvider() {
 
     private fun toggle(ctx: Context) {
         val state = VpnManager.status.value.state
+        // Rust-first (3.4.55, op final8_shortcuts_quick_actions):
+        // state/flags only, no server name crosses the wire.
+        // The widget toggle only ever stops, never starts.
+        // Null/malformed wire or an inconsistent reply keeps
+        // the Kotlin toggle below.
+        val rust = widgetDecision("toggle", state)
+        val expected = when {
+            state.isActive || state.isTransitioning ->
+                if (Ikev2Controller.isActive) "stop_ikev2" else "stop_android"
+            else -> "noop"
+        }
+        if (rust != null && rust["result"] == expected &&
+            rust["refresh_force"] == (if (expected == "noop") "0" else "1")
+        ) {
+            if (expected != "noop") {
+                if (rust["result"] == "stop_ikev2") {
+                    Ikev2Controller.stop(ctx)
+                } else {
+                    AndroidVpn.stop(ctx)
+                }
+                refresh(ctx, force = true)
+            }
+            return
+        }
         if (state.isActive || state.isTransitioning) {
             if (Ikev2Controller.isActive) Ikev2Controller.stop(ctx) else AndroidVpn.stop(ctx)
             refresh(ctx, force = true)
@@ -70,8 +95,70 @@ open class ZedWidgetProvider : AppWidgetProvider() {
         @Volatile private var lastKey: String? = null
         @Volatile private var widgetsPresent: Boolean? = null
 
+        // Rust-first (3.4.55, op final8_shortcuts_quick_actions)
+        // for the widget surface; see toggle() above.
+        private fun widgetDecision(
+            action: String,
+            state: ConnectionState,
+            forceRefresh: Boolean = false,
+            msSincePush: Long = 0,
+        ): Map<String, String>? {
+            val out = rustBrainCall(
+                "final8_shortcuts_quick_actions",
+                "surface=widget\naction=$action\nstate=${state.name.lowercase()}\n" +
+                    "ikev2_active=${if (Ikev2Controller.isActive) 1 else 0}\n" +
+                    "force_refresh=${if (forceRefresh) 1 else 0}\n" +
+                    "widgets_present=${if (widgetsPresent != false) 1 else 0}\n" +
+                    "ms_since_push=$msSincePush",
+            ) ?: return null
+            val fields = mutableMapOf<String, String>()
+            for (line in out.split('\n')) {
+                val i = line.indexOf('=')
+                if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                    return null
+                }
+            }
+            if (fields["stage"] != "shortcuts" || fields["execute_kotlin"] != "1" ||
+                fields["lock_bypass"] != "0" || fields["declared_shortcuts"] != "none"
+            ) {
+                return null
+            }
+            return fields
+        }
+
         fun refresh(ctx: Context, force: Boolean = false) {
             val now = SystemClock.elapsedRealtime()
+            // 3.4.60: the stats loop calls this every notify tick even
+            // with no widget placed; the Kotlin throttle below already
+            // decides "no push" in these two cases, so skip the Rust
+            // decision crossing entirely. Same outcome, no JNI.
+            if (!force && widgetsPresent == false) return
+            if (!force && now - lastPush < MIN_INTERVAL_MS) return
+            // Rust-first (3.4.55, op
+            // final8_shortcuts_quick_actions): push/throttle
+            // decision only. Null/malformed wire or an
+            // inconsistent reply keeps the Kotlin throttle below.
+            val kotlinPush = force ||
+                (now - lastPush >= MIN_INTERVAL_MS && widgetsPresent != false)
+            val rust = widgetDecision(
+                "refresh",
+                VpnManager.status.value.state,
+                forceRefresh = force,
+                msSincePush = (now - lastPush).coerceAtLeast(0L),
+            )
+            val rustPush = rust?.get("result")?.let {
+                when (it) {
+                    "push" -> true
+                    "throttled" -> false
+                    else -> null
+                }
+            }?.takeIf { it == kotlinPush }
+            if (rustPush != null) {
+                if (!rustPush) return
+                lastPush = now
+                pushNow(ctx, force)
+                return
+            }
             if (!force && now - lastPush < MIN_INTERVAL_MS) return
             if (!force && widgetsPresent == false) return
             lastPush = now

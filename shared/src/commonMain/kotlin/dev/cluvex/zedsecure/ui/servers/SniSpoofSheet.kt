@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import dev.cluvex.zedsecure.domain.config.SniSpoofProfile
 import dev.cluvex.zedsecure.domain.config.VpnProfile
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import dev.cluvex.zedsecure.ui.platform.appVerticalScroll
 import dev.cluvex.zedsecure.ui.platform.rememberAppSheetState
 
@@ -104,7 +105,7 @@ fun SniSpoofSheet(
                     DropdownMenu(expanded = pickerOpen, onDismissRequest = { pickerOpen = false }) {
                         candidates.forEach { server ->
                             DropdownMenuItem(
-                                text = { Text("${server.name} · ${server.address}:${server.port}") },
+                                text = { Text("${server.name} · ${endpointLabel(server.address, server.port)}") },
                                 onClick = {
                                     pickerOpen = false
                                     manual = false
@@ -168,4 +169,24 @@ private fun F(value: String, labelRes: StringResource, placeholder: String? = nu
         minLines = minLines,
         modifier = Modifier.fillMaxWidth(),
     )
+}
+
+// Rust-first (3.4.54, op x20_address_convert): display endpoint
+// label only; the stored address/port used to connect never change.
+// Null or malformed wire falls back to the Kotlin label below.
+private fun endpointLabel(address: String, port: Int): String {
+    val fallback = "$address:$port"
+    if (port !in 1..65535 || address.isBlank() ||
+        address.any { it.isWhitespace() || it.isISOControl() }
+    ) {
+        return fallback
+    }
+    val wireAddress = if (':' in address && !address.startsWith("[")) "[$address]" else address
+    val authority = rustBrainCall(
+        "x20_address_convert",
+        "address=$wireAddress:$port",
+    )?.lineSequence()?.firstOrNull { it.startsWith("authority=") }
+        ?.removePrefix("authority=")
+    return authority?.takeIf { it.isNotBlank() && it.none { c -> c.isWhitespace() || c.isISOControl() } }
+        ?: fallback
 }

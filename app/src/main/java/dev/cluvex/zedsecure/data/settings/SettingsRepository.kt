@@ -2,7 +2,7 @@ package dev.cluvex.zedsecure.data.settings
 
 import android.content.Context
 import android.content.SharedPreferences
-import dev.cluvex.zedsecure.domain.model.AppLanguage
+import dev.cluvex.zedsecure.domain.model.languageTagForStoredName
 import dev.cluvex.zedsecure.domain.ai.AiSettings
 import dev.cluvex.zedsecure.domain.model.AppDesign
 import dev.cluvex.zedsecure.domain.model.AppSettings
@@ -23,6 +23,8 @@ import dev.cluvex.zedsecure.domain.model.VpnBypassLan
 import dev.cluvex.zedsecure.domain.model.VpnInterfaceAddress
 import dev.cluvex.zedsecure.domain.model.XudpQuic
 import dev.cluvex.zedsecure.core.SecretBox
+import dev.cluvex.zedsecure.platform.rustBrainField
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,8 +41,227 @@ class SettingsRepository(context: Context) {
     private val _settings = MutableStateFlow(read())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
+    // Rust-first (3.4.55, op final8_feature_migration_flags): only
+    // guard bits and legacy-match tokens cross the wire (a custom
+    // direct-DNS value or unknown design name never does). Null or
+    // malformed wire, or any field disagreeing with the Kotlin
+    // migration below, falls back to that Kotlin body unchanged.
+    private fun migrationFlags(d: AppSettings): Map<String, String>? {
+        val routingGuard = prefs.getBoolean(KEY_ROUTING_DEFAULTS_MIGRATED, false)
+        val hevGuard = prefs.getBoolean(KEY_HEV_DEFAULT, false)
+        val safety1 = prefs.getBoolean(KEY_SAFETY_DEFAULTS_V1, false)
+        val safety2 = prefs.getBoolean(KEY_SAFETY_DEFAULTS_V2, false)
+        val direct = prefs.getString("direct_dns", null)
+        val strategy = prefs.getString("domain_strategy", null)
+        val rendezvous = prefs.getString("tor_rendezvous", null)
+        val design = prefs.getString("app_design", null)
+        val kill = prefs.getBoolean("kill_switch", d.killSwitch)
+        val chain = prefs.getBoolean("chain_fallback", d.chainFallbackEnabled)
+        val zeptun = prefs.getBoolean("use_zeptun", d.useZepTun)
+        val routingMigrated = prefs.getBoolean("routing_migrated", d.routingMigrated)
+        val routingSeeded = prefs.getBoolean("routing_seeded", d.routingSeeded)
+        fun bit(v: Boolean) = if (v) "1" else "0"
+        val out = rustBrainCall(
+            "final8_feature_migration_flags",
+            "routing_defaults_migrated=${bit(routingGuard)}" +
+                "\nhev_default_tun=${bit(hevGuard)}" +
+                "\nsafety_defaults_v1=${bit(safety1)}" +
+                "\nsafety_defaults_v2=${bit(safety2)}" +
+                "\napp_design=" + when (design) {
+                    null -> ""
+                    "Bento", "Pixel", "Old", "Glass", "Noir" -> design
+                    else -> "Unknown"
+                } +
+                "\ndirect_dns=" + when (direct) {
+                    null -> ""
+                    LEGACY_DIRECT_DNS -> LEGACY_DIRECT_DNS
+                    else -> "other"
+                } +
+                "\ndomain_strategy=" + when (strategy) {
+                    null -> ""
+                    DomainStrategy.IpIfNonMatch.name -> strategy
+                    else -> "other"
+                } +
+                "\ntor_rendezvous=" + when (rendezvous) {
+                    null -> ""
+                    LEGACY_RENDEZVOUS -> LEGACY_RENDEZVOUS
+                    else -> "other"
+                } +
+                "\nkill_switch=${bit(kill)}" +
+                "\nchain_fallback=${bit(chain)}" +
+                "\nuse_zeptun=${bit(zeptun)}" +
+                "\nrouting_migrated=${bit(routingMigrated)}" +
+                "\nrouting_seeded=${bit(routingSeeded)}",
+        ) ?: return null
+        val fields = mutableMapOf<String, String>()
+        for (line in out.split('\n')) {
+            val i = line.indexOf('=')
+            if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) return null
+        }
+        val writeDirect = !routingGuard && direct == LEGACY_DIRECT_DNS
+        val writeStrategy = !routingGuard && strategy == DomainStrategy.IpIfNonMatch.name
+        val writeRendezvous = !routingGuard && rendezvous == LEGACY_RENDEZVOUS
+        val writeDesign = design != AppDesign.Noir.name
+        val anyWrite = writeDirect || writeStrategy || writeRendezvous || !routingGuard ||
+            !hevGuard || !safety2 || !safety1 || writeDesign
+        val expected = mapOf(
+            "stage" to "flags",
+            "execute_kotlin" to "1",
+            "design" to "noir",
+            "feature_deleted" to "0",
+            "flag_off_preserves_feature" to "1",
+            "old_values_readable" to "1",
+            "any_write" to bit(anyWrite),
+            "write_direct_dns" to if (writeDirect) d.directDns else "none",
+            "write_domain_strategy" to if (writeStrategy) d.domainStrategy.name else "none",
+            "write_tor_rendezvous" to if (writeRendezvous) d.torSnowflakeRendezvous else "none",
+            "mark_routing_defaults_migrated" to bit(!routingGuard),
+            "write_use_zeptun" to if (!hevGuard) "0" else "none",
+            "mark_hev_default_tun" to bit(!hevGuard),
+            "write_chain_fallback" to if (!safety2) "1" else "none",
+            "mark_safety_defaults_v2" to bit(!safety2),
+            "write_kill_switch" to if (!safety1) "1" else "none",
+            "mark_safety_defaults_v1" to bit(!safety1),
+            "write_app_design" to if (writeDesign) AppDesign.Noir.name else "none",
+            "unknown_design_migrated" to bit(
+                writeDesign && design != null &&
+                    design !in setOf("Bento", "Pixel", "Old", "Glass", "Noir", ""),
+            ),
+            "effective_kill_switch" to bit(if (!safety1) true else kill),
+            "effective_chain_fallback" to bit(if (!safety2) true else chain),
+            "effective_use_zeptun" to bit(if (!hevGuard) false else zeptun),
+            "routing_migrated" to bit(routingMigrated),
+            "routing_seeded" to bit(routingSeeded),
+        )
+        return if (fields == expected) fields else null
+    }
+
+    // Rust-first (3.4.55, op m15_settings_storage_migration);
+    // stored DNS/rendezvous/design cross as legacy/other markers
+    // only. Null/malformed wire, or a put-plan disagreeing with
+    // the Kotlin plan, returns null and read() falls back to the
+    // final8/Kotlin migration, so a bad reply cannot change DNS,
+    // the kill switch or chain fallback.
+    private fun storageMigrationPuts(d: AppSettings): List<String>? {
+        val routingMigrated = prefs.getBoolean(KEY_ROUTING_DEFAULTS_MIGRATED, false)
+        val hevDefault = prefs.getBoolean(KEY_HEV_DEFAULT, false)
+        val safetyV2 = prefs.getBoolean(KEY_SAFETY_DEFAULTS_V2, false)
+        val safetyV1 = prefs.getBoolean(KEY_SAFETY_DEFAULTS_V1, false)
+        val storedDirectDns = prefs.getString("direct_dns", null)
+        val storedDomainStrategy = prefs.getString("domain_strategy", null)
+        val storedTorRendezvous = prefs.getString("tor_rendezvous", null)
+        val storedAppDesign = prefs.getString("app_design", null)
+        val kotlinPuts = buildList {
+            if (!routingMigrated) {
+                if (storedDirectDns == LEGACY_DIRECT_DNS) add("put=direct_dns\t${d.directDns}")
+                if (storedDomainStrategy == DomainStrategy.IpIfNonMatch.name) {
+                    add("put=domain_strategy\t${d.domainStrategy.name}")
+                }
+                if (storedTorRendezvous == LEGACY_RENDEZVOUS) {
+                    add("put=tor_rendezvous\t${d.torSnowflakeRendezvous}")
+                }
+                add("put=$KEY_ROUTING_DEFAULTS_MIGRATED\t1")
+            }
+            if (!hevDefault) {
+                add("put=use_zeptun\t0")
+                add("put=$KEY_HEV_DEFAULT\t1")
+            }
+            if (!safetyV2) {
+                add("put=chain_fallback\t1")
+                add("put=$KEY_SAFETY_DEFAULTS_V2\t1")
+            }
+            if (!safetyV1) {
+                add("put=kill_switch\t1")
+                add("put=$KEY_SAFETY_DEFAULTS_V1\t1")
+            }
+            if (storedAppDesign != AppDesign.Noir.name) {
+                add("put=app_design\t${AppDesign.Noir.name}")
+            }
+        }
+        fun flag(value: Boolean) = if (value) 1 else 0
+        fun marker(value: String?, legacy: String) = when (value) {
+            null -> ""
+            legacy -> legacy
+            else -> "other"
+        }
+        val rustPuts = rustBrainCall(
+            "m15_settings_storage_migration",
+            "$KEY_ROUTING_DEFAULTS_MIGRATED=${flag(routingMigrated)}\n" +
+                "direct_dns=${marker(storedDirectDns, LEGACY_DIRECT_DNS)}\n" +
+                "domain_strategy=${marker(storedDomainStrategy, DomainStrategy.IpIfNonMatch.name)}\n" +
+                "tor_rendezvous=${marker(storedTorRendezvous, LEGACY_RENDEZVOUS)}\n" +
+                "$KEY_HEV_DEFAULT=${flag(hevDefault)}\n" +
+                "$KEY_SAFETY_DEFAULTS_V2=${flag(safetyV2)}\n" +
+                "$KEY_SAFETY_DEFAULTS_V1=${flag(safetyV1)}\n" +
+                "app_design=${marker(storedAppDesign, AppDesign.Noir.name)}",
+        )?.split('\n') ?: return null
+        return if (rustPuts == kotlinPuts.ifEmpty { listOf("put=") }) kotlinPuts else null
+    }
+
     private fun read(): AppSettings {
         val d = AppSettings(directDns = "localhost")
+        val flags = migrationFlags(d)
+        val storagePuts = storageMigrationPuts(d)
+        if (storagePuts != null) {
+            // Rust-first (3.4.55, op m15_settings_storage_migration);
+            // Kotlin only executes the validated puts, keeping the
+            // separate section edits of the Kotlin migration.
+            val booleanKeys = setOf(
+                KEY_ROUTING_DEFAULTS_MIGRATED, "use_zeptun", KEY_HEV_DEFAULT,
+                "chain_fallback", KEY_SAFETY_DEFAULTS_V2,
+                "kill_switch", KEY_SAFETY_DEFAULTS_V1,
+            )
+            val sections = listOf(
+                setOf("direct_dns", "domain_strategy", "tor_rendezvous", KEY_ROUTING_DEFAULTS_MIGRATED),
+                setOf("use_zeptun", KEY_HEV_DEFAULT),
+                setOf("chain_fallback", KEY_SAFETY_DEFAULTS_V2),
+                setOf("kill_switch", KEY_SAFETY_DEFAULTS_V1),
+                setOf("app_design"),
+            )
+            for (section in sections) {
+                val sectionPuts = storagePuts.mapNotNull { line ->
+                    val fields = line.removePrefix("put=").takeIf { it != line }?.split('\t')
+                    if (fields?.size == 2 && fields[0] in section) fields[0] to fields[1] else null
+                }
+                if (sectionPuts.isEmpty()) continue
+                val edit = prefs.edit()
+                for ((key, value) in sectionPuts) {
+                    if (key in booleanKeys) edit.putBoolean(key, value == "1")
+                    else edit.putString(key, value)
+                }
+                edit.apply()
+            }
+        } else if (flags != null) {
+            // Rust-first (3.4.55, op final8_feature_migration_flags);
+            // Kotlin only executes the validated writes, in order.
+            if (flags.getValue("mark_routing_defaults_migrated") == "1") {
+                val edit = prefs.edit()
+                if (flags.getValue("write_direct_dns") != "none") {
+                    edit.putString("direct_dns", flags.getValue("write_direct_dns"))
+                }
+                if (flags.getValue("write_domain_strategy") != "none") {
+                    edit.putString("domain_strategy", flags.getValue("write_domain_strategy"))
+                }
+                if (flags.getValue("write_tor_rendezvous") != "none") {
+                    edit.putString("tor_rendezvous", flags.getValue("write_tor_rendezvous"))
+                }
+                edit.putBoolean(KEY_ROUTING_DEFAULTS_MIGRATED, true).apply()
+            }
+            if (flags.getValue("mark_hev_default_tun") == "1") {
+                prefs.edit().putBoolean("use_zeptun", false).putBoolean(KEY_HEV_DEFAULT, true).apply()
+            }
+            if (flags.getValue("mark_safety_defaults_v2") == "1") {
+                prefs.edit().putBoolean("chain_fallback", true)
+                    .putBoolean(KEY_SAFETY_DEFAULTS_V2, true).apply()
+            }
+            if (flags.getValue("mark_safety_defaults_v1") == "1") {
+                prefs.edit().putBoolean("kill_switch", true)
+                    .putBoolean(KEY_SAFETY_DEFAULTS_V1, true).apply()
+            }
+            if (flags.getValue("write_app_design") != "none") {
+                prefs.edit().putString("app_design", AppDesign.Noir.name).apply()
+            }
+        } else {
         if (!prefs.getBoolean(KEY_ROUTING_DEFAULTS_MIGRATED, false)) {
             val edit = prefs.edit()
             if (prefs.getString("direct_dns", null) == LEGACY_DIRECT_DNS) edit.putString("direct_dns", d.directDns)
@@ -73,6 +294,7 @@ class SettingsRepository(context: Context) {
         if (prefs.getString("app_design", null) != AppDesign.Noir.name) {
             prefs.edit().putString("app_design", AppDesign.Noir.name).apply()
         }
+        }
         return AppSettings(
 
             themeMode = prefs.enum("theme_mode", d.themeMode),
@@ -104,7 +326,7 @@ class SettingsRepository(context: Context) {
             listDensity = prefs.enum("list_density", d.listDensity),
             uiFontScale = prefs.enum("ui_font_scale", d.uiFontScale),
             uiFont = prefs.enum("ui_font", d.uiFont),
-            uiScale = dev.cluvex.zedsecure.domain.model.UiScale.clamp(prefs.getFloat("ui_scale", d.uiScale)),
+            uiScale = prefs.uiScale(d.uiScale),
             showServerPing = prefs.getBoolean("show_server_ping", d.showServerPing),
             showServerUsage = prefs.getBoolean("show_server_usage", d.showServerUsage),
             monospaceAddress = prefs.getBoolean("monospace_address", d.monospaceAddress),
@@ -302,15 +524,84 @@ class SettingsRepository(context: Context) {
         )
     }
 
+    // 3.4.60: persistence runs on a single background thread with
+    // latest-wins coalescing. Slider drags fire update() per tick;
+    // each used to cross JNI and build ~100 SharedPreferences puts
+    // (plus JSON encodes) on the main thread, which stuttered the
+    // customize screen. In-memory state still updates synchronously;
+    // only the disk write moves. Final state always wins, so an
+    // ephemeral toggle can never be overwritten by a queued older
+    // full persist.
+    private val persistExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "settings-persist").apply { isDaemon = true }
+    }
+    private val persistScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var pendingPersist: AppSettings? = null
+
     fun update(transform: (AppSettings) -> AppSettings) {
         // FIX: atomic read-transform-write; concurrent updates
         // (UI + connection counters) cannot lose each other.
         val next = _settings.updateAndGet(transform)
         dev.cluvex.zedsecure.core.EphemeralMode.enabled = next.ephemeralMode
+        pendingPersist = next
+        if (persistScheduled.compareAndSet(false, true)) {
+            persistExecutor.execute {
+                while (true) {
+                    val latest = pendingPersist
+                    pendingPersist = null
+                    if (latest == null) {
+                        persistScheduled.set(false)
+                        // A writer may have raced the flag reset.
+                        if (pendingPersist != null &&
+                            persistScheduled.compareAndSet(false, true)
+                        ) {
+                            continue
+                        }
+                        break
+                    }
+                    persistDecision(latest)
+                }
+            }
+        }
+    }
+
+    private fun persistDecision(next: AppSettings) {
         // Ephemeral mode: settings live in memory only. The toggle
         // itself is persisted so the mode survives a restart until
         // the user turns it off; nothing else is written.
-        if (next.ephemeralMode) {
+        // Rust-first (3.4.55, op m15_settings_persist); only the
+        // ephemeral flag crosses. Null/malformed wire, or a reply
+        // disagreeing with Kotlin, falls back to Kotlin, so a bad
+        // reply cannot persist ephemeral settings or skip the
+        // forced LAN-share auth / legacy-key removal in persist().
+        val expectedPersist = if (next.ephemeralMode) {
+            mapOf("action" to "ephemeral_toggle_only", "put" to "ephemeral_mode=1")
+        } else {
+            mapOf(
+                "action" to "persist_all",
+                "forceLanShareAuth" to "1",
+                "removeKeys" to "real_origin_code,real_origin_label",
+            )
+        }
+        val rustPersist = rustBrainCall(
+            "m15_settings_persist",
+            "ephemeralMode=${if (next.ephemeralMode) 1 else 0}",
+        )?.let { out ->
+            val fields = mutableMapOf<String, String>()
+            var malformed = false
+            for (line in out.split('\n')) {
+                val i = line.indexOf('=')
+                if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                    malformed = true
+                    break
+                }
+            }
+            if (malformed) null else fields
+        }
+        val action = rustPersist?.takeIf { it == expectedPersist }
+            ?.getValue("action")
+            ?: expectedPersist.getValue("action")
+        if (action == "ephemeral_toggle_only") {
             prefs.edit().putBoolean("ephemeral_mode", true).apply()
             return
         }
@@ -540,27 +831,86 @@ class SettingsRepository(context: Context) {
     private fun SharedPreferences.str(key: String, fallback: String): String =
         getString(key, null) ?: fallback
 
+    // Rust-first (3.4.55, op m15_settings_value_decode): stored
+    // value decoding decisions (enum fallback, ARGB -1<->null,
+    // sealed-string reseal, JSON fallback, uiScale clamp). Only
+    // presence/validity flags and non-secret scalars cross the
+    // wire; sealed values themselves never do. A null brain or
+    // a reply field disagreeing with the Kotlin decision
+    // returns null here and the Kotlin logic below decides.
+    private fun settingsDecodeField(input: String, field: String, expected: String): String? =
+        rustBrainField("m15_settings_value_decode", input, field)?.takeIf { it == expected }
+
+    private fun SharedPreferences.uiScale(fallback: Float): Float {
+        val stored = getFloat("ui_scale", fallback)
+        val kotlin = dev.cluvex.zedsecure.domain.model.UiScale.clamp(stored)
+        val rust = settingsDecodeField("uiScale=$stored", "uiScale", kotlin.toString())
+            ?.toFloatOrNull()
+        return if (rust != null && rust == kotlin) rust else kotlin
+    }
+
     private fun SharedPreferences.rulesets(key: String, fallback: List<RulesetItem>): List<RulesetItem> {
         val raw = getString(key, null) ?: return fallback
-        return runCatching { json.decodeFromString(RULESETS, raw) }.getOrDefault(fallback)
+        val decoded = runCatching { json.decodeFromString(RULESETS, raw) }.getOrNull()
+        val action = settingsDecodeField(
+            "jsonPresent=1\njsonDecodes=${if (decoded != null) 1 else 0}",
+            "jsonAction",
+            if (decoded != null) "use_decoded" else "use_default",
+        )
+        return if (action == "use_decoded" && decoded != null) decoded else decoded ?: fallback
     }
 
     private fun SharedPreferences.perAppRoutes(key: String, fallback: Map<String, String>): Map<String, String> {
         val raw = getString(key, null) ?: return fallback
-        return runCatching { json.decodeFromString(ROUTES, raw) }.getOrDefault(fallback)
+        val decoded = runCatching { json.decodeFromString(ROUTES, raw) }.getOrNull()
+        val action = settingsDecodeField(
+            "jsonPresent=1\njsonDecodes=${if (decoded != null) 1 else 0}",
+            "jsonAction",
+            if (decoded != null) "use_decoded" else "use_default",
+        )
+        return if (action == "use_decoded" && decoded != null) decoded else decoded ?: fallback
     }
 
-    private fun SharedPreferences.argb(key: String): Long? =
-        getLong(key, -1L).takeIf { it >= 0L }
+    private fun SharedPreferences.argb(key: String): Long? {
+        val stored = getLong(key, -1L)
+        val kotlin = stored.takeIf { it >= 0L }
+        val rust = settingsDecodeField(
+            "argbStored=$stored\nargbValue=${kotlin?.toString().orEmpty()}",
+            "argb",
+            kotlin?.toString().orEmpty(),
+        )
+        return if (rust != null) rust.takeIf { it.isNotEmpty() }?.toLongOrNull() ?: kotlin else kotlin
+    }
 
     private fun SharedPreferences.Editor.putArgb(key: String, value: Long?) {
-        putLong(key, value ?: -1L)
+        val kotlin = value ?: -1L
+        val rust = settingsDecodeField(
+            "argbStored=$kotlin\nargbValue=${value?.toString().orEmpty()}",
+            "argbStoredOut",
+            kotlin.toString(),
+        )?.toLongOrNull()
+        putLong(key, if (rust != null && rust == kotlin) rust else kotlin)
     }
 
     private fun SharedPreferences.sealedStr(key: String, fallback: String): String {
         val stored = getString(key, null) ?: return fallback
-        val plain = runCatching { SecretBox.open(stored, "settings:$key") }.getOrNull() ?: return fallback
-        if (!SecretBox.isSealed(stored) && plain.isNotEmpty()) {
+        val plain = runCatching { SecretBox.open(stored, "settings:$key") }.getOrNull()
+        val kotlinAction = when {
+            plain == null -> "fallback"
+            !SecretBox.isSealed(stored) && plain.isNotEmpty() -> "use_and_reseal"
+            else -> "use"
+        }
+        // Flags only: the sealed/plain value never crosses.
+        val action = settingsDecodeField(
+            "sealedPresent=1" +
+                "\nsealedOpens=${if (plain != null) 1 else 0}" +
+                "\nsealedIsSealed=${if (SecretBox.isSealed(stored)) 1 else 0}" +
+                "\nsealedNonEmpty=${if (plain?.isNotEmpty() == true) 1 else 0}",
+            "sealedAction",
+            kotlinAction,
+        ) ?: kotlinAction
+        if (action == "fallback" || plain == null) return fallback
+        if (action == "use_and_reseal") {
             runCatching {
                 edit().putString(key, SecretBox.seal(plain, "settings:$key")).commit()
             }
@@ -570,7 +920,15 @@ class SettingsRepository(context: Context) {
 
     private inline fun <reified T : Enum<T>> SharedPreferences.enum(key: String, fallback: T): T {
         val name = getString(key, null) ?: return fallback
-        return runCatching { enumValueOf<T>(name) }.getOrDefault(fallback)
+        val kotlin = runCatching { enumValueOf<T>(name) }.getOrDefault(fallback)
+        if (name.any { it == '\n' || it == '\r' }) return kotlin
+        val allowed = enumValues<T>().joinToString(",") { it.name }
+        val rust = settingsDecodeField(
+            "enumAllowed=$allowed\nenumValue=$name\nenumDefault=${fallback.name}",
+            "enumValue",
+            kotlin.name,
+        )
+        return rust?.let { runCatching { enumValueOf<T>(it) }.getOrNull() } ?: kotlin
     }
 
     companion object {
@@ -591,7 +949,9 @@ class SettingsRepository(context: Context) {
         fun readLanguageTag(context: Context): String? {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val name = prefs.getString("language", null) ?: return null
-            return runCatching { AppLanguage.valueOf(name).tag }.getOrNull()
+            // Rust-first (3.4.54, op extra12_language_rtl,
+            // language mode only); Kotlin lookup is the fallback.
+            return languageTagForStoredName(name)
         }
     }
 }

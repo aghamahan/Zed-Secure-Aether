@@ -84,26 +84,109 @@ object UpdateChecker {
         val root = releaseJson.parseToJsonElement(body) as? JsonObject ?: return null
         fun JsonObject.text(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
         val tag = root.text("tag_name") ?: return null
-        val version = Regex("""\d+(?:\.\d+)+""").find(tag)?.value ?: return null
+        // Rust-first (3.4.54, op m15_version_from_tag); null or
+        // malformed brain reply falls back to the Kotlin regex.
+        val version = rustBrainCall("m15_version_from_tag", tag)?.trim()
+            ?.takeIf { it.matches(Regex("""\d+(?:\.\d+)+""")) && tag.contains(it) }
+            ?: Regex("""\d+(?:\.\d+)+""").find(tag)?.value ?: return null
         val assets = (root["assets"] as? JsonArray).orEmpty().mapNotNull { element ->
             val asset = element as? JsonObject ?: return@mapNotNull null
             val name = asset.text("name") ?: return@mapNotNull null
             val url = asset.text("browser_download_url") ?: return@mapNotNull null
             name to url
         }.toMap()
-        val apk = if (abis.isEmpty()) null else {
-            (abis.map { "ZedSecure-Aether-$version-$it.apk" } + abis.map { "ZedSecure-$version-$it.apk" } + "ZedSecure-$version-universal.apk")
-                .firstNotNullOfOrNull { assets[it] }
+        val candidates = if (abis.isEmpty()) emptyList() else {
+            abis.map { "ZedSecure-Aether-$version-$it.apk" } +
+                abis.map { "ZedSecure-$version-$it.apk" } +
+                "ZedSecure-$version-universal.apk"
+        }
+        val kotlinApk = candidates.firstNotNullOfOrNull { assets[it] }
+        // Rust-first (3.4.54, op m15_update_apk_asset); the reply
+        // URL must be a candidate asset's URL with no higher
+        // priority candidate present, else Kotlin decides. Asset
+        // names/URLs are never logged.
+        val apk = if (abis.any { it.isBlank() || it.any { c -> c == ',' || c == '\t' || c == '\n' || c == '\r' } }) {
+            kotlinApk
+        } else {
+            val input = buildString {
+                append("version=").append(version)
+                append("\nabis=").append(abis.joinToString(","))
+                assets.forEach { (name, url) ->
+                    if (name.none { it == '\t' || it == '\n' || it == '\r' } &&
+                        url.none { it == '\t' || it == '\n' || it == '\r' }
+                    ) {
+                        append("\nasset=").append(name).append('\t').append(url)
+                    }
+                }
+            }
+            val rustUrl = rustBrainCall("m15_update_apk_asset", input)
+                ?.lineSequence()
+                ?.firstOrNull { it.startsWith("downloadUrl=") }
+                ?.substringAfter('=')
+            when {
+                rustUrl == null -> kotlinApk
+                rustUrl.isEmpty() -> if (kotlinApk == null) null else kotlinApk
+                rustUrl in assets.values && rustUrl == kotlinApk -> rustUrl
+                else -> kotlinApk
+            }
+        }
+        val kotlinNotes = releaseNotesFrom(root.text("body").orEmpty())
+        val kotlinDownload = apk ?: root.text("html_url") ?: GitHubReleases.LATEST_URL
+        // Rust-first (3.4.55, op extra12_update_parse, mode=github):
+        // the public release JSON carries no secret. Null/malformed
+        // wire, wire-unsafe ABIs, or any field disagreeing with the
+        // Kotlin parse above (version, download URL, asset count,
+        // notes) falls back to that Kotlin parse unchanged; the
+        // assets map itself stays Kotlin-built either way.
+        val rust = if (abis.any {
+                it.isBlank() || it.any { c -> c == ',' || c == '\t' || c == '\n' || c == '\r' }
+            }
+        ) {
+            null
+        } else {
+            rustBrainCall(
+                "extra12_update_parse",
+                "mode=github\nabis=${abis.joinToString(",")}\n---\n$body",
+            )?.let { out ->
+                val sep = out.indexOf("\n---\n")
+                if (sep < 0) return@let null
+                val head = out.substring(0, sep).split('\n')
+                val notes = out.substring(sep + 5)
+                val f = mutableMapOf<String, String>()
+                for (line in head) {
+                    val i = line.indexOf('=')
+                    if (i <= 0 || f.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                        return@let null
+                    }
+                }
+                if (f.keys != setOf("version", "downloadUrl", "assets", "updateAvailable") ||
+                    f["version"] != version ||
+                    f["downloadUrl"] != kotlinDownload ||
+                    f["assets"]?.toIntOrNull() != assets.size ||
+                    f["updateAvailable"] != "0" ||
+                    notes != kotlinNotes
+                ) {
+                    null
+                } else {
+                    Triple(f.getValue("version"), notes, f.getValue("downloadUrl"))
+                }
+            }
         }
         return UpdateInfo(
-            versionName = version,
-            releaseNotes = releaseNotesFrom(root.text("body").orEmpty()),
-            downloadUrl = apk ?: root.text("html_url") ?: GitHubReleases.LATEST_URL,
+            versionName = rust?.first ?: version,
+            releaseNotes = rust?.second ?: kotlinNotes,
+            downloadUrl = rust?.third ?: kotlinDownload,
             assets = assets,
         )
     }
 
     fun releaseNotesFrom(markdown: String): String {
+        // Rust-first (3.4.54, op m15_release_notes); null brain, or
+        // notes returned for a body with no What's-new section,
+        // falls back to the Kotlin extraction below.
+        rustBrainCall("m15_release_notes", markdown)?.let { notes ->
+            if (markdown.contains(WHATS_NEW) || notes.isEmpty()) return notes
+        }
         val start = markdown.indexOf(WHATS_NEW)
         if (start < 0) return ""
         val section = markdown.substring(start + WHATS_NEW.length).substringBefore("\n<sub>").substringBefore("\n### ")
@@ -135,16 +218,41 @@ object UpdateChecker {
     }.getOrNull()
 
     internal fun parse(html: String): UpdateInfo? {
-        val version = VERSION_ANCHOR.find(html) ?: return null
-        val name = version.groupValues[1].trim().ifBlank { return null }
-        val from = version.range.last + 1
-        val window = html.substring(from, minOf(from + NOTES_WINDOW, html.length))
-        val notesAt = window.indexOf(NOTES_ANCHOR)
-
-        val notes = if (notesAt < 0) "" else {
-            htmlToPlainText(readJsString(window, notesAt + NOTES_ANCHOR.length))
+        val version = VERSION_ANCHOR.find(html)
+        val kotlin = version?.let {
+            val name = it.groupValues[1].trim()
+            if (name.isBlank()) {
+                null
+            } else {
+                val from = it.range.last + 1
+                val window = html.substring(from, minOf(from + NOTES_WINDOW, html.length))
+                val notesAt = window.indexOf(NOTES_ANCHOR)
+                val notes = if (notesAt < 0) "" else {
+                    htmlToPlainText(readJsString(window, notesAt + NOTES_ANCHOR.length))
+                }
+                UpdateInfo(versionName = name, releaseNotes = notes)
+            }
         }
-        return UpdateInfo(versionName = name, releaseNotes = notes)
+        // Rust-first (3.4.55, op m15_play_listing_parse): version
+        // anchor plus notes in the following window; the public
+        // listing HTML carries no secret. releaseNotes is the
+        // tail field and may contain newlines. Null brain, a
+        // malformed reply, or a version/notes pair disagreeing
+        // with the Kotlin parse falls back to Kotlin (including
+        // its null when no version anchor matched).
+        val out = rustBrainCall("m15_play_listing_parse", html) ?: return kotlin
+        val marker = "\nreleaseNotes="
+        val at = out.indexOf(marker)
+        if (at < 0 || !out.startsWith("versionName=")) return kotlin
+        val rustName = out.substring("versionName=".length, at)
+        val rustNotes = out.substring(at + marker.length)
+        return if (kotlin != null && rustName == kotlin.versionName &&
+            rustNotes == kotlin.releaseNotes
+        ) {
+            UpdateInfo(versionName = rustName, releaseNotes = rustNotes)
+        } else {
+            kotlin
+        }
     }
 
     // Rust-first (3.4.36, op m15_compare_versions). Null brain

@@ -200,7 +200,34 @@ class AndroidPlatform(
     }
 
     override fun shareText(text: String) {
-        if (text.length > INLINE_SHARE_LIMIT) {
+        // Rust-first (3.4.56, op x20_qr_share_payload): length
+        // only, the payload itself (a secret) never crosses.
+        // want=share, so the channel is file over the inline
+        // limit and inline otherwise; empty text is deny in Rust
+        // but inline in Kotlin, so equality keeps Kotlin there.
+        // Null brain, malformed wire, or a channel disagreeing
+        // with Kotlin falls back to Kotlin.
+        val kotlinChannel = if (text.length > INLINE_SHARE_LIMIT) "file" else "inline"
+        val channel = dev.cluvex.zedsecure.core.RustBrain.brainCall(
+            "x20_qr_share_payload",
+            "len_bytes=${text.length}\nlocked=0\nkind=config\nwant=share",
+        )?.let { out ->
+            val fields = HashMap<String, String>()
+            for (line in out.split('\n')) {
+                val i = line.indexOf('=')
+                if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                    return@let null
+                }
+            }
+            if (fields.keys != setOf("channel", "reason", "sensitive", "clip_clear_ms") ||
+                fields["sensitive"] != "1" || fields["clip_clear_ms"] != "60000"
+            ) {
+                null
+            } else {
+                fields["channel"]?.takeIf { it == kotlinChannel }
+            }
+        } ?: kotlinChannel
+        if (channel == "file") {
             ZsxSharing.shareText(context, "zedsecure-export.txt", text)
             return
         }

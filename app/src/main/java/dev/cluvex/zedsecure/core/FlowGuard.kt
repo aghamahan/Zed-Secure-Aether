@@ -58,9 +58,48 @@ class FlowGuard private constructor(
         }
 
         fun forApps(context: Context, settings: AppSettings): FlowGuard? {
-            if (!settings.perAppProxyEnabled || settings.perAppPackages.isEmpty()) return null
-            return if (settings.perAppBypassMode) denying(context, settings.perAppPackages)
-            else allowing(context, settings.perAppPackages)
+            val guard = if (!settings.perAppProxyEnabled || settings.perAppPackages.isEmpty()) {
+                null
+            } else if (settings.perAppBypassMode) {
+                denying(context, settings.perAppPackages)
+            } else {
+                allowing(context, settings.perAppPackages)
+            }
+            // Rust-first (3.4.57, op m15o_flow_guard): construction
+            // time only, never in the allowsUid hot path. Flags and
+            // counts only; package names never cross the wire and
+            // the uid probe is synthetic (invalid uid, synthetic
+            // self), so uidAllowed must be 0 exactly when a guard
+            // is present. The reply is used only on exact equality
+            // with the Kotlin guardPresent/mode/forceHevTun (a
+            // present guard forces hev in the service, since zeptun
+            // cannot check app ownership); null/malformed/
+            // disagreeing wire falls back to the Kotlin guard
+            // above unchanged.
+            val resolvedAppCount = if (
+                settings.perAppProxyEnabled && settings.perAppPackages.isNotEmpty()
+            ) {
+                (appIds(context, settings.perAppPackages) - appId(Process.myUid())).size
+            } else {
+                0
+            }
+            val guardPresent = guard != null
+            RustGate36.exact(
+                "m15o_flow_guard",
+                "perAppProxyEnabled=${RustGate36.flag(settings.perAppProxyEnabled)}\n" +
+                    "perAppPackageCount=${settings.perAppPackages.size}\n" +
+                    "perAppBypassMode=${RustGate36.flag(settings.perAppBypassMode)}\n" +
+                    "resolvedAppCount=$resolvedAppCount\n" +
+                    "sdk=${Build.VERSION.SDK_INT}\n" +
+                    "uid=-1\nselfUid=10000\nuidInAllowed=0\nuidInDenied=0",
+                mapOf(
+                    "guardPresent" to if (guardPresent) "1" else "0",
+                    "mode" to if (settings.perAppBypassMode) "denying" else "allowing",
+                    "uidAllowed" to if (guardPresent) "0" else "1",
+                    "forceHevTun" to if (guardPresent) "1" else "0",
+                ),
+            )
+            return guard
         }
 
         fun allowing(context: Context, packages: Collection<String>): FlowGuard? {

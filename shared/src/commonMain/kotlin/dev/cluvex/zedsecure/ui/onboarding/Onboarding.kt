@@ -65,11 +65,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cluvex.zedsecure.domain.model.AppLanguage
+import dev.cluvex.zedsecure.domain.model.nativeName
 import dev.cluvex.zedsecure.domain.model.AppSettings
 import dev.cluvex.zedsecure.domain.model.NoirConnect
 import dev.cluvex.zedsecure.domain.model.RoutingPresets
 import dev.cluvex.zedsecure.domain.model.RulesetItem
 import dev.cluvex.zedsecure.domain.model.ThemeMode
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.*
 import dev.cluvex.zedsecure.ui.components.MorphingBlob
@@ -123,6 +125,108 @@ private fun rememberRegionGuesses(): List<RegionGuess> {
 
 private const val NETWORK_LOOKUP_MS = 8_000L
 
+private data class OnboardingDecision(
+    val nextStep: Int,
+    val commit: Boolean,
+    val startTour: Boolean,
+)
+
+// Rust-first (3.4.55, op final8_onboarding_state): step/region
+// codes/flags only — no settings values or secrets cross the
+// wire, and Compose still renders and persists. Skip must not
+// commit, finish/start-tour must commit first, exactly as the
+// Kotlin flow below. Null/malformed wire, an invalid region
+// code, or a reply inconsistent with the Kotlin transition
+// returns null and the Kotlin transition stays in charge.
+private fun onboardingDecision(
+    action: String,
+    step: Int,
+    region: String,
+    picked: Boolean,
+    replay: Boolean,
+    settings: AppSettings,
+    guesses: List<RegionGuess>,
+    applyRules: Boolean,
+    directLocal: Boolean,
+    blockAds: Boolean,
+    blockQuic: Boolean,
+    directTorrent: Boolean,
+    proxyAll: Boolean,
+): OnboardingDecision? {
+    fun codeOk(v: String) = v.isEmpty() ||
+        (v.length == 2 && v.all { it in 'A'..'Z' })
+    if (!codeOk(region) || !codeOk(settings.regionCode) ||
+        guesses.any { !codeOk(it.code) }
+    ) {
+        return null
+    }
+    fun guess(source: RegionSource) =
+        guesses.firstOrNull { it.source == source }?.code.orEmpty()
+    fun bit(v: Boolean) = if (v) 1 else 0
+    val input = listOf(
+        "stored_version=${settings.onboardingVersion}",
+        "current_version=$ONBOARDING_VERSION",
+        "step=$step",
+        "replay=${bit(replay)}",
+        "app_locked=0",
+        "region=$region",
+        "stored_region=${settings.regionCode}",
+        "picked=${bit(picked)}",
+        "guess_sim=${guess(RegionSource.Sim)}",
+        "guess_mobile=${guess(RegionSource.MobileNetwork)}",
+        "guess_network=${guess(RegionSource.Network)}",
+        "guess_language=${guess(RegionSource.Language)}",
+        "action=$action",
+        "apply_rules=${bit(applyRules)}",
+        "direct_local=${bit(directLocal)}",
+        "block_ads=${bit(blockAds)}",
+        "block_quic=${bit(blockQuic)}",
+        "direct_torrent=${bit(directTorrent)}",
+        "proxy_all=${bit(proxyAll)}",
+    ).joinToString("\n")
+    val out = rustBrainCall("final8_onboarding_state", input) ?: return null
+    val fields = mutableMapOf<String, String>()
+    for (line in out.split('\n')) {
+        val i = line.indexOf('=')
+        if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+            return null
+        }
+    }
+    val kotlinAllowed = when (action) {
+        "next" -> step < LAST_STEP && (step != 1 || region.isNotBlank())
+        "back" -> step > 0
+        "skip" -> step < LAST_STEP
+        "finish", "start_tour" -> step == LAST_STEP
+        else -> return null
+    }
+    val kotlinNext = when {
+        action == "next" && kotlinAllowed -> step + 1
+        action == "back" && kotlinAllowed -> step - 1
+        else -> step
+    }
+    val kotlinCommit = kotlinAllowed && (action == "finish" || action == "start_tour")
+    if (fields["stage"] != "onboarding" || fields["design"] != "noir" ||
+        fields["execute_kotlin"] != "1" || fields["lock_bypass"] != "0" ||
+        fields["step"] != step.toString() ||
+        fields["action_allowed"] != bit(kotlinAllowed).toString() ||
+        fields["next_step"] != kotlinNext.toString() ||
+        fields["commit"] != bit(kotlinCommit).toString() ||
+        fields["start_tour"] != bit(kotlinAllowed && action == "start_tour").toString() ||
+        fields["apply_rules"] != bit(applyRules).toString() ||
+        !codeOk(fields["region"].orEmpty()) ||
+        (kotlinAllowed && (action == "skip" || kotlinCommit) &&
+            fields["persist_version"] !=
+            maxOf(settings.onboardingVersion, ONBOARDING_VERSION).toString())
+    ) {
+        return null
+    }
+    return OnboardingDecision(
+        nextStep = kotlinNext,
+        commit = kotlinCommit,
+        startTour = kotlinAllowed && action == "start_tour",
+    )
+}
+
 @Composable
 fun OnboardingFlow(
     settings: AppSettings,
@@ -168,6 +272,22 @@ fun OnboardingFlow(
         }
     }
 
+    fun decision(action: String) = onboardingDecision(
+        action = action,
+        step = step,
+        region = region,
+        picked = picked,
+        replay = replay,
+        settings = settings,
+        guesses = guesses,
+        applyRules = applyRules,
+        directLocal = directLocal,
+        blockAds = blockAds,
+        blockQuic = blockQuic,
+        directTorrent = directTorrent,
+        proxyAll = proxyAll,
+    )
+
     Box(Modifier.fillMaxSize().background(c.ground)) {
         Column(
             Modifier
@@ -184,7 +304,13 @@ fun OnboardingFlow(
                         color = c.text2,
                         modifier = Modifier
                             .clip(RoundedCornerShape(16.dp))
-                            .clickable(role = Role.Button, onClick = onFinish)
+                            .clickable(role = Role.Button, onClick = {
+                            // Rust-first (3.4.55, op
+                            // final8_onboarding_state): skip never
+                            // commits; null wire = Kotlin onFinish.
+                            val d = decision("skip")
+                            if (d == null || !d.commit) onFinish()
+                        })
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
@@ -238,20 +364,33 @@ fun OnboardingFlow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (step > 0) {
-                    FlowButton(stringResource(Res.string.onb_back), primary = false) { step-- }
+                    FlowButton(stringResource(Res.string.onb_back), primary = false) {
+                        // Rust-first (3.4.55, op
+                        // final8_onboarding_state); null = step--.
+                        step = decision("back")?.nextStep ?: (step - 1)
+                    }
                 }
                 Spacer(Modifier.weight(1f))
                 if (step == LAST_STEP) {
                     FlowButton(stringResource(Res.string.onb_finish), primary = false) {
-                        commit()
+                        // Rust-first (3.4.55, op
+                        // final8_onboarding_state): commit first;
+                        // null wire = Kotlin commit + onFinish.
+                        val d = decision("finish")
+                        if (d == null || d.commit) commit()
                         onFinish()
                     }
                     FlowButton(stringResource(Res.string.onb_start_tour), primary = true) {
-                        commit()
+                        val d = decision("start_tour")
+                        if (d == null || (d.commit && d.startTour)) commit()
                         onStartTour()
                     }
                 } else {
-                    FlowButton(stringResource(Res.string.onb_next), primary = true, enabled = step != 1 || region.isNotBlank()) { step++ }
+                    FlowButton(stringResource(Res.string.onb_next), primary = true, enabled = step != 1 || region.isNotBlank()) {
+                        // Rust-first (3.4.55, op
+                        // final8_onboarding_state); null = step++.
+                        step = decision("next")?.nextStep ?: (step + 1)
+                    }
                 }
             }
         }
@@ -337,11 +476,13 @@ private fun WelcomeStep(settings: AppSettings, onLanguage: (AppLanguage) -> Unit
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = 2) {
             listOf(
                 AppLanguage.System to stringResource(Res.string.settings_language_system),
-                AppLanguage.Persian to "فارسی",
-                AppLanguage.English to "English",
-                AppLanguage.Chinese to "中文",
-                AppLanguage.Russian to "Русский",
-                AppLanguage.Spanish to "Español",
+                // Rust-first (3.4.54, op extra12_language_rtl,
+                // names only); Kotlin names are the fallback.
+                AppLanguage.Persian to AppLanguage.Persian.nativeName(),
+                AppLanguage.English to AppLanguage.English.nativeName(),
+                AppLanguage.Chinese to AppLanguage.Chinese.nativeName(),
+                AppLanguage.Russian to AppLanguage.Russian.nativeName(),
+                AppLanguage.Spanish to AppLanguage.Spanish.nativeName(),
             ).forEach { (lang, label) ->
                 ChoiceTile(label, settings.language == lang, Modifier.weight(1f)) {
                     if (settings.language != lang) onLanguage(lang)

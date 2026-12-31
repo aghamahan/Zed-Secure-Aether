@@ -11,6 +11,7 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.io.encoding.Base64
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import kotlin.io.encoding.ExperimentalEncodingApi
 
 @OptIn(ExperimentalEncodingApi::class)
@@ -33,6 +34,24 @@ actual object ZsxCrypto {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val rng = SecureRandom()
+
+    // Rust-first (3.4.56, op extra12b_zsx_header_decide) and
+    // Rust-first (3.4.56, op extra12b_zsx_open_decide): header bytes, sizes, mode, expiry
+    // and presence/KDF-parameter flags only; the password, salt
+    // and config payload never cross. A validated Rust decision
+    // drives the throw/proceed branch; null/malformed/mismatched
+    // wire falls back to the exact Kotlin checks at each site.
+    private fun rustDecision(op: String, input: String, expected: Map<String, String>): String? {
+        val out = rustBrainCall(op, input) ?: return null
+        val fields = mutableMapOf<String, String>()
+        for (line in out.split('\n')) {
+            val i = line.indexOf('=')
+            if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                return null
+            }
+        }
+        return if (fields == expected) fields["decision"] else null
+    }
 
     actual fun seal(request: ZsxSealRequest): ByteArray {
         val cfgNonce = randomBytes(NONCE_LEN)
@@ -84,14 +103,56 @@ actual object ZsxCrypto {
 
     actual fun open(bytes: ByteArray, password: String?): String {
         val inner = readInner(bytes)
-        if (inner.expiresAt != null && System.currentTimeMillis() > inner.expiresAt) {
-            throw ZsxExpiredException()
+        val now = System.currentTimeMillis()
+        val expired = inner.expiresAt != null && now > inner.expiresAt
+        val passwordPresent = !password.isNullOrEmpty()
+        val kdf = inner.kdf
+        val weakKdf = inner.mode == 1 && kdf != null &&
+            (kdf.memKiB < ARGON_MEM_KIB || kdf.iterations < ARGON_ITERATIONS ||
+                kdf.parallelism < ARGON_PARALLELISM)
+        val kotlinDecision = when {
+            expired -> "reject_expired"
+            inner.mode == 1 && !passwordPresent -> "password_required"
+            inner.mode == 1 && kdf == null -> "reject_tamper_missing_kdf"
+            weakKdf -> "reject_weak_kdf_params"
+            inner.mode == 1 -> "ready_for_kotlin_open_password"
+            else -> "ready_for_kotlin_open_openkey"
+        }
+        val expected = when (kotlinDecision) {
+            "ready_for_kotlin_open_password" -> mapOf(
+                "decision" to kotlinDecision,
+                "passwordProtected" to "1",
+                "failClosed" to "1",
+            )
+            "ready_for_kotlin_open_openkey" -> mapOf(
+                "decision" to kotlinDecision,
+                "passwordProtected" to "0",
+                "modeOtherThanOne" to if (inner.mode != 0) "1" else "0",
+                "failClosed" to "1",
+            )
+            else -> mapOf("decision" to kotlinDecision, "failClosed" to "1")
+        }
+        val decision = rustDecision(
+            "extra12b_zsx_open_decide",
+            "mode=${inner.mode}\nnowMs=$now" +
+                "\nexpiresAtMs=${inner.expiresAt?.toString().orEmpty()}" +
+                "\npasswordPresent=${if (passwordPresent) 1 else 0}" +
+                "\nkdfPresent=${if (kdf != null) 1 else 0}" +
+                (kdf?.let {
+                    "\nkdfMemKiB=${it.memKiB}\nkdfIterations=${it.iterations}" +
+                        "\nkdfParallelism=${it.parallelism}"
+                } ?: ""),
+            expected,
+        ) ?: kotlinDecision
+        when (decision) {
+            "reject_expired" -> throw ZsxExpiredException()
+            "password_required" -> throw ZsxPasswordRequiredException()
+            "reject_tamper_missing_kdf", "reject_weak_kdf_params" ->
+                throw ZsxTamperException()
         }
 
-        val configKey: ByteArray = if (inner.mode == 1) {
-            if (password.isNullOrEmpty()) throw ZsxPasswordRequiredException()
-            val kdf = inner.kdf ?: throw ZsxTamperException()
-            argon2(password, Base64.decode(kdf.salt))
+        val configKey: ByteArray = if (decision == "ready_for_kotlin_open_password") {
+            argon2(password!!, Base64.decode(kdf!!.salt))
         } else {
             openKey
         }
@@ -109,14 +170,36 @@ actual object ZsxCrypto {
     }
 
     private fun readInner(bytes: ByteArray): ZsxInner {
-        if (bytes.size < MAGIC.size + 1) throw ZsxTamperException()
-        if (!bytes.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) throw ZsxTamperException()
-        when (bytes[MAGIC.size]) {
-            VERSION -> Unit
-            LEGACY_VERSION -> throw ZsxLegacyException()
-            else -> throw ZsxVersionException()
+        val kotlinDecision = when {
+            bytes.size < MAGIC.size + 1 -> "reject_tamper_too_short"
+            !bytes.copyOfRange(0, MAGIC.size).contentEquals(MAGIC) ->
+                "reject_tamper_bad_magic"
+            bytes[MAGIC.size] == LEGACY_VERSION -> "reject_legacy_version"
+            bytes[MAGIC.size] != VERSION -> "reject_unsupported_version"
+            bytes.size < MAGIC.size + 1 + NONCE_LEN + 16 -> "reject_tamper_truncated"
+            else -> "ready_for_kotlin_outer_decrypt"
         }
-        if (bytes.size < MAGIC.size + 1 + NONCE_LEN + 16) throw ZsxTamperException()
+        val headHex = bytes.take(5).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        val expected = if (kotlinDecision == "ready_for_kotlin_outer_decrypt") {
+            mapOf(
+                "decision" to kotlinDecision,
+                "version" to "2",
+                "failClosed" to "1",
+            )
+        } else {
+            mapOf("decision" to kotlinDecision, "failClosed" to "1")
+        }
+        val decision = rustDecision(
+            "extra12b_zsx_header_decide",
+            "headHex=$headHex\nsizeBytes=${bytes.size}",
+            expected,
+        ) ?: kotlinDecision
+        when (decision) {
+            "reject_tamper_too_short", "reject_tamper_bad_magic",
+            "reject_tamper_truncated" -> throw ZsxTamperException()
+            "reject_legacy_version" -> throw ZsxLegacyException()
+            "reject_unsupported_version" -> throw ZsxVersionException()
+        }
         val nonceStart = MAGIC.size + 1
         val outerNonce = bytes.copyOfRange(nonceStart, nonceStart + NONCE_LEN)
         val outerCipher = bytes.copyOfRange(nonceStart + NONCE_LEN, bytes.size)

@@ -79,7 +79,63 @@ object LogBus {
         add(listOf(LogEntry(time, source, level, clean(text))))
     }
 
+    // Rust-first (3.4.55, op log_append_parse): Rust parses the
+    // legacy "L/tag: text" shape; Kotlin only logs the result,
+    // so the secret scrub in log()/clean() still runs on the
+    // text exactly as before and the raw line is never logged.
+    // Null/malformed wire, an unpaired surrogate (cannot ride
+    // UTF-8), or a character Kotlin and Rust trim differently
+    // falls back to the Kotlin regex body below, unchanged.
     fun append(line: String) {
+        if (!hasUnpairedSurrogate(line) &&
+            line.none { it in '\u001C'..'\u001F' || it == '\u0085' ||
+                it == '\u00A0' || it == '\u2007' || it == '\u202F' }
+        ) {
+            rustBrainCall("log_append_parse", line)?.let { out ->
+                // text is the last field and may itself contain
+                // newlines, so it is everything after its key.
+                val textKey = "\ntext="
+                val textAt = out.indexOf(textKey)
+                if (textAt > 0) {
+                    val fields = mutableMapOf<String, String>()
+                    var malformed = false
+                    for (fieldLine in out.substring(0, textAt).split('\n')) {
+                        val i = fieldLine.indexOf('=')
+                        if (i <= 0 ||
+                            fields.put(fieldLine.substring(0, i), fieldLine.substring(i + 1)) != null
+                        ) {
+                            malformed = true
+                            break
+                        }
+                    }
+                    val text = out.substring(textAt + textKey.length)
+                    val level = fields["level"]?.singleOrNull()
+                    val tag = fields["tag"]
+                    if (!malformed && level != null && level in "VDIWEF" && tag != null) {
+                        when {
+                            fields["matched"] == "1" &&
+                                fields.keys == setOf("matched", "level", "tag") &&
+                                tag.isNotEmpty() &&
+                                tag.none { it == ':' || it in " \t\n\u000B\u000C\r" } -> {
+                                log(sourceOfTag(tag.trimEnd(':')), level, text)
+                                return
+                            }
+                            fields["matched"] == "0" &&
+                                fields.keys == setOf("matched", "level", "tag", "source") &&
+                                level == 'I' && tag.isEmpty() &&
+                                fields["source"] == "App" && text == line -> {
+                                log(LogSource.App, 'I', line)
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        appendFallback(line)
+    }
+
+    private fun appendFallback(line: String) {
         val m = legacy.find(line.trim())
         if (m == null) {
             log(LogSource.App, 'I', line)
@@ -95,16 +151,158 @@ object LogBus {
         val cleaned = newEntries.map { it.copy(text = clean(it.text)) }
         _entries.update { prev ->
             val incoming = cleaned.sortedBy { it.time }
-            val merged = if (prev.isEmpty() || incoming.first().time >= prev.last().time) {
-                prev + incoming
+            // Rust-first (3.4.55, op log_merge_plan): consulted
+            // only when a merge or a trim is actually due, so the
+            // hot in-order append path stays crossing-free. Only
+            // index tokens and entry times cross, never log text.
+            // Null/malformed wire falls back to the Kotlin
+            // merge/trim below, unchanged.
+            val mergeDue = prev.isNotEmpty() &&
+                incoming.first().time < prev.last().time
+            val trimDue = prev.size + incoming.size > CAPACITY + SLACK
+            val planned = if (mergeDue || trimDue) {
+                logMergePlan(prev, incoming)
             } else {
-                merge(prev, incoming)
+                null
             }
-            if (merged.size > CAPACITY + SLACK) merged.subList(merged.size - CAPACITY, merged.size) else merged
+            if (planned != null) {
+                planned
+            } else {
+                val merged = if (prev.isEmpty() || incoming.first().time >= prev.last().time) {
+                    prev + incoming
+                } else {
+                    merge(prev, incoming)
+                }
+                if (merged.size > CAPACITY + SLACK) {
+                    merged.subList(merged.size - trimDrop(prev.size, incoming.size, merged.size), merged.size)
+                } else {
+                    merged
+                }
+            }
         }
     }
 
+    private fun logMergePlan(prev: List<LogEntry>, incoming: List<LogEntry>): List<LogEntry>? {
+        val input = buildString {
+            prev.forEachIndexed { index, entry ->
+                appendLine("p$index|${entry.time}")
+            }
+            appendLine("---")
+            incoming.forEachIndexed { index, entry ->
+                appendLine("i$index|${entry.time}")
+            }
+        }
+        val out = rustBrainCall("log_merge_plan", input) ?: return null
+        val fields = mutableMapOf<String, String>()
+        for (line in out.split('\n')) {
+            val i = line.indexOf('=')
+            if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                return null
+            }
+        }
+        if (fields.keys != setOf("ids", "changed") || fields["changed"] != "1") {
+            return null
+        }
+        val total = prev.size + incoming.size
+        val expectedSize = if (total > CAPACITY + SLACK) CAPACITY else total
+        val tokens = fields.getValue("ids")
+            .takeIf { it.isNotEmpty() }?.split(',').orEmpty()
+        if (tokens.size != expectedSize) return null
+        val seen = HashSet<String>(tokens.size)
+        val merged = ArrayList<LogEntry>(tokens.size)
+        for (token in tokens) {
+            if (!seen.add(token)) return null
+            val index = token.drop(1).toIntOrNull() ?: return null
+            val entry = when {
+                token.startsWith("p") -> prev.getOrNull(index)
+                token.startsWith("i") -> incoming.getOrNull(index)
+                else -> null
+            } ?: return null
+            // The plan must stay time-sorted, as the Kotlin merge is.
+            if (merged.isNotEmpty() && entry.time < merged.last().time) return null
+            merged += entry
+        }
+        return merged
+    }
+
+    // Rust-first (3.4.54, ops x20_log_rotation +
+    // extra12_diagnostics_missing): capacity/rotation metadata
+    // only, consulted only when a trim is actually due so the hot
+    // append path stays one crossing. Null or malformed wire from
+    // either op falls back to the Kotlin trim (to CAPACITY).
+    private fun trimDrop(prevSize: Int, incomingSize: Int, mergedSize: Int): Int {
+        val fallback = mergedSize - CAPACITY
+        val rotation = rustBrainCall(
+            "x20_log_rotation",
+            "count=$prevSize\nappend_n=$incomingSize\ncapacity=$CAPACITY\nmax_bytes=0",
+        )?.let { out ->
+            val map = out.lineSequence().mapNotNull { line ->
+                val i = line.indexOf('=')
+                if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+            }.toMap()
+            val drop = map["drop_n"]?.toIntOrNull()
+            val kept = map["new_count"]?.toIntOrNull()
+            if (drop != null && kept != null && map["rotate"] == "0" &&
+                drop == fallback && kept == CAPACITY
+            ) {
+                drop
+            } else {
+                null
+            }
+        } ?: return fallback
+        val capacity = rustBrainCall(
+            "extra12_diagnostics_missing",
+            "mode=capacity\nprev=$prevSize\nincoming=$incomingSize",
+        )?.let { out ->
+            val map = out.lineSequence().mapNotNull { line ->
+                val i = line.indexOf('=')
+                if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+            }.toMap()
+            val kept = map["kept"]?.toIntOrNull()
+            val dropped = map["dropped"]?.toIntOrNull()
+            if (kept == CAPACITY && dropped == fallback) dropped else null
+        } ?: return fallback
+        return minOf(rotation, capacity)
+    }
+
     private fun merge(a: List<LogEntry>, b: List<LogEntry>): List<LogEntry> {
+        // Rust-first (3.4.54, op extra12_diagnostics_missing):
+        // merge order from entry times only; text never crosses.
+        // Null or malformed wire falls back to the Kotlin merge.
+        rustBrainCall(
+            "extra12_diagnostics_missing",
+            "mode=merge\na=${a.joinToString(",") { it.time.toString() }}" +
+                "\nb=${b.joinToString(",") { it.time.toString() }}",
+        )?.let { out ->
+            val order = out.lineSequence()
+                .firstOrNull { it.startsWith("order=") }
+                ?.removePrefix("order=")
+                ?.split(',')
+                ?.filter { it.isNotEmpty() }
+            if (order != null && order.size == a.size + b.size) {
+                val seen = HashSet<String>(order.size)
+                val merged = ArrayList<LogEntry>(order.size)
+                var valid = true
+                for (token in order) {
+                    val index = token.drop(1).toIntOrNull()
+                    val entry = when {
+                        index == null || !seen.add(token) -> null
+                        token.startsWith("a") -> a.getOrNull(index)
+                        token.startsWith("b") -> b.getOrNull(index)
+                        else -> null
+                    }
+                    if (entry == null) {
+                        valid = false
+                        break
+                    }
+                    merged += entry
+                }
+                // Order must stay time-sorted, as the Kotlin merge is.
+                if (valid && merged.zipWithNext().all { (x, y) -> x.time <= y.time }) {
+                    return merged
+                }
+            }
+        }
         val out = ArrayList<LogEntry>(a.size + b.size)
         var i = 0
         var j = 0
@@ -305,19 +503,20 @@ object LogBus {
         _entries.value = emptyList()
     }
 
-    fun render(entry: LogEntry): String = "${clock(entry.time)} ${entry.level}/${entry.source.name}: ${entry.text}"
+    // Rust-first (3.4.53, ops log_render/log_clock); Kotlin only
+    // supplies the platform timezone offset. Null brain shows a
+    // neutral clock, never a second implementation.
+    fun render(entry: LogEntry): String =
+        rustBrainCall(
+            "log_render",
+            "timeMs=${entry.time}\ntzOffsetMs=${java.util.TimeZone.getDefault().getOffset(entry.time)}\nlevel=${entry.level}\nsource=${entry.source.name}\n\n${entry.text}",
+        ) ?: "00:00:00.000 ${entry.level}/${entry.source.name}: ${entry.text}"
 
-    fun clock(time: Long): String {
-        val local = time + java.util.TimeZone.getDefault().getOffset(time)
-        val day = ((local % 86_400_000L) + 86_400_000L) % 86_400_000L
-        val h = day / 3_600_000L
-        val m = day / 60_000L % 60
-        val s = day / 1_000L % 60
-        val ms = day % 1_000L
-        return "${pad(h)}:${pad(m)}:${pad(s)}.${ms.toString().padStart(3, '0')}"
-    }
-
-    private fun pad(v: Long): String = v.toString().padStart(2, '0')
+    fun clock(time: Long): String =
+        rustBrainCall(
+            "log_clock",
+            "timeMs=$time\ntzOffsetMs=${java.util.TimeZone.getDefault().getOffset(time)}",
+        ) ?: "00:00:00.000"
 
     fun snapshot(): String = _entries.value.joinToString("\n") { render(it) }
 

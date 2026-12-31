@@ -134,7 +134,7 @@ pub fn migration15_stage_gate(input: &str) -> String {
 // in Kotlin; Rust receives only their boolean/string observations.
 
 pub const EXPECTED_CERT_SHA256: &str =
-    "8811363b29975bd3ddb4591e2428d4c422d2c225db2a1798974337409ca2b94d";
+    "12e2ae4d3afc7cb4db753305a1b459fe13424170be5c45f508551f164d79d925";
 pub const PLAY_CERT_SHA256: &str =
     "4a54234609158a2cbb07b30f024751c236dbcf55242aed7b0fd1cd3a7d0d98ec";
 
@@ -251,7 +251,9 @@ pub fn private_dns_gate(input: &str) -> String {
         && active
         && match &host {
             Some(h) => ack != h.as_str(),
-            None => false,
+            // Automatic Private DNS has no hostname to acknowledge;
+            // Rust-first gate blocks it fail-closed (3.4.52).
+            None => true,
         };
     kv(&[
         ("active", s(b(active))),

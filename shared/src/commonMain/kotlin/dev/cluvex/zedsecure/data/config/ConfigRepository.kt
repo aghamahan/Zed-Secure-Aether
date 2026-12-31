@@ -120,7 +120,39 @@ class ConfigRepository(private val store: KeyValueStore) {
         require(trimmed.isNotEmpty()) { "empty" }
 
         val sshLines = trimmed.lines().map { it.trim() }.filter { SshLink.isSshLink(it) }
-        if (sshLines.isNotEmpty()) {
+        // Rust-first (3.4.56, op m15_classify_import): the import
+        // text is a secret and never crosses; Kotlin decides the
+        // route with the existing predicates (in the existing
+        // order, OVPN before WireGuard/Clash) and only a synthetic
+        // text for that route rides the wire. Null brain,
+        // malformed wire, or a route disagreeing with Kotlin
+        // falls back to the Kotlin route, so no import form can
+        // be rerouted by a bad reply.
+        var decodedBody: String? = null
+        val kotlinRoute = when {
+            sshLines.isNotEmpty() -> "ssh_lines"
+            ZedLink.isZedLink(trimmed) -> "zed_link"
+            SniSpoofLink.isSniSpoofLink(trimmed) -> "snispoof_link"
+            SsdLink.isSsdLink(trimmed) -> "ssd_subscription"
+            AmneziaLink.isAmneziaLink(trimmed) || AmneziaLink.isAmneziaJson(trimmed) ||
+                AmneziaLink.isAmneziaBlob(trimmed) -> "amnezia"
+            OvpnConfig.looksLikeOvpn(trimmed) -> "links_or_ovpn_candidate"
+            ConfigParser.looksLikeWireguardConf(trimmed) -> "wireguard_conf"
+            ClashYaml.looksLike(trimmed) -> "clash_yaml"
+            else -> {
+                decodedBody = runCatching { ConfigParser.decodeBase64Utf8(trimmed) }
+                    .getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                when {
+                    trimmed.startsWith('{') || trimmed.startsWith('[') -> "json_body"
+                    trimmed.length >= 8 && decodedBody != null && trimmed.all {
+                        it.isLetterOrDigit() && it.code < 128 || it in "-_+/="
+                    } -> "base64_body"
+                    else -> "links_or_ovpn_candidate"
+                }
+            }
+        }
+        val route = classifyImportRoute(kotlinRoute)
+        if (route == "ssh_lines") {
             var added = 0
             sshLines.forEach { line ->
                 SshLink.parse(line)?.let { (nm, prof) -> addSsh(prof, nm); added++ }
@@ -129,24 +161,22 @@ class ConfigRepository(private val store: KeyValueStore) {
             throw IllegalArgumentException("no usable ssh:// config found")
         }
 
-        if (ZedLink.isZedLink(trimmed)) return@runCatching importZedLink(trimmed)
+        if (route == "zed_link") return@runCatching importZedLink(trimmed)
 
-        if (SniSpoofLink.isSniSpoofLink(trimmed)) {
+        if (route == "snispoof_link") {
             val (nm, prof) = SniSpoofLink.parse(trimmed)
                 ?: throw IllegalArgumentException("invalid snispoof:// link")
             addSniSpoof(prof, nm)
             return@runCatching 1
         }
 
-        if (SsdLink.isSsdLink(trimmed)) {
+        if (route == "ssd_subscription") {
             val links = SsdLink.parse(trimmed)
             require(links.isNotEmpty()) { "no servers in this ssd:// subscription" }
             return@runCatching importText(links.joinToString("\n"), subscriptionId).getOrThrow()
         }
 
-        if (AmneziaLink.isAmneziaLink(trimmed) || AmneziaLink.isAmneziaJson(trimmed) ||
-            AmneziaLink.isAmneziaBlob(trimmed)
-        ) {
+        if (route == "amnezia") {
             when (val payload = AmneziaLink.parse(trimmed)) {
                 is AmneziaLink.Payload.Configs -> {
                     var added = 0
@@ -182,30 +212,60 @@ class ConfigRepository(private val store: KeyValueStore) {
             }
         }
 
-        if (OvpnConfig.looksLikeOvpn(trimmed)) {
+        if (route == "links_or_ovpn_candidate" && OvpnConfig.looksLikeOvpn(trimmed)) {
             addOvpn(trimmed, subscriptionId = subscriptionId).getOrThrow()
             return@runCatching 1
         }
 
-        if (ConfigParser.looksLikeWireguardConf(trimmed)) {
+        if (route == "wireguard_conf") {
             val link = ShareLink.build(ConfigParser.parseWireguardConf(trimmed))
             return@runCatching importText(link, subscriptionId).getOrThrow()
         }
 
-        if (ClashYaml.looksLike(trimmed)) {
+        if (route == "clash_yaml") {
             val items = ClashYaml.parse(trimmed)
             if (items.isEmpty()) throw IllegalArgumentException("no supported proxies in this Clash config")
             return@runCatching importClash(items, subscriptionId)
         }
 
-        val bodies = buildList {
-            runCatching { ConfigParser.decodeBase64Utf8(trimmed) }
-                .getOrNull()
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { add(it) }
+        // Rust-first (3.4.56, op m15_import_bodies): decoded body
+        // first, then the trimmed text, de-duplicated. Both are
+        // secrets and never cross; only placeholder tokens for
+        // presence/equality ride the wire, and the Rust plan is
+        // mapped back to the real bodies in Kotlin. Null brain,
+        // malformed wire, or a plan disagreeing with the Kotlin
+        // bodies/order falls back to Kotlin.
+        val kotlinBodies = buildList {
+            decodedBody?.let { add(it) }
             add(trimmed)
         }.distinct()
+        val decodedToken = when {
+            decodedBody == null -> ""
+            decodedBody == trimmed -> "T"
+            else -> "D"
+        }
+        val bodies = rustBrainCall(
+            "m15_import_bodies",
+            "trimmed=T\ndecoded=$decodedToken",
+        )?.let { out ->
+            val fields = brainKv(out)
+            val count = fields["count"]?.toIntOrNull()
+            if (out.split('\n').size != fields.size || count == null ||
+                fields["order"] != "singbox_json,custom_json,links" ||
+                fields.keys != (setOf("count", "order") + (0 until count).map { "body$it" })
+            ) {
+                null
+            } else {
+                (0 until count).map { index ->
+                    when (fields["body$index"]) {
+                        "T" -> trimmed
+                        "D" -> decodedBody
+                        else -> null
+                    }
+                }.takeIf { mapped -> mapped.none { it == null } && mapped == kotlinBodies }
+                    ?.filterNotNull()
+            }
+        } ?: kotlinBodies
 
         bodies.forEach { body ->
 
@@ -243,14 +303,77 @@ class ConfigRepository(private val store: KeyValueStore) {
 
         lastImportDuplicates = duplicates
 
-        _profiles.value =
-            if (subscriptionId.isBlank()) fresh + current else current + fresh
+        val (freshFirst, adoptActive) = importPlacement(subscriptionId)
+        _profiles.value = if (freshFirst) fresh + current else current + fresh
         persistProfiles()
-        if (_activeId.value == null) setActive(_profiles.value.firstOrNull()?.id)
+        if (adoptActive) setActive(_profiles.value.firstOrNull()?.id)
         fresh.size
     }
 
     private var lastImportDuplicates: Int = 0
+
+    private fun brainKv(out: String): Map<String, String> =
+        out.lineSequence().mapNotNull { line ->
+            val i = line.indexOf('=')
+            if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+        }.toMap()
+
+    // m15_classify_import helper (see importText): synthetic text
+    // per Kotlin route; the real import text never crosses.
+    private fun classifyImportRoute(kotlinRoute: String): String {
+        val synthetic = when (kotlinRoute) {
+            "ssh_lines" -> "ssh://x"
+            "zed_link" -> "zedsecure://x"
+            "snispoof_link" -> "snispoof://x"
+            "ssd_subscription" -> "ssd://x"
+            "amnezia" -> "vpn://x"
+            "wireguard_conf" -> "[Interface]\n[Peer]"
+            "clash_yaml" -> "proxies:\n"
+            "json_body" -> "{}"
+            "base64_body" -> "aGVsbG8gd29ybGQh"
+            else -> "vless://x"
+        }
+        val out = rustBrainCall("m15_classify_import", synthetic) ?: return kotlinRoute
+        val fields = brainKv(out)
+        if (out.split('\n').size != fields.size || fields.keys != setOf("route")) {
+            return kotlinRoute
+        }
+        return fields.getValue("route").takeIf { it == kotlinRoute } ?: kotlinRoute
+    }
+
+    // Rust-first (3.4.54, op m15_import_placement): manual imports
+    // prepend, feed imports append, active adopts only if unset.
+    // Null/malformed brain reply, wire-breaking ids, or a decision
+    // disagreeing with the Kotlin conditions falls back to Kotlin.
+    private fun importPlacement(subscriptionId: String): Pair<Boolean, Boolean> {
+        val kotlin = subscriptionId.isBlank() to (_activeId.value == null)
+        val activeId = _activeId.value.orEmpty()
+        if (subscriptionId.any { it == '\n' || it == '\r' } ||
+            activeId.any { it == '\n' || it == '\r' }
+        ) {
+            return kotlin
+        }
+        val out = rustBrainCall(
+            "m15_import_placement",
+            "subscriptionId=$subscriptionId\nactiveId=$activeId",
+        ) ?: return kotlin
+        val fields = brainKv(out)
+        val freshFirst = when (fields["placement"]) {
+            "fresh_before_current" -> true
+            "current_before_fresh" -> false
+            else -> return kotlin
+        }
+        val adoptActive = when (fields["adoptActiveIfUnset"]) {
+            "1" -> true
+            "0" -> false
+            else -> return kotlin
+        }
+        return if (freshFirst == kotlin.first && adoptActive == kotlin.second) {
+            freshFirst to adoptActive
+        } else {
+            kotlin
+        }
+    }
 
     private fun presetFor(subscriptionId: String): SubscriptionPreset? = subscriptionId.takeIf { it.isNotBlank() }
         ?.let { id -> _subscriptions.value.firstOrNull { it.id == (rustBrainCall("m15_preset_subscription_id", id) ?: id) }?.preset }
@@ -289,9 +412,10 @@ class ConfigRepository(private val store: KeyValueStore) {
             if (duplicates > 0) return 0
             throw IllegalArgumentException("no supported proxies in this Clash config")
         }
-        _profiles.value = if (subscriptionId.isBlank()) fresh + current else current + fresh
+        val (freshFirst, adoptActive) = importPlacement(subscriptionId)
+        _profiles.value = if (freshFirst) fresh + current else current + fresh
         persistProfiles()
-        if (_activeId.value == null) setActive(_profiles.value.firstOrNull()?.id)
+        if (adoptActive) setActive(_profiles.value.firstOrNull()?.id)
         return fresh.size
     }
 
@@ -320,9 +444,10 @@ class ConfigRepository(private val store: KeyValueStore) {
             if (duplicate) duplicates++ else fresh += profile
         }
         lastImportDuplicates = duplicates
-        _profiles.value = if (subscriptionId.isBlank()) fresh + current else current + fresh
+        val (freshFirst, adoptActive) = importPlacement(subscriptionId)
+        _profiles.value = if (freshFirst) fresh + current else current + fresh
         persistProfiles()
-        if (_activeId.value == null) setActive(_profiles.value.firstOrNull()?.id)
+        if (adoptActive) setActive(_profiles.value.firstOrNull()?.id)
         return fresh.size
     }
 
@@ -344,10 +469,11 @@ class ConfigRepository(private val store: KeyValueStore) {
             name = name,
         )
         profile.toXrayConfigJson()
+        val (freshFirst, adoptActive) = importPlacement(subscriptionId)
         _profiles.value =
-            if (subscriptionId.isBlank()) listOf(profile) + _profiles.value else _profiles.value + profile
+            if (freshFirst) listOf(profile) + _profiles.value else _profiles.value + profile
         persistProfiles()
-        if (_activeId.value == null) setActive(profile.id)
+        if (adoptActive) setActive(profile.id)
         profile
     }
 
@@ -360,9 +486,10 @@ class ConfigRepository(private val store: KeyValueStore) {
             name = name,
             subscriptionId = subscriptionId,
         )
-        _profiles.value = if (subscriptionId.isBlank()) listOf(profile) + _profiles.value else _profiles.value + profile
+        val (freshFirst, adoptActive) = importPlacement(subscriptionId)
+        _profiles.value = if (freshFirst) listOf(profile) + _profiles.value else _profiles.value + profile
         persistProfiles()
-        if (_activeId.value == null) setActive(profile.id)
+        if (adoptActive) setActive(profile.id)
         profile
     }
 
@@ -422,11 +549,12 @@ class ConfigRepository(private val store: KeyValueStore) {
 
         profile.toXrayConfigJson()
 
+        val (freshFirst, adoptActive) = importPlacement(subscriptionId)
         _profiles.value =
-            if (subscriptionId.isBlank()) listOf(profile) + _profiles.value
+            if (freshFirst) listOf(profile) + _profiles.value
             else _profiles.value + profile
         persistProfiles()
-        if (_activeId.value == null) setActive(profile.id)
+        if (adoptActive) setActive(profile.id)
         profile
     }
 
@@ -1008,8 +1136,29 @@ class ConfigRepository(private val store: KeyValueStore) {
         }
     }
 
-    private fun fastestOf(members: List<VpnProfile>): String? =
-        members.filter { (it.lastPingMs ?: -1) > 0 }.minByOrNull { it.lastPingMs!! }?.id
+    private fun fastestOf(members: List<VpnProfile>): String? {
+        val kotlin = members.filter { (it.lastPingMs ?: -1) > 0 }
+            .minByOrNull { it.lastPingMs!! }?.id
+        // Rust-first (3.4.56, op autoselect_best): index tags and
+        // ping numbers only, never profile text or secrets. A
+        // tested member is alive with score=delay=ping, an
+        // untested/failed one is dead; zero-padded tags make the
+        // Rust tie-break match Kotlin's first-minimum. Null
+        // brain, an oversized group, or a pick disagreeing with
+        // Kotlin (including no tested member) falls back to
+        // Kotlin.
+        if (members.isEmpty() || members.size > 999_999) return kotlin
+        val input = members.mapIndexed { index, profile ->
+            val ping = profile.lastPingMs ?: -1
+            val tag = index.toString().padStart(6, '0')
+            if (ping > 0) "$tag|alive|$ping|$ping|0" else "$tag|dead|-1|-1|0"
+        }.joinToString("\n")
+        val rustIndex = rustBrainCall("autoselect_best", input)
+            ?.takeIf { it.length == 6 }?.toIntOrNull()
+            ?.takeIf { it in members.indices }
+        val rust = rustIndex?.let { members[it].id }
+        return if (rust != null && rust == kotlin) rust else kotlin
+    }
 
     fun resolveRuleGroups(
         rulesets: List<dev.cluvex.zedsecure.domain.model.RulesetItem>,
@@ -1113,8 +1262,43 @@ class ConfigRepository(private val store: KeyValueStore) {
         val current = _profiles.value
         val shownSet = shownIdsInNewOrder.toSet()
         val byId = current.associateBy { it.id }
-        val newShown = shownIdsInNewOrder.mapNotNull { byId[it] }.iterator()
-        _profiles.value = current.map { if (it.id in shownSet && newShown.hasNext()) newShown.next() else it }
+        val kotlinOrder = run {
+            val newShown = shownIdsInNewOrder.mapNotNull { byId[it] }.iterator()
+            current.map { if (it.id in shownSet && newShown.hasNext()) newShown.next() else it }
+        }
+        // Rust-first (3.4.54, op m15_reorder): shown ids take the
+        // shown slots, hidden rows keep their places. Null brain,
+        // wire-breaking ids, or a reply that is not exactly that
+        // permutation of the current ids falls back to Kotlin.
+        val rustOrder = if ((current.map { it.id } + shownIdsInNewOrder)
+                .any { id -> id.any { it == '\t' || it == '\n' || it == '\r' } }
+        ) {
+            null
+        } else {
+            val input = buildString {
+                current.forEach { append("profile=").append(it.id).append('\n') }
+                shownIdsInNewOrder.forEach { append("shown=").append(it).append('\n') }
+            }
+            rustBrainCall("m15_reorder", input)?.let { out ->
+                val ids = out.lineSequence()
+                    .filter { it.startsWith("id=") }
+                    .map { it.substring(3) }
+                    .toList()
+                val shownInOrder = shownIdsInNewOrder.filter { it in byId }
+                var shownIndex = 0
+                val valid = ids.size == current.size &&
+                    ids.sorted() == current.map { it.id }.sorted() &&
+                    current.indices.all { i ->
+                        if (current[i].id in shownSet) {
+                            shownIndex < shownInOrder.size && ids[i] == shownInOrder[shownIndex++]
+                        } else {
+                            ids[i] == current[i].id
+                        }
+                    } && shownIndex == shownInOrder.size
+                if (valid) ids.mapNotNull { byId[it] }.takeIf { it.size == current.size } else null
+            }
+        }
+        _profiles.value = rustOrder ?: kotlinOrder
         persistProfiles()
     }
 
@@ -1171,34 +1355,108 @@ class ConfigRepository(private val store: KeyValueStore) {
         persistProfiles()
     }
 
-    // Rust-first (3.4.36, op m15_remove_duplicates): Rust picks
-    // the keepers; Kotlin sends index ids and base64 identity keys
-    // (framing-safe) and applies the plan. Null brain removes
-    // nothing.
+    // Rust-first (3.4.56, op x20_import_dedup): locked profiles
+    // are always kept and never claim an identity; otherwise the
+    // first wins, except the active profile displaces an earlier
+    // keeper. Index ids and synthetic identity tokens only: the
+    // identity key itself (which can carry credentials) never
+    // crosses, only its equality class. Null brain, malformed
+    // wire, or a kept list disagreeing with the Kotlin keeper
+    // rule falls back to the previous m15_remove_duplicates
+    // plan, and then to the Kotlin rule itself.
     fun removeDuplicates(): Int {
         val list = _profiles.value
         val activeIndex = list.indexOfFirst { it.id == _activeId.value }
-        val input = buildString {
-            append("activeId=").append(activeIndex)
+        val identities = list.map { ServerIdentity.of(it) }
+        val kotlinKeep = run {
+            val keeper = HashMap<String, Int>()
             list.forEachIndexed { index, profile ->
-                val key = ServerIdentity.of(profile) ?: "id:${profile.id}"
-                append("\nprofile=").append(index).append('\t')
-                    .append(kotlin.io.encoding.Base64.encode(key.encodeToByteArray()))
-                    .append('\t').append(if (profile.isLocked) 1 else 0)
+                if (profile.isLocked) return@forEachIndexed
+                val key = identities[index] ?: "id:${profile.id}"
+                val held = keeper[key]
+                if (held == null || (index == activeIndex && held != activeIndex)) {
+                    keeper[key] = index
+                }
+            }
+            list.indices.filter { index ->
+                list[index].isLocked ||
+                    keeper[identities[index] ?: "id:${list[index].id}"] == index
             }
         }
-        val out = rustBrainCall("m15_remove_duplicates", input) ?: return 0
-        val keep = HashSet<Int>()
-        var removed = 0
-        for (line in out.split('\n')) {
-            val i = line.indexOf('=')
-            if (i <= 0) continue
-            when (line.substring(0, i)) {
-                "keep" -> line.substring(i + 1).toIntOrNull()?.let { keep.add(it) }
-                "removed" -> removed = line.substring(i + 1).toIntOrNull() ?: 0
+        val tokens = HashMap<String, String>()
+        val dedupInput = buildString {
+            append("active=").append(if (activeIndex >= 0) activeIndex.toString() else "")
+            append("\n---")
+            list.forEachIndexed { index, profile ->
+                val identity = identities[index]
+                val token = if (identity == null) {
+                    ""
+                } else {
+                    tokens.getOrPut(identity) { "k${tokens.size}" }
+                }
+                append("\n").append(index).append('|').append(token)
+                    .append('|').append(if (profile.isLocked) 1 else 0)
             }
         }
-        if (keep.size + removed != list.size) return 0
+        val dedupKeep = rustBrainCall("x20_import_dedup", dedupInput)?.let { out ->
+            val fields = brainKv(out)
+            if (out.split('\n').size != fields.size ||
+                fields.keys != setOf("kept", "removed")
+            ) {
+                null
+            } else {
+                val kept = fields.getValue("kept")
+                    .takeIf { it.isNotEmpty() }?.split(',')
+                    ?.map { it.toIntOrNull() ?: return@let null }
+                    ?: emptyList()
+                val removed = fields["removed"]?.toIntOrNull()
+                if (removed != list.size - kotlinKeep.size || kept != kotlinKeep) {
+                    null
+                } else {
+                    kept
+                }
+            }
+        }
+        val keep: Set<Int>
+        val removed: Int
+        if (dedupKeep != null) {
+            keep = dedupKeep.toSet()
+            removed = list.size - dedupKeep.size
+        } else {
+            // Previous plan (3.4.36, op m15_remove_duplicates):
+            // index ids and base64 identity keys, as before.
+            val input = buildString {
+                append("activeId=").append(activeIndex)
+                list.forEachIndexed { index, profile ->
+                    val key = identities[index] ?: "id:${profile.id}"
+                    append("\nprofile=").append(index).append('\t')
+                        .append(kotlin.io.encoding.Base64.encode(key.encodeToByteArray()))
+                        .append('\t').append(if (profile.isLocked) 1 else 0)
+                }
+            }
+            val out = rustBrainCall("m15_remove_duplicates", input)
+            val planKeep = HashSet<Int>()
+            var planRemoved = 0
+            if (out != null) {
+                for (line in out.split('\n')) {
+                    val i = line.indexOf('=')
+                    if (i <= 0) continue
+                    when (line.substring(0, i)) {
+                        "keep" -> line.substring(i + 1).toIntOrNull()?.let { planKeep.add(it) }
+                        "removed" -> planRemoved = line.substring(i + 1).toIntOrNull() ?: 0
+                    }
+                }
+            }
+            if (out != null && planKeep.size + planRemoved == list.size &&
+                planKeep == kotlinKeep.toSet()
+            ) {
+                keep = planKeep
+                removed = planRemoved
+            } else {
+                keep = kotlinKeep.toSet()
+                removed = list.size - kotlinKeep.size
+            }
+        }
         val kept = list.filterIndexed { index, _ -> index in keep }
         if (removed > 0) {
             _profiles.value = kept
@@ -1224,22 +1482,91 @@ class ConfigRepository(private val store: KeyValueStore) {
     fun invalidCount(): Int = _profiles.value.count { !keepAsValid(it) }
 
     private fun keepAsValid(profile: VpnProfile): Boolean {
-        if (profile.isLocked || profile.isManagedTunnel || profile.isProxyChain) return true
-
-        if (!profile.isCustom && !profile.isSingBoxConfig &&
+        val locked = profile.isLocked || profile.isManagedTunnel || profile.isProxyChain
+        val plainInvalid = !profile.isCustom && !profile.isSingBoxConfig &&
             (profile.address.isBlank() || profile.address == "-" || profile.port <= 0)
-        ) {
-            return false
+        val deadPing = profile.lastPingMs?.let { it < 0 } ?: false
+        val configBuilds = if (!locked && !plainInvalid && !deadPing) {
+            runCatching { profile.toXrayConfigJson() }.isSuccess
+        } else {
+            false
         }
-
-        profile.lastPingMs?.let { if (it < 0) return false }
-        return runCatching { profile.toXrayConfigJson() }.isSuccess
+        val kotlin = when {
+            locked -> true
+            plainInvalid -> false
+            deadPing -> false
+            else -> configBuilds
+        }
+        // Rust-first (3.4.55, op m15_keep_as_valid); the address
+        // crosses as a blank/"-"/present marker, never the server
+        // address itself. Null/malformed wire, or a reply
+        // disagreeing with Kotlin, falls back to Kotlin.
+        fun flag(value: Boolean) = if (value) 1 else 0
+        val addressMarker = when {
+            profile.address.isBlank() -> ""
+            profile.address == "-" -> "-"
+            else -> "x"
+        }
+        val out = rustBrainCall(
+            "m15_keep_as_valid",
+            "isLocked=${flag(profile.isLocked)}\n" +
+                "isManagedTunnel=${flag(profile.isManagedTunnel)}\n" +
+                "isProxyChain=${flag(profile.isProxyChain)}\n" +
+                "isCustom=${flag(profile.isCustom)}\n" +
+                "isSingBoxConfig=${flag(profile.isSingBoxConfig)}\n" +
+                "address=$addressMarker\n" +
+                "port=${profile.port}\n" +
+                "lastPingMs=${profile.lastPingMs ?: ""}\n" +
+                "configBuilds=${flag(configBuilds)}",
+        ) ?: return kotlin
+        val fields = brainKv(out)
+        if (out.split('\n').size != fields.size || fields.keys != setOf("keep")) return kotlin
+        val keep = when (fields.getValue("keep")) {
+            "1" -> true
+            "0" -> false
+            else -> return kotlin
+        }
+        return if (keep == kotlin) keep else kotlin
     }
 
     // Rust-first (3.4.36, op m15_sort_by_test_results): Rust
     // decides the order (index ids); null brain keeps the order.
     fun sortByTestResults() {
         val list = _profiles.value
+        // Rust-first (3.4.55, op x20_config_search): sort=ping with
+        // an empty query is exactly this ordering (unlocked first,
+        // tested ping ascending, untested/0 last, stable). Index
+        // ids only; name/proto stay empty so no profile text or
+        // secret crosses the wire. Null/malformed wire, an
+        // out-of-range ping, or a reply that is not a permutation
+        // of the indices falls back to the previous path below.
+        val searchRows = list.mapIndexed { index, profile ->
+            "$index|||${profile.lastPingMs ?: -1}|1|${if (profile.isLocked) 1 else 0}"
+        }.joinToString("\n")
+        val searchOrder = rustBrainCall(
+            "x20_config_search",
+            "query=\nproto=\nenabled_only=0\nsort=ping\n---\n$searchRows",
+        )?.let { out ->
+            val fields = out.lineSequence().mapNotNull { line ->
+                val i = line.indexOf('=')
+                if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+            }.toMap()
+            val ids = fields["ids"]?.takeIf { it.isNotEmpty() }
+                ?.split(',')?.map { it.toIntOrNull() ?: return@let null }
+                ?: if (list.isEmpty()) emptyList() else return@let null
+            if (fields["count"]?.toIntOrNull() != list.size ||
+                ids.size != list.size || ids.toSet() != list.indices.toSet()
+            ) {
+                null
+            } else {
+                ids
+            }
+        }
+        if (searchOrder != null) {
+            _profiles.value = searchOrder.map { list[it] }
+            persistProfiles()
+            return
+        }
         val input = list.mapIndexed { index, profile ->
             "profile=$index\t${if (profile.isLocked) 1 else 0}\t${profile.lastPingMs ?: ""}"
         }.joinToString("\n")
@@ -1338,19 +1665,56 @@ class ConfigRepository(private val store: KeyValueStore) {
         var added = 0
         var duplicates = 0
         var skipped = 0
+        // Rust-first (3.4.55, op m15_archive_import_plan); entry
+        // indices and kind flags only, never entry names or config
+        // text (secrets). Null/malformed wire, or a plan
+        // disagreeing with the Kotlin order, falls back to Kotlin.
+        val looksWireguard = entries.map { entry ->
+            !entry.isOvpn && ConfigParser.looksLikeWireguardConf(entry.text)
+        }
+        val looksOvpn = entries.mapIndexed { index, entry ->
+            !looksWireguard[index] && !entry.isOvpn && OvpnConfig.looksLikeOvpn(entry.text)
+        }
+        val kotlinSteps = buildList {
+            entries.indices.reversed().forEach { index ->
+                if (!looksWireguard[index]) {
+                    add("step=${if (entries[index].isOvpn || looksOvpn[index]) "ovpn" else "import_text"}\t$index")
+                }
+            }
+            val wireguardIndices = entries.indices.filter { looksWireguard[it] }
+            if (wireguardIndices.isNotEmpty()) {
+                add("step=wireguard_batch\t${wireguardIndices.joinToString(",")}")
+            }
+            if (isEmpty()) add("step=none")
+        }
+        val rustSteps = rustBrainCall(
+            "m15_archive_import_plan",
+            entries.indices.joinToString("\n") { index ->
+                "entry=$index\t${if (entries[index].isOvpn) 1 else 0}" +
+                    "\t${if (looksWireguard[index]) 1 else 0}\t${if (looksOvpn[index]) 1 else 0}"
+            },
+        )?.split('\n')
+        val steps = rustSteps?.takeIf { it == kotlinSteps } ?: kotlinSteps
         val wireguard = ArrayList<String>()
-        val others = ArrayList<ConfigArchive.Entry>()
-        entries.forEach { entry ->
-            if (!entry.isOvpn && ConfigParser.looksLikeWireguardConf(entry.text)) {
+        entries.forEachIndexed { index, entry ->
+            if (looksWireguard[index]) {
                 val name = ConfigParser.wireguardConfName(entry.text).ifBlank { entry.baseName }
                 runCatching { ShareLink.build(ConfigParser.parseWireguardConf(entry.text, remark = name)) }
                     .onSuccess { wireguard += it }
                     .onFailure { skipped++ }
-            } else {
-                others += entry
             }
         }
-        others.asReversed().forEach { entry ->
+        steps.mapNotNull { step ->
+            val fields = step.removePrefix("step=").takeIf { it != step }?.split('\t')
+            val index = fields?.getOrNull(1)?.toIntOrNull()
+            if (fields?.size == 2 && fields[0] in setOf("ovpn", "import_text") &&
+                index != null && index in entries.indices
+            ) {
+                entries[index]
+            } else {
+                null
+            }
+        }.forEach { entry ->
             val text = entry.text
             lastImportDuplicates = 0
             val outcome = runCatching {
@@ -1418,15 +1782,67 @@ class ConfigRepository(private val store: KeyValueStore) {
         if (persist) persistProfiles()
     }
 
+    // Rust-first (3.4.55, op m15_import_pasted); the pasted text
+    // is the payload the existing subscription-url ops already
+    // receive in-process and is never logged. Null/malformed
+    // wire, or a route/url/keep flag disagreeing with Kotlin,
+    // falls back to the Kotlin route.
+    private fun importPastedDecision(
+        text: String,
+        importCount: Int,
+        importDuplicates: Int,
+    ): Map<String, String>? {
+        val out = rustBrainCall(
+            "m15_import_pasted",
+            "$importCount,$importDuplicates\n$text",
+        ) ?: return null
+        val fields = brainKv(out)
+        if (out.split('\n').size != fields.size) return null
+        return when (fields["route"]) {
+            "import_text_result" -> fields.takeIf { it.keys == setOf("route") }
+            "subscription_url" -> fields.takeIf {
+                it.keys == setOf("route", "url", "keepIfUnreachable") &&
+                    it.getValue("url").isNotEmpty() &&
+                    it.getValue("keepIfUnreachable") in setOf("0", "1")
+            }
+            else -> null
+        }
+    }
+
     suspend fun importPasted(text: String): Result<PastedImport> {
-        subscriptionUrlIn(text)?.let { return importSubscriptionUrl(it, name = null) }
+        val kotlinUrl = subscriptionUrlIn(text)
+        if (kotlinUrl != null) {
+            // The sole-https branch is decided before importText
+            // counts exist; count=1 asks only for that branch.
+            val decision = importPastedDecision(text, importCount = 1, importDuplicates = 0)
+            val url = decision?.takeIf {
+                it.getValue("route") == "subscription_url" &&
+                    it.getValue("url") == kotlinUrl &&
+                    it.getValue("keepIfUnreachable") == "1"
+            }?.getValue("url") ?: kotlinUrl
+            return importSubscriptionUrl(url, name = null)
+        }
         val parsed = runCatching {
             lastImportDuplicates = 0
             val added = importText(text).getOrThrow()
             PastedImport(count = added, subscription = false, duplicates = lastImportDuplicates)
         }
-        if (parsed.getOrNull()?.let { it.count > 0 || it.duplicates > 0 } == true) return parsed
-        val url = soleUrlIn(text) ?: return parsed
+        val result = parsed.getOrNull()
+        if (result?.let { it.count > 0 || it.duplicates > 0 } == true) {
+            importPastedDecision(text, result.count, result.duplicates)
+            return parsed
+        }
+        val kotlinSoleUrl = soleUrlIn(text) ?: return parsed
+        val decision = importPastedDecision(
+            text,
+            importCount = result?.count ?: 0,
+            importDuplicates = result?.duplicates ?: 0,
+        )
+        val url = decision?.takeIf {
+            it.getValue("route") == "subscription_url" &&
+                it.getValue("url") == kotlinSoleUrl &&
+                it.getValue("keepIfUnreachable") == "0"
+        }?.getValue("url") ?: kotlinSoleUrl
         return importSubscriptionUrl(url, name = null, keepIfUnreachable = false)
     }
 
@@ -1435,7 +1851,31 @@ class ConfigRepository(private val store: KeyValueStore) {
         name: String?,
         keepIfUnreachable: Boolean = true,
     ): Result<PastedImport> = runCatching {
-        val existing = _subscriptions.value.firstOrNull { it.url.equals(url, ignoreCase = true) }
+        val kotlinExisting = _subscriptions.value.firstOrNull { it.url.equals(url, ignoreCase = true) }
+        // Rust-first (3.4.54, op m15_subscription_existing_match):
+        // url equals ignore-case. Null brain, wire-breaking
+        // ids/urls, or a returned id that is not that match falls
+        // back to Kotlin. The url is a secret: never logged.
+        val existing = if ((listOf(url) + _subscriptions.value.flatMap { listOf(it.id, it.url) })
+                .any { v -> v.any { it == '\t' || it == '\n' || it == '\r' } }
+        ) {
+            kotlinExisting
+        } else {
+            val input = buildString {
+                append("url=").append(url)
+                _subscriptions.value.forEach {
+                    append("\nsub=").append(it.id).append('\t').append(it.url)
+                }
+            }
+            val rustId = rustBrainCall("m15_subscription_existing_match", input)
+                ?.let { brainKv(it)["existingId"] }
+            when {
+                rustId == null -> kotlinExisting
+                rustId.isEmpty() -> if (kotlinExisting == null) null else kotlinExisting
+                rustId == kotlinExisting?.id -> kotlinExisting
+                else -> kotlinExisting
+            }
+        }
         val sub = existing ?: addSubscription(name = name?.trim().orEmpty(), url = url)
         val added = updateSubscription(sub.id).getOrElse { e ->
             val savedForLater = existing == null && keepIfUnreachable && e is SubscriptionUnreachableException
@@ -1467,20 +1907,70 @@ class ConfigRepository(private val store: KeyValueStore) {
         val duplicates: Int = 0,
     )
 
+    // Rust-first (3.4.55, op m15_subscription_add_fields): name /
+    // user-agent normalization for addSubscription and addGroup.
+    // The subscription url is a secret and never crosses the
+    // wire: an empty url field stands in for it (the blank-name
+    // placeholder is the masked host, computed in Kotlin), and
+    // the trimmed url itself stays Kotlin-side. Null brain,
+    // wire-breaking fields, or a reply disagreeing with the
+    // Kotlin rules returns null and the caller runs the original
+    // Kotlin logic.
+    private fun subscriptionAddFields(
+        name: String,
+        url: String,
+        userAgent: String?,
+        group: Boolean,
+    ): Triple<String, String, String?>? {
+        if (listOf(name, userAgent.orEmpty()).any { v -> v.any { it == '\n' || it == '\r' } }) {
+            return null
+        }
+        val expectedName = if (group) {
+            name.trim().ifBlank { "Group" }
+        } else {
+            name.ifBlank { maskedSubscriptionHost(url) }
+        }
+        val expectedUa = if (group) null else userAgent?.trim()?.takeIf { it.isNotBlank() }
+        val input = buildString {
+            append("group=").append(if (group) 1 else 0)
+            append("\nname=").append(if (group) name else expectedName)
+            append("\nurl=")
+            append("\nuserAgent=").append(if (group) "" else userAgent.orEmpty())
+        }
+        val out = rustBrainCall("m15_subscription_add_fields", input) ?: return null
+        val reply = brainKv(out)
+        if (reply["name"] != expectedName || reply["url"] != "" ||
+            reply["userAgent"] != expectedUa.orEmpty()
+        ) {
+            return null
+        }
+        return Triple(expectedName, if (group) "" else url.trim(), expectedUa)
+    }
+
     fun addSubscription(name: String, url: String, userAgent: String? = null): Subscription {
-        val sub = Subscription(
-            id = newId(),
-            name = name.ifBlank { maskedSubscriptionHost(url) },
-            url = url.trim(),
-            userAgent = userAgent?.trim()?.takeIf { it.isNotBlank() },
-        )
+        val rust = subscriptionAddFields(name, url, userAgent, group = false)
+        val sub = if (rust != null) {
+            Subscription(id = newId(), name = rust.first, url = rust.second, userAgent = rust.third)
+        } else {
+            Subscription(
+                id = newId(),
+                name = name.ifBlank { maskedSubscriptionHost(url) },
+                url = url.trim(),
+                userAgent = userAgent?.trim()?.takeIf { it.isNotBlank() },
+            )
+        }
         _subscriptions.value = _subscriptions.value + sub
         persistSubscriptions()
         return sub
     }
 
     fun addGroup(name: String): Subscription {
-        val group = Subscription(id = newId(), name = name.trim().ifBlank { "Group" }, url = "")
+        val rust = subscriptionAddFields(name, url = "", userAgent = null, group = true)
+        val group = if (rust != null) {
+            Subscription(id = newId(), name = rust.first, url = rust.second)
+        } else {
+            Subscription(id = newId(), name = name.trim().ifBlank { "Group" }, url = "")
+        }
         _subscriptions.value = _subscriptions.value + group
         persistSubscriptions()
         return group
@@ -1506,7 +1996,86 @@ class ConfigRepository(private val store: KeyValueStore) {
         persistProfiles()
     }
 
+    private data class SubscriptionEditFields(
+        val name: String,
+        val url: String,
+        val userAgent: String?,
+        val presetIsNew: Boolean,
+        val renameAccepted: Boolean,
+    )
+
+    // Rust-first (3.4.54, op m15_subscription_edit_fields): blank
+    // name keeps the old one, a Geph placeholder url is never
+    // rewritten, blank UA clears, absent preset keeps the stored
+    // one (preset itself rides as a new/old marker; the object
+    // stays Kotlin). Null brain, wire-breaking or verbatim-space
+    // fields, or a reply disagreeing with those rules returns
+    // null and the caller runs the original Kotlin logic. The
+    // url is a secret: never logged.
+    private fun subscriptionEditFields(
+        target: Subscription,
+        newName: String,
+        userAgent: String?,
+        newUrl: String?,
+        hasPreset: Boolean,
+    ): SubscriptionEditFields? {
+        val fields = listOf(target.name, newName, target.url, newUrl.orEmpty(), userAgent.orEmpty())
+        if (fields.any { v -> v.any { it == '\n' || it == '\r' } } ||
+            target.name != target.name.trim() || target.url != target.url.trim()
+        ) {
+            return null
+        }
+        val input = buildString {
+            append("name=").append(target.name)
+            append("\nnewName=").append(newName)
+            append("\nurl=").append(target.url)
+            append("\nnewUrl=").append(newUrl.orEmpty())
+            append("\nisGeph=").append(if (target.isGeph) 1 else 0)
+            append("\nuserAgent=").append(userAgent.orEmpty())
+            append("\nhasPreset=").append(if (hasPreset) 1 else 0)
+            append("\npreset=new")
+            append("\noldPreset=old")
+        }
+        val out = rustBrainCall("m15_subscription_edit_fields", input) ?: return null
+        val reply = brainKv(out)
+        val expectedName = newName.trim().ifEmpty { target.name }
+        val expectedUrl = if (target.isGeph) {
+            target.url
+        } else {
+            newUrl?.trim()?.takeIf { it.isNotBlank() } ?: target.url
+        }
+        val expectedUa = userAgent?.trim()?.takeIf { it.isNotBlank() }
+        val expectedPreset = if (hasPreset) "new" else "old"
+        val expectedRename = newName.trim().isNotEmpty()
+        if (reply["name"] != expectedName || reply["url"] != expectedUrl ||
+            reply["userAgent"] != expectedUa.orEmpty() ||
+            reply["preset"] != expectedPreset ||
+            reply["renameAccepted"] != if (expectedRename) "1" else "0"
+        ) {
+            return null
+        }
+        return SubscriptionEditFields(
+            name = expectedName,
+            url = expectedUrl,
+            userAgent = expectedUa,
+            presetIsNew = hasPreset,
+            renameAccepted = expectedRename,
+        )
+    }
+
     fun renameSubscription(id: String, newName: String) {
+        val target = _subscriptions.value.singleOrNull { it.id == id }
+        val rust = target?.let {
+            subscriptionEditFields(it, newName, it.userAgent, newUrl = null, hasPreset = false)
+        }
+        if (rust != null) {
+            if (!rust.renameAccepted) return
+            _subscriptions.value = _subscriptions.value.map {
+                if (it.id == id) it.copy(name = rust.name) else it
+            }
+            persistSubscriptions()
+            return
+        }
         val trimmed = newName.trim()
         if (trimmed.isEmpty()) return
         _subscriptions.value = _subscriptions.value.map {
@@ -1522,6 +2091,26 @@ class ConfigRepository(private val store: KeyValueStore) {
         newUrl: String? = null,
         preset: dev.cluvex.zedsecure.domain.config.SubscriptionPreset? = null,
     ) {
+        val target = _subscriptions.value.singleOrNull { it.id == id }
+        val rust = target?.let {
+            subscriptionEditFields(it, newName, userAgent, newUrl, hasPreset = preset != null)
+        }
+        if (target != null && rust != null) {
+            _subscriptions.value = _subscriptions.value.map {
+                if (it.id != id) it
+                else it.copy(
+                    name = rust.name,
+                    // A Geph account's url is a placeholder, not a
+                    // feed: editing it must not turn the account
+                    // into a fetch (Rust keeps it; checked above).
+                    url = rust.url,
+                    userAgent = rust.userAgent,
+                    preset = if (rust.presetIsNew) preset ?: it.preset else it.preset,
+                )
+            }
+            persistSubscriptions()
+            return
+        }
         val trimmedName = newName.trim()
         val trimmedUa = userAgent?.trim()?.takeIf { it.isNotBlank() }
         val trimmedUrl = newUrl?.trim()?.takeIf { it.isNotBlank() }
@@ -1568,12 +2157,69 @@ class ConfigRepository(private val store: KeyValueStore) {
                 byKey.putIfAbsent(k, old)
             }
         }
-        return fresh.map { p ->
+        // Kotlin expected match per fresh profile, in order, with
+        // each old id reused once (taken is only read here).
+        val kotlinTaken = taken.toMutableSet()
+        val kotlinMatches = fresh.map { p ->
             val old = keys(p).asSequence()
                 .filterNotNull()
                 .mapNotNull { byKey[it] }
-                .firstOrNull { it.id !in taken }
-                ?: return@map p
+                .firstOrNull { it.id !in kotlinTaken }
+            if (old != null) kotlinTaken += old.id
+            old
+        }
+        // Rust-first (3.4.56, op m15_reused_identities): tier keys
+        // are link payload, then name|address|port, then name.
+        // The payload is a secret and never crosses; name, address
+        // and payload each ride as an equality token, so Rust key
+        // equality is exactly Kotlin key equality. Null brain,
+        // wire-breaking ids, malformed wire, or matches
+        // disagreeing with Kotlin fall back to Kotlin.
+        val wireSafe = (fresh + previous).all { profile ->
+            profile.id.isNotEmpty() &&
+                profile.id.none { it == '\t' || it == '\n' || it == '\r' || it == ',' }
+        } && taken.none { id -> id.any { it == '\t' || it == '\n' || it == '\r' || it == ',' } }
+        val rustMatches = if (!wireSafe) {
+            null
+        } else {
+            val nameTokens = HashMap<String, String>()
+            val addressTokens = HashMap<String, String>()
+            val payloadTokens = HashMap<String, String>()
+            fun record(kind: String, profile: VpnProfile): String {
+                val payload = profile.rawPayload()
+                val name = nameTokens.getOrPut(profile.name) { "n${nameTokens.size}" }
+                val address = addressTokens.getOrPut(profile.address) { "a${addressTokens.size}" }
+                val payloadField = if (payload == null) {
+                    "0\t"
+                } else {
+                    "1\t" + payloadTokens.getOrPut(payload) { "p${payloadTokens.size}" }
+                }
+                return "$kind=${profile.id}\t$name\t$address\t${profile.port}\t$payloadField"
+            }
+            val input = buildString {
+                previous.forEach { append(record("previous", it)).append('\n') }
+                fresh.forEach { append(record("fresh", it)).append('\n') }
+                append("takenIds=").append(taken.joinToString(","))
+            }
+            rustBrainCall("m15_reused_identities", input)?.let { out ->
+                val lines = if (out.isEmpty()) emptyList() else out.split('\n')
+                if (lines.size != fresh.size) return@let null
+                val byId = previous.associateBy { it.id }
+                val matches = ArrayList<VpnProfile?>(fresh.size)
+                for ((index, line) in lines.withIndex()) {
+                    val fields = line.removePrefix("match=")
+                        .takeIf { it != line }?.split('\t')
+                    if (fields?.size != 2 || fields[0] != fresh[index].id) return@let null
+                    val old = if (fields[1].isEmpty()) null else byId[fields[1]]
+                    if (fields[1].isNotEmpty() && old == null) return@let null
+                    matches += old
+                }
+                matches.takeIf { it == kotlinMatches }
+            }
+        }
+        val matches = rustMatches ?: kotlinMatches
+        return fresh.mapIndexed { index, p ->
+            val old = matches[index] ?: return@mapIndexed p
             taken += old.id
             p.copy(
                 id = old.id,
@@ -1592,11 +2238,63 @@ class ConfigRepository(private val store: KeyValueStore) {
             val placed = reusedIdentities(fresh, previous, mutableSetOf())
             val anchor = list.indexOfFirst { it.subscriptionId == subscriptionId }
             val rest = list.filterNot { it.subscriptionId == subscriptionId || it.subscriptionId == staging }
-            val at = if (anchor < 0) {
+            val kotlinAt = if (anchor < 0) {
                 rest.size
             } else {
                 list.subList(0, anchor).count { it.subscriptionId != staging }
             }
+            // Rust-first (3.4.56, op m15_commit_staged): ids and
+            // subscription ids only. Staged profiles replace the
+            // old feed members at the first old member's position
+            // (or append). The plan order is checked against the
+            // pre-reuse fresh ids, since reusedIdentities may
+            // restore old ids onto placed profiles. Null brain,
+            // wire-breaking ids, malformed wire, or a plan
+            // disagreeing with Kotlin falls back to Kotlin.
+            val wireSafe = list.all { profile ->
+                profile.id.isNotEmpty() &&
+                    (profile.id + profile.subscriptionId).none {
+                        it == '\t' || it == '\n' || it == '\r'
+                    } &&
+                    profile.id.trim() == profile.id &&
+                    profile.subscriptionId.trim() == profile.subscriptionId
+            } && subscriptionId.trim() == subscriptionId && staging.trim() == staging
+            val rustAt = if (!wireSafe) {
+                null
+            } else {
+                val input = buildString {
+                    append("subscriptionId=").append(subscriptionId)
+                    append("\nstagingId=").append(staging)
+                    list.forEach { profile ->
+                        append("\nprofile=").append(profile.id)
+                            .append('\t').append(profile.subscriptionId)
+                    }
+                }
+                rustBrainCall("m15_commit_staged", input)?.let { out ->
+                    val lines = out.split('\n')
+                    val at = lines.firstOrNull()
+                        ?.takeIf { it.startsWith("at=") }
+                        ?.substringAfter('=')?.toIntOrNull()
+                    val placedCount = lines.getOrNull(1)
+                        ?.takeIf { it.startsWith("placed=") }
+                        ?.substringAfter('=')?.toIntOrNull()
+                    val orderIds = lines.drop(2).map { line ->
+                        line.takeIf { it.startsWith("id=") }?.substring(3)
+                            ?: return@let null
+                    }
+                    val kotlinOrderIds = rest.subList(0, kotlinAt).map { it.id } +
+                        fresh.map { it.id } +
+                        rest.subList(kotlinAt, rest.size).map { it.id }
+                    if (at == kotlinAt && placedCount == fresh.size &&
+                        orderIds == kotlinOrderIds
+                    ) {
+                        at
+                    } else {
+                        null
+                    }
+                }
+            }
+            val at = rustAt ?: kotlinAt
             rest.subList(0, at) + placed + rest.subList(at, rest.size)
         }
         persistProfiles()
@@ -1642,10 +2340,35 @@ class ConfigRepository(private val store: KeyValueStore) {
 
     suspend fun updateSubscription(id: String): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val sub = _subscriptions.value.firstOrNull { it.id == id }
-                ?: throw IllegalArgumentException("unknown subscription")
+            val found = _subscriptions.value.firstOrNull { it.id == id }
+            val foundIsGeph = found?.isGeph ?: false
+            val kotlinAction = when {
+                found == null -> "error_unknown_subscription"
+                foundIsGeph -> "geph_reinstall"
+                found.url.isBlank() -> "noop_zero"
+                !found.url.startsWith("https://", ignoreCase = true) -> "error_https_required"
+                else -> "fetch"
+            }
+            // Rust-first (3.4.54, op m15_subscription_update_precheck):
+            // unknown/Geph/blank/non-https/fetch decision only; the
+            // fetch itself stays Kotlin. Null brain, a wire-breaking
+            // url, or an action disagreeing with Kotlin falls back
+            // to the Kotlin action. The url is never logged.
+            val action = if (found?.url?.any { it == '\n' || it == '\r' } == true) {
+                kotlinAction
+            } else {
+                rustBrainCall(
+                    "m15_subscription_update_precheck",
+                    "exists=${if (found != null) 1 else 0}\n" +
+                        "isGeph=${if (foundIsGeph) 1 else 0}\n" +
+                        "url=${found?.url.orEmpty()}",
+                )?.let { brainKv(it)["action"] }
+                    ?.takeIf { it == kotlinAction }
+                    ?: kotlinAction
+            }
+            val sub = found ?: throw IllegalArgumentException("unknown subscription")
 
-            if (sub.isGeph) {
+            if (action == "geph_reinstall") {
                 // No server list to re-fetch: the core fetches exits
                 // itself. Refresh just proves the sealed secret is
                 // still there and reinstalls the pin. The placeholder
@@ -1654,9 +2377,9 @@ class ConfigRepository(private val store: KeyValueStore) {
                 val settings = profile?.gephSettings() ?: GephProfile()
                 return@runCatching installGephSubscription(settings, existingSubId = sub.id).serverCount
             }
-            if (sub.url.isBlank()) return@runCatching 0
+            if (action == "noop_zero") return@runCatching 0
             // SECURITY FIX: legacy plain-http subscriptions fail closed.
-            require(sub.url.startsWith("https://", ignoreCase = true)) { "subscription URL must use https" }
+            require(action == "fetch") { "subscription URL must use https" }
             val primaryUa = resolveUa(sub.userAgent)
             val response = runCatching { fetch(sub.url, primaryUa) }
                 .getOrElse { throw SubscriptionUnreachableException(it) }
@@ -1672,9 +2395,36 @@ class ConfigRepository(private val store: KeyValueStore) {
             var added = first.getOrElse { 0 }
             var answeredUa = primaryUa
             if (added == 0) {
-                val fallbackUas = (
+                val kotlinFallbackUas = (
                     listOf(if (primaryUa.startsWith(V2RAYNG_UA_PREFIX)) ALT_UA else DEFAULT_UA) + SING_BOX_UAS
                 ).filter { it != primaryUa }
+                // Rust-first (3.4.54, op m15_subscription_fallback_uas):
+                // alt/default swap, then both sing-box UAs, primary
+                // excluded. Null brain, a wire-breaking primary UA,
+                // or a ladder outside the known UA set / disagreeing
+                // with Kotlin falls back to the Kotlin ladder. (The
+                // addMissingProtocols flag describes the primary UA;
+                // the later decision stays on the answering UA.)
+                val fallbackUas = if (primaryUa.any { it == '\n' || it == '\r' }) {
+                    kotlinFallbackUas
+                } else {
+                    rustBrainCall(
+                        "m15_subscription_fallback_uas",
+                        "primaryUa=$primaryUa\ndefaultUa=$DEFAULT_UA\naltUa=$ALT_UA",
+                    )?.let { out ->
+                        val fields = brainKv(out)
+                        val count = fields["count"]?.toIntOrNull()
+                        val uas = count?.let { n -> (0 until n).map { fields["ua$it"] } }
+                        val knownUas = setOf(ALT_UA, DEFAULT_UA, SING_BOX_UA, SING_BOX_UA_VERSIONED)
+                        val expectedFlag =
+                            if (primaryUa.startsWith(V2RAYNG_UA_PREFIX)) "1" else "0"
+                        uas?.filterNotNull()?.takeIf {
+                            it.size == count && it == kotlinFallbackUas &&
+                                it.all { ua -> ua in knownUas && ua != primaryUa } &&
+                                fields["addMissingProtocols"] == expectedFlag
+                        }
+                    } ?: kotlinFallbackUas
+                }
                 val seenBodies = mutableSetOf(body)
                 for (fallbackUa in fallbackUas) {
                     val retry = runCatching { fetch(sub.url, fallbackUa) }.getOrNull() ?: continue
@@ -1711,15 +2461,61 @@ class ConfigRepository(private val store: KeyValueStore) {
             added += replaceSingBoxPlaceholders(id, sub.url)
             reuseIdentities(id, previous)
             val activeNow = _activeId.value
-            when {
-                previousActive == null -> Unit
-                profile(previousActive) != null -> if (activeNow != previousActive) setActive(previousActive)
-                activeNow != null && activeNow != previousActive && profile(activeNow) != null -> Unit
-                else -> {
-                    val name = previous.firstOrNull { it.id == previousActive }?.name
-                    val fresh = _profiles.value.filter { it.subscriptionId == id }
-                    setActive((fresh.firstOrNull { it.name == name } ?: fresh.firstOrNull() ?: _profiles.value.firstOrNull())?.id)
+            // Rust-first (3.4.56, op m15_active_after_update):
+            // ids, existence flags and display names only. The
+            // Kotlin decision is no-change, set to an id, or set
+            // to null (clear); the Rust setActive field is empty
+            // for both no-change and clear, so it is accepted
+            // only against the exact Kotlin decision. Null brain,
+            // wire-breaking ids/names, malformed wire, or any
+            // disagreement falls back to Kotlin.
+            val previousActiveExists = previousActive?.let { profile(it) } != null
+            val activeNowExists = activeNow?.let { profile(it) } != null
+            val previousActiveName = previous.firstOrNull { it.id == previousActive }?.name
+            val freshAfterUpdate = _profiles.value.filter { it.subscriptionId == id }
+            val kotlinSetActive: Pair<Boolean, String?> = when {
+                previousActive == null -> false to null
+                previousActiveExists ->
+                    if (activeNow != previousActive) true to previousActive else false to null
+                activeNow != null && activeNow != previousActive && activeNowExists ->
+                    false to null
+                else -> true to (freshAfterUpdate.firstOrNull { it.name == previousActiveName }
+                    ?: freshAfterUpdate.firstOrNull()
+                    ?: _profiles.value.firstOrNull())?.id
+            }
+            val wireSafe = (listOf(previousActive.orEmpty(), activeNow.orEmpty()) +
+                freshAfterUpdate.flatMap { listOf(it.id, it.name) } +
+                listOf(previousActiveName.orEmpty(), _profiles.value.firstOrNull()?.id.orEmpty()))
+                .none { value -> value.any { it == '\t' || it == '\n' || it == '\r' } } &&
+                previousActiveName?.trim() == previousActiveName
+            val rustSetActive = if (!wireSafe) {
+                null
+            } else {
+                val input = buildString {
+                    append("previousActive=").append(previousActive.orEmpty())
+                    append("\nactiveNow=").append(activeNow.orEmpty())
+                    append("\npreviousActiveExists=").append(if (previousActiveExists) 1 else 0)
+                    append("\nactiveNowExists=").append(if (activeNowExists) 1 else 0)
+                    append("\npreviousActiveName=").append(previousActiveName.orEmpty())
+                    append("\nfirstProfileId=").append(_profiles.value.firstOrNull()?.id.orEmpty())
+                    freshAfterUpdate.forEach { profile ->
+                        append("\nfresh=").append(profile.id).append('\t').append(profile.name)
+                    }
                 }
+                rustBrainCall("m15_active_after_update", input)?.let { out ->
+                    val fields = brainKv(out)
+                    if (out.split('\n').size != fields.size ||
+                        fields.keys != setOf("setActive")
+                    ) {
+                        null
+                    } else {
+                        fields.getValue("setActive")
+                            .takeIf { it == kotlinSetActive.second.orEmpty() }
+                    }
+                }
+            }
+            if (kotlinSetActive.first) {
+                setActive(rustSetActive?.takeIf { it.isNotEmpty() } ?: kotlinSetActive.second)
             }
             _subscriptions.value = _subscriptions.value.map {
                 if (it.id == id) {
@@ -1791,6 +2587,59 @@ class ConfigRepository(private val store: KeyValueStore) {
 
     private fun Subscription.withMeta(meta: SubscriptionMeta): Subscription {
         val unnamed = name.isBlank() || name == maskedSubscriptionHost(url) || name == url.take(40)
+        // Rust-first (3.4.55, op m15_subscription_with_meta): the
+        // header title renames only an unnamed feed; usage fields
+        // overwrite wholesale. The subscription url is a secret
+        // and never crosses the wire: unnamed rides as a blank
+        // name with an empty url, and the support/web urls ride
+        // as presence markers (the values stay Kotlin-side).
+        // Null brain, wire-breaking fields, or a reply
+        // disagreeing with the Kotlin rules falls back to the
+        // Kotlin copy below.
+        val wireFields = listOf(name, meta.title.orEmpty())
+        if (wireFields.none { v -> v.any { it == '\n' || it == '\r' } }) {
+            val input = buildString {
+                append("name=").append(if (unnamed) "" else name)
+                append("\nurl=")
+                append("\ntitle=").append(meta.title.orEmpty())
+                append("\nupload=").append(meta.upload?.toString().orEmpty())
+                append("\ndownload=").append(meta.download?.toString().orEmpty())
+                append("\ntotal=").append(meta.total?.toString().orEmpty())
+                append("\nexpireAt=").append(meta.expireAt?.toString().orEmpty())
+                append("\nupdateIntervalHours=").append(meta.updateIntervalHours?.toString().orEmpty())
+                append("\nsupportUrl=").append(if (meta.supportUrl != null) "support" else "")
+                append("\nwebPageUrl=").append(if (meta.webPageUrl != null) "web" else "")
+            }
+            val reply = rustBrainCall("m15_subscription_with_meta", input)?.let { brainKv(it) }
+            val expectedName = when {
+                unnamed && meta.title != null -> meta.title
+                unnamed -> ""
+                else -> name
+            }
+            if (reply != null &&
+                reply["name"] == expectedName &&
+                reply["upload"] == meta.upload?.toString().orEmpty() &&
+                reply["download"] == meta.download?.toString().orEmpty() &&
+                reply["total"] == meta.total?.toString().orEmpty() &&
+                reply["expireAt"] == meta.expireAt?.toString().orEmpty() &&
+                reply["title"] == meta.title.orEmpty() &&
+                reply["updateIntervalHours"] == meta.updateIntervalHours?.toString().orEmpty() &&
+                reply["supportUrl"] == (if (meta.supportUrl != null) "support" else "") &&
+                reply["webPageUrl"] == (if (meta.webPageUrl != null) "web" else "")
+            ) {
+                return copy(
+                    name = if (unnamed && meta.title != null) reply.getValue("name") else name,
+                    upload = meta.upload,
+                    download = meta.download,
+                    total = meta.total,
+                    expireAt = meta.expireAt,
+                    title = meta.title,
+                    updateIntervalHours = meta.updateIntervalHours,
+                    supportUrl = meta.supportUrl,
+                    webPageUrl = meta.webPageUrl,
+                )
+            }
+        }
         return copy(
             name = if (unnamed && meta.title != null) meta.title else name,
             upload = meta.upload,
@@ -1817,7 +2666,37 @@ class ConfigRepository(private val store: KeyValueStore) {
 
     suspend fun updateAllSubscriptions(): Int {
         var total = 0
-        _subscriptions.value.filter { it.enabled && !it.isGeph }.forEach { sub ->
+        val subs = _subscriptions.value
+        val kotlinCandidates = subs.filter { it.enabled && !it.isGeph }
+        // Rust-first (3.4.54, op m15_subscription_update_all):
+        // enabled and not Geph. Null brain, wire-breaking ids/kinds,
+        // or returned ids that are not exactly those candidates
+        // falls back to the Kotlin filter.
+        val candidates = if (subs.any { sub ->
+                (sub.id + sub.kind).any { it == '\t' || it == '\n' || it == '\r' }
+            }
+        ) {
+            kotlinCandidates
+        } else {
+            val input = subs.joinToString("\n") { sub ->
+                "sub=${sub.id}\t${if (sub.enabled) 1 else 0}\t${sub.kind}"
+            }
+            rustBrainCall("m15_subscription_update_all", input)?.let { out ->
+                val lines = out.lineSequence().toList()
+                val count = lines.firstOrNull()
+                    ?.takeIf { it.startsWith("count=") }
+                    ?.substringAfter('=')?.toIntOrNull()
+                val ids = lines.drop(1)
+                    .filter { it.startsWith("id=") }
+                    .map { it.substring(3) }
+                if (count == ids.size && ids == kotlinCandidates.map { it.id }) {
+                    ids.mapNotNull { id -> subs.firstOrNull { it.id == id } }
+                } else {
+                    null
+                }
+            } ?: kotlinCandidates
+        }
+        candidates.forEach { sub ->
             updateSubscription(sub.id).onSuccess { total += it }
         }
         return total
@@ -1934,11 +2813,147 @@ class ConfigRepository(private val store: KeyValueStore) {
         subscriptionWrites.trySend(_subscriptions.value)
     }
 
+    // Rust-first (3.4.56, op m15_corrupt_store): kind and decode
+    // flag only, never the stored payload (secrets). A corrupt
+    // store keeps its raw payload under the *_unread key and is
+    // salvaged per-entry (profiles) or emptied after preserving
+    // (subscriptions), never overwritten with empty. Null brain,
+    // malformed wire, or a decision disagreeing with Kotlin
+    // falls back to Kotlin.
+    private fun corruptStoreDecision(kind: String, decodeOk: Boolean): Pair<String, String> {
+        val kotlin = when {
+            decodeOk -> "" to "use_decoded"
+            kind == "subscriptions" -> KEY_SUBS_UNREAD to "empty_after_preserve"
+            else -> KEY_PROFILES_UNREAD to "salvage_entries"
+        }
+        val out = rustBrainCall(
+            "m15_corrupt_store",
+            "kind=$kind\ndecodeOk=${if (decodeOk) 1 else 0}",
+        ) ?: return kotlin
+        val fields = brainKv(out)
+        if (out.split('\n').size != fields.size ||
+            fields.keys != setOf("preserveRawKey", "action")
+        ) {
+            return kotlin
+        }
+        val rust = fields.getValue("preserveRawKey") to fields.getValue("action")
+        return if (rust == kotlin) rust else kotlin
+    }
+
     private fun loadProfiles(): List<VpnProfile> {
         val raw = store.getString(KEY_PROFILES) ?: return emptyList()
-        val loaded = runCatching { json.decodeFromString<List<VpnProfile>>(raw) }.getOrElse { salvage(raw, it) }
-            .filterNot { it.subscriptionId.startsWith(STAGING) }
+        val decodedResult = runCatching { json.decodeFromString<List<VpnProfile>>(raw) }
+        val corrupt = corruptStoreDecision("profiles", decodedResult.isSuccess)
+        val decoded = if (corrupt.second == "salvage_entries") {
+            salvage(raw, decodedResult.exceptionOrNull() ?: IllegalStateException("unreadable"), corrupt.first)
+        } else {
+            decodedResult.getOrThrow()
+        }
+        rustProfileLoadMigration(decoded)?.let {
+            return relabelCrossChains(repairOpenVpnType(it))
+        }
+        val loaded = decoded.filterNot { it.subscriptionId.startsWith(STAGING) }
         return relabelCrossChains(renameAetherDefaults(migrateAetherEmptyExit(migrateAetherTlsVerify(migrateAetherSafety(repairOpenVpnType(loaded))))))
+    }
+
+    // Rust-first (3.4.55, op m15_profile_load_migration); endpoint,
+    // team and US state cross as blank flags only and no token or
+    // secret crosses. Every field is checked against the Kotlin
+    // migration result: null/malformed wire, wire-breaking names,
+    // or any disagreement (including the exit country, ECH and
+    // TLS verify) falls back to the whole Kotlin chain, and the
+    // one-time store flags are set only after all profiles pass.
+    private fun rustProfileLoadMigration(profiles: List<VpnProfile>): List<VpnProfile>? {
+        if (profiles.isEmpty()) return null
+        val safetyDone = store.getBoolean(KEY_AETHER_SAFETY_V1, false)
+        val tlsDone = store.getBoolean(KEY_AETHER_TLS_VERIFY_V2, false)
+        val emptyExitDone = store.getBoolean(KEY_AETHER_EMPTY_EXIT_V1, false)
+        val expectedFlags = listOfNotNull(
+            if (!safetyDone) KEY_AETHER_SAFETY_V1 else null,
+            if (!tlsDone) KEY_AETHER_TLS_VERIFY_V2 else null,
+            if (!emptyExitDone) KEY_AETHER_EMPTY_EXIT_V1 else null,
+        ).joinToString(",")
+        fun flag(value: Boolean) = if (value) 1 else 0
+        val migrated = ArrayList<VpnProfile>()
+        for (profile in profiles) {
+            val aether = (profile.source as? ProfileSource.Aether)?.settings
+            val isCrossChain = profile.crossChainSettings() != null
+            val wireValues = listOf(
+                profile.name, profile.subscriptionId,
+                aether?.logLevel.orEmpty(), aether?.exitCountry.orEmpty(),
+            )
+            if (wireValues.any { value -> value.any { it == '\n' || it == '\r' } }) return null
+            val out = rustBrainCall(
+                "m15_profile_load_migration",
+                "aetherSafetyDone=${flag(safetyDone)}\n" +
+                    "aetherTlsDone=${flag(tlsDone)}\n" +
+                    "aetherEmptyExitDone=${flag(emptyExitDone)}\n" +
+                    "isAether=${flag(aether != null)}\n" +
+                    "name=${profile.name}\n" +
+                    "isCrossChain=${flag(isCrossChain)}\n" +
+                    "ech=${flag(aether?.ech ?: false)}\n" +
+                    "logLevel=${aether?.logLevel.orEmpty()}\n" +
+                    "tlsVerify=${flag(aether?.tlsVerify ?: false)}\n" +
+                    "exitCountry=${aether?.exitCountry.orEmpty()}\n" +
+                    "endpointBlank=${flag(aether?.endpoint?.isBlank() ?: true)}\n" +
+                    "teamBlank=${flag(aether?.team?.isBlank() ?: true)}\n" +
+                    "usStateBlank=${flag(aether?.usState?.isBlank() ?: true)}\n" +
+                    "subscriptionId=${profile.subscriptionId}",
+            ) ?: return null
+            val fields = brainKv(out)
+            if (out.split('\n').size != fields.size || fields.keys != setOf(
+                    "dropStaging", "name", "ech", "logLevel",
+                    "tlsVerify", "exitCountry", "setStoreFlags",
+                )
+            ) return null
+            val renamed = when {
+                aether != null && profile.name == "WARP \u00b7 Aether" -> "Aether"
+                isCrossChain && profile.name.startsWith("WARP \u00b7 Aether via ") ->
+                    "Aether via " + profile.name.removePrefix("WARP \u00b7 Aether via ")
+                isCrossChain && profile.name.endsWith(" via WARP \u00b7 Aether") ->
+                    profile.name.removeSuffix(" via WARP \u00b7 Aether") + " via Aether"
+                else -> profile.name
+            }
+            val safetyApplies = !safetyDone && aether != null
+            val tlsApplies = !tlsDone && aether != null
+            val exitApplies = !emptyExitDone && aether != null &&
+                dev.cluvex.zedsecure.domain.config.AetherProfile
+                    .isEmptyConfigWithDefaultExit(aether)
+            val expected = mapOf(
+                "dropStaging" to if (profile.subscriptionId.startsWith(STAGING)) "1" else "0",
+                "name" to renamed,
+                "ech" to if (safetyApplies) "0" else flag(aether?.ech ?: false).toString(),
+                "logLevel" to if (safetyApplies && aether?.logLevel == "info") {
+                    "warn"
+                } else {
+                    aether?.logLevel.orEmpty()
+                },
+                "tlsVerify" to if (tlsApplies) "1" else flag(aether?.tlsVerify ?: false).toString(),
+                "exitCountry" to if (exitApplies) "" else aether?.exitCountry.orEmpty(),
+                "setStoreFlags" to expectedFlags,
+            )
+            if (fields != expected) return null
+            if (fields.getValue("dropStaging") == "1") continue
+            migrated += if (aether == null) {
+                profile.copy(name = fields.getValue("name"))
+            } else {
+                profile.copy(
+                    name = fields.getValue("name"),
+                    source = ProfileSource.Aether(
+                        aether.copy(
+                            ech = fields.getValue("ech") == "1",
+                            logLevel = fields.getValue("logLevel"),
+                            tlsVerify = fields.getValue("tlsVerify") == "1",
+                            exitCountry = fields.getValue("exitCountry"),
+                        ),
+                    ),
+                )
+            }
+        }
+        if (!safetyDone) store.putBoolean(KEY_AETHER_SAFETY_V1, true)
+        if (!tlsDone) store.putBoolean(KEY_AETHER_TLS_VERIFY_V2, true)
+        if (!emptyExitDone) store.putBoolean(KEY_AETHER_EMPTY_EXIT_V1, true)
+        return migrated
     }
 
     /**
@@ -2029,8 +3044,8 @@ class ConfigRepository(private val store: KeyValueStore) {
         }
     }
 
-    private fun salvage(raw: String, problem: Throwable): List<VpnProfile> {
-        store.putString(KEY_PROFILES_UNREAD, raw)
+    private fun salvage(raw: String, problem: Throwable, preserveRawKey: String): List<VpnProfile> {
+        store.putString(preserveRawKey, raw)
         val entries = runCatching { json.parseToJsonElement(raw) as? JsonArray }.getOrNull().orEmpty()
         val kept = entries.mapNotNull { runCatching { json.decodeFromJsonElement(VpnProfile.serializer(), it) }.getOrNull() }
         LogBus.append("E/Servers ${entries.size - kept.size} of ${entries.size} saved servers could not be read: ${problem.message?.lineSequence()?.firstOrNull()}")
@@ -2061,14 +3076,19 @@ class ConfigRepository(private val store: KeyValueStore) {
 
     private fun loadSubscriptions(): List<Subscription> {
         val raw = store.getString(KEY_SUBS) ?: return emptyList()
-        return runCatching { json.decodeFromString<List<Subscription>>(raw) }
-            .onFailure {
-                // FIX: keep the raw corrupt payload for recovery instead
-                // of letting the next persist overwrite it with empty.
-                runCatching { store.putString(KEY_SUBS_UNREAD, raw) }
-                LogBus.append("E/Servers saved subscriptions could not be read: ${it.javaClass.simpleName}")
-            }
-            .getOrDefault(emptyList())
+        val decodedResult = runCatching { json.decodeFromString<List<Subscription>>(raw) }
+        val corrupt = corruptStoreDecision("subscriptions", decodedResult.isSuccess)
+        if (corrupt.second == "empty_after_preserve") {
+            // FIX: keep the raw corrupt payload for recovery instead
+            // of letting the next persist overwrite it with empty.
+            runCatching { store.putString(corrupt.first, raw) }
+            LogBus.append(
+                "E/Servers saved subscriptions could not be read: " +
+                    (decodedResult.exceptionOrNull()?.javaClass?.simpleName ?: "unknown"),
+            )
+            return emptyList()
+        }
+        return decodedResult.getOrThrow()
     }
 
     companion object {

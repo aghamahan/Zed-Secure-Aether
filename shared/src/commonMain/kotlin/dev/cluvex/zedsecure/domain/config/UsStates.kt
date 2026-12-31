@@ -1,5 +1,7 @@
 package dev.cluvex.zedsecure.domain.config
 
+import dev.cluvex.zedsecure.platform.rustBrainCall
+
 /**
  * US city/state pairs that host a well-known Cloudflare colo, for
  * the Aether exit-state preference. Atlanta is a city in the state
@@ -144,6 +146,94 @@ object UsStateExitPolicy {
     const val MAX_ATTEMPTS = 3
 
     fun decide(
+        stateCode: String,
+        loc: String?,
+        colo: String?,
+        attempt: Int,
+        otherUsSeen: Int,
+        maxAttempts: Int = MAX_ATTEMPTS,
+        strict: Boolean = false,
+    ): Decision {
+        val kotlin = kotlinDecide(
+            stateCode, loc, colo, attempt, otherUsSeen, maxAttempts, strict,
+        )
+        // Rust-first (op us_state_exit_policy): state code and
+        // the proven loc/colo only. The Rust decision is used
+        // only on exact equality with Kotlin (decision, action,
+        // colo label/in-state, wanted name/known); its message
+        // field is shape-checked but never consumed -- the
+        // caller's Kotlin message stands. Null/malformed/
+        // mismatched wire, or a field the key=value wire cannot
+        // carry, falls back to the Kotlin decision unchanged.
+        val wireState = stateCode.trim().uppercase()
+        val wireLoc = loc?.trim()?.uppercase().orEmpty()
+        val wireColo = colo?.trim()?.uppercase().orEmpty()
+        if (listOf(wireState, wireLoc, wireColo).any { value ->
+                value.any { it == '\n' || it == '\r' }
+            }
+        ) {
+            return kotlin
+        }
+        val out = rustBrainCall(
+            "us_state_exit_policy",
+            buildString {
+                appendLine("stateCode=$wireState")
+                appendLine("loc=$wireLoc")
+                appendLine("colo=$wireColo")
+                appendLine("attempt=$attempt")
+                appendLine("otherUsSeen=$otherUsSeen")
+                appendLine("maxAttempts=$maxAttempts")
+                appendLine("strict=${if (strict) 1 else 0}")
+            },
+        ) ?: return kotlin
+        val fields = mutableMapOf<String, String>()
+        for (line in out.split('\n')) {
+            if (line.isEmpty()) continue
+            val i = line.indexOf('=')
+            if (i <= 0 ||
+                fields.put(line.substring(0, i), line.substring(i + 1)) != null
+            ) {
+                return kotlin
+            }
+        }
+        val expectedAction = when (kotlin) {
+            Decision.ACCEPT_MATCH, Decision.ACCEPT_OTHER_US -> "accept"
+            Decision.REJECT_NON_US, Decision.REJECT_STATE_STRICT -> "reject"
+            Decision.RETRY_STATE -> "retry"
+            Decision.PROBE_AGAIN ->
+                if (attempt < maxAttempts) "retry" else "reject"
+        }
+        if (fields.keys != setOf(
+                "decision", "action", "message", "coloLabel",
+                "coloInState", "wantedName", "stateKnown",
+            ) ||
+            fields["decision"] != kotlin.name ||
+            fields["action"] != expectedAction ||
+            fields["coloLabel"] != UsStates.coloLabel(colo) ||
+            fields["coloInState"] != if (
+                UsStates.coloInState(stateCode, colo)
+            ) {
+                "1"
+            } else {
+                "0"
+            } ||
+            fields["wantedName"] != (UsStates.byCode(stateCode)?.name ?: "") ||
+            fields["stateKnown"] != if (
+                UsStates.byCode(stateCode) != null
+            ) {
+                "1"
+            } else {
+                "0"
+            }
+        ) {
+            return kotlin
+        }
+        return Decision.entries.firstOrNull {
+            it.name == fields["decision"]
+        } ?: kotlin
+    }
+
+    private fun kotlinDecide(
         stateCode: String,
         loc: String?,
         colo: String?,

@@ -6,6 +6,7 @@ import dev.cluvex.zedsecure.domain.model.GeoFilesSource
 import dev.cluvex.zedsecure.domain.model.RenderingMode
 import dev.cluvex.zedsecure.domain.model.RunMode
 import dev.cluvex.zedsecure.platform.KeyValueStore
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,23 +29,96 @@ class DesktopSettings(private val store: KeyValueStore) {
 
     private fun load(): AppSettings {
         val raw = store.getString(KEY)
-        val stored = raw?.let {
+        val decoded = raw?.let {
             runCatching { json.decodeFromString(AppSettings.serializer(), it) }.getOrNull()
-        }?.let { settings ->
-            if (settings.renderingMode == RenderingMode.Auto && hadSoftwareRendering(raw)) {
+        }
+        val hadSoftware = raw != null && hadSoftwareRendering(raw)
+        val stored = decoded?.let { settings ->
+            if (settings.renderingMode == RenderingMode.Auto && hadSoftware) {
                 settings.copy(renderingMode = RenderingMode.Software)
             } else {
                 settings
             }
         }
-        var current = if (store.getString(DEFAULTS_KEY) != DEFAULTS_VERSION) {
-            val defaults = AppSettings()
+        val defaultsVersionOk = store.getString(DEFAULTS_KEY) == DEFAULTS_VERSION
+        val designVersionOk = store.getString(DESIGN_KEY) == DESIGN_VERSION
+        val modeVersionOk = store.getString(MODE_KEY) == MODE_VERSION
+        val portal = designWasPortal(raw)
+
+        // Rust-first (3.4.56, op m15_desktop_settings_migration;
+        // wired in 3.4.55, re-verified for 3.4.56);
+        // the direct DNS and rendezvous cross as legacy/other
+        // markers only. Null/malformed wire, or a plan disagreeing
+        // with the Kotlin plan, falls back to the Kotlin plan, so
+        // a bad reply cannot change DNS, geo source or run mode.
+        val kotlinPlan = buildList {
+            add(
+                "renderingMode=" + if ((decoded?.renderingMode ?: RenderingMode.Auto) ==
+                    RenderingMode.Auto && hadSoftware
+                ) {
+                    RenderingMode.Software.name
+                } else {
+                    (decoded?.renderingMode ?: RenderingMode.Auto).name
+                },
+            )
+            if (!defaultsVersionOk && stored != null) {
+                if (stored.directDns == LEGACY_DIRECT_DNS) add("set=directDns\t${AppSettings().directDns}")
+                if (stored.geoFilesSource == GeoFilesSource.Loyalsoldier) {
+                    add("set=geoFilesSource\t${AppSettings().geoFilesSource.name}")
+                }
+                if (stored.domainStrategy == DomainStrategy.IpIfNonMatch) {
+                    add("set=domainStrategy\t${AppSettings().domainStrategy.name}")
+                }
+                if (stored.torSnowflakeRendezvous == LEGACY_RENDEZVOUS) {
+                    add("set=torSnowflakeRendezvous\t${AppSettings().torSnowflakeRendezvous}")
+                }
+            }
+            if (!defaultsVersionOk) add("put=$DEFAULTS_KEY\t$DEFAULTS_VERSION")
+            if (stored != null && !designVersionOk) {
+                if (stored.appDesign != dev.cluvex.zedsecure.domain.model.AppDesign.Noir || portal) {
+                    add("set=appDesign\tNoir")
+                }
+                add("put=$DESIGN_KEY\t$DESIGN_VERSION")
+            }
+            if (!modeVersionOk) {
+                add("set=runMode\t${RunMode.SystemProxy.name}")
+                add("put=$MODE_KEY\t$MODE_VERSION")
+            } else if (stored == null) {
+                add("set=runMode\t${RunMode.SystemProxy.name}")
+            }
+        }
+        fun flag(value: Boolean) = if (value) 1 else 0
+        val rustPlan = rustBrainCall(
+            "m15_desktop_settings_migration",
+            "defaultsVersionOk=${flag(defaultsVersionOk)}\n" +
+                "designVersionOk=${flag(designVersionOk)}\n" +
+                "modeVersionOk=${flag(modeVersionOk)}\n" +
+                "hasStored=${flag(stored != null)}\n" +
+                "directDns=${if (stored?.directDns == LEGACY_DIRECT_DNS) LEGACY_DIRECT_DNS else "other"}\n" +
+                "geoFilesSource=${stored?.geoFilesSource?.name.orEmpty()}\n" +
+                "domainStrategy=${stored?.domainStrategy?.name.orEmpty()}\n" +
+                "torSnowflakeRendezvous=${if (stored?.torSnowflakeRendezvous == LEGACY_RENDEZVOUS) LEGACY_RENDEZVOUS else "other"}\n" +
+                "appDesign=${stored?.appDesign?.name.orEmpty()}\n" +
+                "designWasPortal=${flag(portal)}\n" +
+                "renderingMode=${(decoded?.renderingMode ?: RenderingMode.Auto).name}\n" +
+                "hadSoftwareRendering=${flag(hadSoftware)}",
+        )?.split('\n')
+        val plan = rustPlan?.takeIf { it == kotlinPlan } ?: kotlinPlan
+        fun planSet(key: String): String? = plan.firstNotNullOfOrNull { line ->
+            val fields = line.removePrefix("set=").takeIf { it != line }?.split('\t')
+            if (fields?.size == 2 && fields[0] == key) fields[1] else null
+        }
+
+        var current = if (!defaultsVersionOk) {
             val moved = stored?.let {
                 it.copy(
-                    directDns = if (it.directDns == LEGACY_DIRECT_DNS) defaults.directDns else it.directDns,
-                    geoFilesSource = if (it.geoFilesSource == GeoFilesSource.Loyalsoldier) defaults.geoFilesSource else it.geoFilesSource,
-                    domainStrategy = if (it.domainStrategy == DomainStrategy.IpIfNonMatch) defaults.domainStrategy else it.domainStrategy,
-                    torSnowflakeRendezvous = if (it.torSnowflakeRendezvous == LEGACY_RENDEZVOUS) defaults.torSnowflakeRendezvous else it.torSnowflakeRendezvous,
+                    directDns = planSet("directDns") ?: it.directDns,
+                    geoFilesSource = planSet("geoFilesSource")
+                        ?.let { name -> GeoFilesSource.valueOf(name) } ?: it.geoFilesSource,
+                    domainStrategy = planSet("domainStrategy")
+                        ?.let { name -> DomainStrategy.valueOf(name) } ?: it.domainStrategy,
+                    torSnowflakeRendezvous = planSet("torSnowflakeRendezvous")
+                        ?: it.torSnowflakeRendezvous,
                 )
             }
             runCatching {
@@ -55,9 +129,9 @@ class DesktopSettings(private val store: KeyValueStore) {
         } else {
             stored
         }
-        if (current != null && store.getString(DESIGN_KEY) != DESIGN_VERSION) {
+        if (current != null && !designVersionOk) {
             // Noir-only migration, same as Android.
-            val moved = if (current.appDesign != dev.cluvex.zedsecure.domain.model.AppDesign.Noir || designWasPortal(raw)) {
+            val moved = if (planSet("appDesign") != null) {
                 current.copy(appDesign = dev.cluvex.zedsecure.domain.model.AppDesign.Noir)
             } else {
                 current
@@ -68,7 +142,7 @@ class DesktopSettings(private val store: KeyValueStore) {
             }
             current = moved
         }
-        if (store.getString(MODE_KEY) != MODE_VERSION) {
+        if (!modeVersionOk) {
             val migrated = (current ?: AppSettings()).copy(runMode = RunMode.SystemProxy)
             runCatching {
                 store.putString(KEY, json.encodeToString(AppSettings.serializer(), migrated))

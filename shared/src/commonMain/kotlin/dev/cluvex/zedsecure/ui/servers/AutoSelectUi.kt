@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import dev.cluvex.zedsecure.core.AutoSelect
 import dev.cluvex.zedsecure.domain.config.VpnProfile
 import dev.cluvex.zedsecure.platform.currentTimeMillis
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import dev.cluvex.zedsecure.shared.resources.Res
 import dev.cluvex.zedsecure.shared.resources.*
 import dev.cluvex.zedsecure.ui.theme.Personalization
@@ -251,7 +252,44 @@ private fun NoirAutoSelectSheet(
             )
             NoirCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
                 if (live != null && status != null) {
-                    val rows = live.memberProfiles.entries.sortedWith(
+                    val entries = live.memberProfiles.entries.toList()
+                    // Rust-first (3.4.54, op extra12_server_rank):
+                    // member_rank mode only (health, then delay).
+                    // Null/malformed wire, or a tag that cannot ride
+                    // the wire, falls back to the Kotlin sort below.
+                    val rustOrder = if (entries.any {
+                            it.key.isBlank() || it.key.any { c -> c == '|' || c == ',' || c.isISOControl() }
+                        }
+                    ) {
+                        null
+                    } else {
+                        rustBrainCall(
+                            "extra12_server_rank",
+                            buildString {
+                                append("mode=member_rank\n---")
+                                for ((tag, _) in entries) {
+                                    val member = status.member(tag)
+                                    val health = member?.health?.name?.lowercase() ?: "missing"
+                                    append("\n$tag|$health|${member?.delayMs ?: -1}")
+                                }
+                            },
+                        )?.let { out ->
+                            val map = out.lineSequence().mapNotNull { line ->
+                                val i = line.indexOf('=')
+                                if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+                            }.toMap()
+                            val order = map["order"]?.split(',')?.filter { it.isNotEmpty() }
+                            if (map["count"]?.toIntOrNull() == entries.size && order != null &&
+                                order.size == entries.size && order.toSet() == entries.map { it.key }.toSet()
+                            ) {
+                                val byTag = entries.associateBy { it.key }
+                                order.mapNotNull { byTag[it] }.takeIf { it.size == entries.size }
+                            } else {
+                                null
+                            }
+                        }
+                    }
+                    val rows = rustOrder ?: entries.sortedWith(
                         compareBy<Map.Entry<String, String>>(
                             { status.member(it.key)?.health?.ordinal?.let(::healthRank) ?: 9 },
                             { status.member(it.key)?.delayMs?.takeIf { d -> d > 0 } ?: Long.MAX_VALUE },

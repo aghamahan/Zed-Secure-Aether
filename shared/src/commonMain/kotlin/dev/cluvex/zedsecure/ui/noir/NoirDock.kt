@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -264,6 +265,18 @@ private fun dockStateLabel(state: ConnectionState): String = stringResource(
     },
 )
 
+// 3.4.60: leaf scope for the per-second elapsed readout, so a
+// metrics tick recomposes only this odometer, not the whole pill.
+@Composable
+private fun DockElapsed(uiState: androidx.compose.runtime.State<dev.cluvex.zedsecure.ui.connection.ConnectionUiState>) {
+    val look = LocalNoirLook.current
+    NoirOdometer(
+        text = NoirHomeFormat.elapsed(uiState.value.elapsedSeconds),
+        style = NoirType.mono(11.sp),
+        color = look.colors.text2,
+    )
+}
+
 @Composable
 private fun NoirStatusPill(
     visible: Boolean,
@@ -282,11 +295,14 @@ private fun NoirStatusPill(
     val c = look.colors
     val motion = look.motion
     val haptics = rememberNoirHaptics()
-    val status by ui.collectAsStateWithLifecycle()
+    // 3.4.60: deferred reads — per-second metrics must not recompose
+    // the dock pill; only state/sessionId are read here.
+    val uiState = ui.collectAsStateWithLifecycle()
+    val state by remember(uiState) { derivedStateOf { uiState.value.state } }
+    val sessionId by remember(uiState) { derivedStateOf { uiState.value.sessionId } }
     val held by info.collectAsStateWithLifecycle()
-    val state = status.state
     val live = state == ConnectionState.Connected
-    val exitKey = NetworkInfoRepository.exitKey(status.sessionId, exitGeneration)
+    val exitKey = NetworkInfoRepository.exitKey(sessionId, exitGeneration)
     val net = held.takeIf { live && it.exitKey == exitKey } ?: NetworkInfo()
     LaunchedEffect(visible, live, exitKey, locatesExit) {
         if (visible && live && locatesExit && held.exitKey != exitKey) onLocate(exitKey)
@@ -360,11 +376,7 @@ private fun NoirStatusPill(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (live) {
-                    NoirOdometer(
-                        text = NoirHomeFormat.elapsed(status.elapsedSeconds),
-                        style = NoirType.mono(11.sp),
-                        color = c.text2,
-                    )
+                    DockElapsed(uiState)
                 } else {
                     Text(
                         stateText,

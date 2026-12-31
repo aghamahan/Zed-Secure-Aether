@@ -31,7 +31,88 @@ class SniSpoofController(
         val hostOk = Regex("^[A-Za-z0-9.\\[\\]:-]{1,255}$").matches(connectTarget)
         val sniOk = Regex("^[A-Za-z0-9.-]{1,253}$").matches(fakeSni)
         val utlsOk = utls in setOf("firefox", "chrome", "safari", "edge", "random")
-        if (!hostOk || !sniOk || !utlsOk || listenPort !in 1..65535) {
+        // Rust-first (3.4.56, op extra12_cert_sni_endpoint,
+        // modes endpoint + snispoof_gate): host/port and presence
+        // markers only. The endpoint decision is used only when
+        // Kotlin parses the same host/port unambiguously (single
+        // colon or bracketed IPv6); a bare host or unbracketed
+        // IPv6 keeps the exact Kotlin regex gate. Null/malformed/
+        // mismatched wire also falls back to that gate, and the
+        // validated Rust decisions are ANDed fail-closed with it.
+        fun rustFields(input: String): Map<String, String>? {
+            val out = RustBrain.brainCall("extra12_cert_sni_endpoint", input) ?: return null
+            val fields = mutableMapOf<String, String>()
+            for (line in out.split('\n')) {
+                val i = line.indexOf('=')
+                if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                    return null
+                }
+            }
+            return fields
+        }
+        val endpointParts: Pair<String, Int>? = when {
+            connectTarget.startsWith("[") -> {
+                val close = connectTarget.indexOf(']')
+                val port = if (close > 0) {
+                    connectTarget.substring(close + 1).removePrefix(":").toIntOrNull()
+                } else {
+                    null
+                }
+                if (close > 1 && port != null) {
+                    connectTarget.substring(1, close) to port
+                } else {
+                    null
+                }
+            }
+            connectTarget.count { it == ':' } == 1 -> {
+                val host = connectTarget.substringBefore(':')
+                val port = connectTarget.substringAfter(':').toIntOrNull()
+                if (host.isNotEmpty() && port != null) host to port else null
+            }
+            else -> null
+        }
+        val rustEndpointOk = endpointParts?.let { (host, port) ->
+            val fields = rustFields("mode=endpoint\nendpoint=$connectTarget")
+            val expected = if (port in 1..65535) {
+                mapOf(
+                    "decision" to "ok",
+                    "host" to host,
+                    "port" to port.toString(),
+                    "ipv6" to if (connectTarget.startsWith("[")) "1" else "0",
+                )
+            } else {
+                mapOf(
+                    "decision" to "reject",
+                    "reason" to "bad_endpoint",
+                    "host" to "",
+                    "port" to "0",
+                    "ipv6" to "0",
+                )
+            }
+            if (fields == expected) fields.getValue("decision") == "ok" else null
+        }
+        val gateFields = rustFields(
+            "mode=snispoof_gate\nschemeOk=1" +
+                "\nunderlying=${if (connectTarget.isNotBlank()) "x" else ""}" +
+                "\nfakeSni=${if (fakeSni.isNotBlank()) "x" else ""}",
+        )
+        val gateOk = connectTarget.isNotBlank() && fakeSni.isNotBlank()
+        val rustGateOk = if (gateFields == mapOf(
+                "decision" to if (gateOk) "ok" else "reject",
+                "reason" to when {
+                    gateOk -> ""
+                    connectTarget.isBlank() -> "empty_link"
+                    else -> "blank_fake_sni"
+                },
+            )
+        ) {
+            gateFields.getValue("decision") == "ok"
+        } else {
+            null
+        }
+        if (!hostOk || !sniOk || !utlsOk || listenPort !in 1..65535 ||
+            rustEndpointOk == false || rustGateOk == false
+        ) {
             Log.e(TAG, "sni-spoof parameters rejected")
             return false
         }

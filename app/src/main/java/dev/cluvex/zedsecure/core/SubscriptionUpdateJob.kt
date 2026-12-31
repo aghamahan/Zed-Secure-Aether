@@ -11,6 +11,7 @@ import dev.cluvex.zedsecure.ZedSecureApp
 import dev.cluvex.zedsecure.domain.config.Subscription
 import dev.cluvex.zedsecure.domain.config.SubscriptionSchedule
 import dev.cluvex.zedsecure.domain.model.AppSettings
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,6 +25,84 @@ object SubscriptionUpdateScheduler {
 
     fun sync(context: Context, settings: AppSettings, subscriptions: List<Subscription>) {
         val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
+        // Rust-first (3.4.55, op extra12b_subscription_auto_update):
+        // presence bits and schedule numbers only; subscription
+        // URLs/names/ids never cross. Null/malformed wire,
+        // fallback_kotlin, or any field disagreeing with the
+        // Kotlin schedule below falls back to that Kotlin body.
+        // Kotlin still owns JobScheduler and every fetch.
+        val pendingJob = scheduler.getPendingJob(JOB_ID)
+        val kotlinPeriodHours = SubscriptionSchedule.periodHours(
+            subscriptions, settings.subscriptionUpdateIntervalHours,
+        )
+        val kotlinPeriodMs = (kotlinPeriodHours * 900_000L)
+            .coerceAtLeast(JobInfo.getMinPeriodMillis())
+        val kotlinFlexMs = (kotlinPeriodMs / 4).coerceAtLeast(JobInfo.getMinFlexMillis())
+        val enabledCount = subscriptions.count { it.enabled }
+        val rust = rustBrainCall(
+            "extra12b_subscription_auto_update",
+            "autoUpdate=${if (settings.autoUpdateSubscriptions) 1 else 0}" +
+                "\nglobalIntervalHours=${settings.subscriptionUpdateIntervalHours}" +
+                "\nnowMs=${System.currentTimeMillis()}" +
+                "\nminPeriodMs=${JobInfo.getMinPeriodMillis()}" +
+                "\nminFlexMs=${JobInfo.getMinFlexMillis()}" +
+                "\npendingIntervalMs=${pendingJob?.intervalMillis ?: -1}" +
+                "\n---\n" + subscriptions.joinToString("\n") { sub ->
+                    "${if (sub.enabled) 1 else 0}|${if (sub.url.isNotBlank()) 1 else 0}|" +
+                        "${if (sub.isGeph) 1 else 0}|${sub.lastUpdated}|" +
+                        "${sub.updateIntervalHours?.toString().orEmpty()}"
+                },
+        )?.let { out ->
+            val f = mutableMapOf<String, String>()
+            for (line in out.split('\n')) {
+                val i = line.indexOf('=')
+                if (i <= 0 || f.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                    return@let null
+                }
+            }
+            val expectedSchedule = when {
+                !settings.autoUpdateSubscriptions || enabledCount == 0 -> "cancel"
+                pendingJob != null && pendingJob.intervalMillis == kotlinPeriodMs -> "keep"
+                else -> "schedule_persisted"
+            }
+            val dueCount = f["dueCount"]?.toIntOrNull()
+            if (f["decision"] != "ok" || f["fallback_kotlin"] == "1" ||
+                f["schedule"] != expectedSchedule ||
+                f["periodHours"]?.toIntOrNull() != kotlinPeriodHours ||
+                f["periodMs"]?.toLongOrNull() != kotlinPeriodMs ||
+                f["flexMs"]?.toLongOrNull() != kotlinFlexMs ||
+                f["enabledCount"]?.toIntOrNull() != enabledCount ||
+                f["corrupt"] != "0" || dueCount == null || dueCount !in 0..enabledCount ||
+                f["fetch"] != if (settings.autoUpdateSubscriptions && dueCount > 0) "1" else "0"
+            ) {
+                null
+            } else {
+                f
+            }
+        }
+        if (rust != null) {
+            when (rust.getValue("schedule")) {
+                "cancel" -> if (pendingJob != null) scheduler.cancel(JOB_ID)
+                "keep" -> Unit
+                else -> {
+                    val job = JobInfo.Builder(
+                        JOB_ID, ComponentName(context, SubscriptionUpdateJobService::class.java),
+                    )
+                        .setPersisted(true)
+                        .setPeriodic(
+                            rust.getValue("periodMs").toLong(),
+                            rust.getValue("flexMs").toLong(),
+                        )
+                        .build()
+                    val result = runCatching { scheduler.schedule(job) }
+                        .getOrDefault(JobScheduler.RESULT_FAILURE)
+                    if (result != JobScheduler.RESULT_SUCCESS) {
+                        Log.w(TAG, "could not schedule the subscription update job")
+                    }
+                }
+            }
+            return
+        }
         if (!settings.autoUpdateSubscriptions || subscriptions.none { it.enabled }) {
             if (scheduler.getPendingJob(JOB_ID) != null) scheduler.cancel(JOB_ID)
             return

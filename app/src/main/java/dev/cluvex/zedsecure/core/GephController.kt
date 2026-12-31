@@ -8,6 +8,7 @@ import dev.cluvex.zedsecure.domain.config.GephAccount
 import dev.cluvex.zedsecure.domain.config.GephConfigBuilder
 import dev.cluvex.zedsecure.domain.config.GephExit
 import dev.cluvex.zedsecure.domain.config.GephProfile
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
@@ -103,14 +104,97 @@ class GephController(context: Context, private val stem: String = "tunnel") {
         this.socksPort = socksPort
         secret = if (dryRun) "" else profile.secret.trim()
         val bin = binary(appContext)
-        if (!bin.isFile || !bin.canExecute()) {
-            failure = Failure.Missing
+        // Rust-first (op geph_start_decision): secretPresent
+        // flag, binary presence/executability, stem and ports
+        // only; the secret itself never crosses. Start is AND:
+        // a validated Rust refuse blocks a Kotlin start, and a
+        // Rust start can never override a Kotlin refuse
+        // (invalid secret / missing core); null/malformed wire
+        // falls back to Kotlin. The local-proxy auth env below
+        // stays Kotlin-gated exactly as before.
+        val secretPresent = profile.secret.isNotBlank()
+        val kotlinFailure = when {
+            !dryRun && !secretPresent -> Failure.InvalidSecret
+            !bin.isFile || !bin.canExecute() -> Failure.Missing
+            else -> null
+        }
+        val kotlinFailureText = if (
+            kotlinFailure == Failure.InvalidSecret
+        ) {
+            "no Geph account secret in the profile"
+        } else {
+            ""
+        }
+        val kotlinStem = if (dryRun) "query" else this.stem
+        val rustDecision = if (
+            this.stem.any { it == '\n' || it == '\r' }
+        ) {
+            null
+        } else {
+            rustFields(
+                "geph_start_decision",
+                buildString {
+                    appendLine("dryRun=${if (dryRun) 1 else 0}")
+                    appendLine(
+                        "secretPresent=${if (secretPresent) 1 else 0}",
+                    )
+                    appendLine(
+                        "binaryPresent=${if (bin.isFile) 1 else 0}",
+                    )
+                    appendLine(
+                        "binaryExecutable=" +
+                            if (bin.canExecute()) 1 else 0,
+                    )
+                    appendLine("stem=${this@GephController.stem}")
+                    appendLine("socksPort=$socksPort")
+                },
+            )?.takeIf { fields ->
+                fields.keys == setOf(
+                    "action", "failure", "failureText", "stem",
+                    "needsLocalProxyAuth", "dialMode",
+                ) &&
+                    fields["action"] in setOf("start", "refuse") &&
+                    fields["failure"] in setOf(
+                        "", "InvalidSecret", "Missing",
+                    ) &&
+                    (fields["action"] == "start") ==
+                    fields["failure"].isNullOrEmpty() &&
+                    fields["failureText"] == if (
+                        fields["failure"] == "InvalidSecret"
+                    ) {
+                        "no Geph account secret in the profile"
+                    } else {
+                        ""
+                    } &&
+                    fields["stem"] == kotlinStem &&
+                    fields["needsLocalProxyAuth"] == if (
+                        !dryRun && socksPort > 0
+                    ) {
+                        "1"
+                    } else {
+                        "0"
+                    } &&
+                    fields["dialMode"] == "direct_only"
+            }
+        }
+        if (kotlinFailure != null) {
+            failure = kotlinFailure
+            failureText = kotlinFailureText
+            return false
+        }
+        if (rustDecision != null && rustDecision["action"] != "start") {
+            failure = when (rustDecision["failure"]) {
+                "InvalidSecret" -> Failure.InvalidSecret
+                else -> Failure.Missing
+            }
+            failureText = rustDecision["failureText"].orEmpty()
             return false
         }
         // noBackupFilesDir: the cache holds auth tokens and the config
         // holds the secret; neither belongs in a backup.
         val dir = File(appContext.noBackupFilesDir, "geph").apply { mkdirs() }
-        val stem = if (dryRun) "query" else this.stem
+        // Validated equal to the Kotlin stem above when present.
+        val stem = rustDecision?.get("stem") ?: kotlinStem
         val config = File(dir, "$stem-config.json")
         val socket = File(dir, "$stem.sock")
         // The cache is keyed by credential hash so two accounts never
@@ -183,24 +267,191 @@ class GephController(context: Context, private val stem: String = "tunnel") {
      * port succeeds (conn_info alone only means a session exists).
      * First runs fetch routes from the broker, hence the budget.
      */
+    /**
+     * Strict key=value wire parse for the Rust-first decisions
+     * in this controller: duplicate/missing/extra fields are
+     * malformed (null) and the caller falls back to Kotlin.
+     */
+    private fun rustFields(
+        op: String,
+        input: String,
+    ): Map<String, String>? {
+        val out = rustBrainCall(op, input) ?: return null
+        val fields = mutableMapOf<String, String>()
+        for (line in out.split('\n')) {
+            if (line.isEmpty()) continue
+            val i = line.indexOf('=')
+            if (i <= 0 ||
+                fields.put(line.substring(0, i), line.substring(i + 1)) != null
+            ) {
+                return null
+            }
+        }
+        return fields
+    }
+
     fun awaitReady(budgetMs: Long = READY_BUDGET_MS): Boolean {
         val end = System.currentTimeMillis() + budgetMs
         var announced = false
         var tries = 0
+        // Rust-first (op geph_readiness_step): one step per
+        // existing loop iteration, fed only with observations
+        // this loop already made (stopping/running flags, the
+        // canonical Connected state, the one traffic probe's
+        // result, probe count, budget/failure flags) -- no
+        // extra conn_info RPC and no extra traffic probe, and
+        // the secret never crosses. Ready is AND of the Kotlin
+        // probe and any validated Rust step; tries/log/poll
+        // values are consumed only on exact equality with
+        // Kotlin; null/malformed wire falls back to Kotlin.
+        // The budget check stays the loop condition, so
+        // in-loop steps ride budgetExpired=0 and the expiry
+        // step runs once after the loop, exactly where Kotlin
+        // sets Failure.Timeout.
+        fun rustStep(
+            connected: Boolean,
+            probeOk: Boolean,
+            budgetExpired: Boolean,
+        ): Map<String, String>? = rustFields(
+            "geph_readiness_step",
+            buildString {
+                appendLine("stopping=${if (stopping) 1 else 0}")
+                appendLine("running=${if (isRunning) 1 else 0}")
+                appendLine(
+                    "connState=" +
+                        if (connected) STATE_CONNECTED else "",
+                )
+                appendLine("probeOk=${if (probeOk) 1 else 0}")
+                appendLine("probeTries=$tries")
+                appendLine(
+                    "budgetExpired=${if (budgetExpired) 1 else 0}",
+                )
+                appendLine(
+                    "hasFailure=${if (failure != null) 1 else 0}",
+                )
+            },
+        )?.takeIf { fields ->
+            fields.keys == setOf(
+                "action", "probeTries", "logProbeFailure",
+                "setFailure", "readyBudgetMs", "probeTimeoutMs",
+                "pollMs", "controlBudgetMs", "rpcTimeoutMs",
+                "stopRpcTimeoutMs",
+            ) &&
+                fields["action"] in setOf(
+                    "ready", "probe_again", "poll", "fail",
+                ) &&
+                fields["logProbeFailure"] in setOf("0", "1") &&
+                fields["setFailure"] in setOf("", "Timeout") &&
+                fields["readyBudgetMs"] == READY_BUDGET_MS.toString() &&
+                fields["probeTimeoutMs"] == PROBE_TIMEOUT_MS.toString() &&
+                fields["pollMs"] == POLL_MS.toString() &&
+                fields["controlBudgetMs"] ==
+                CONTROL_BUDGET_MS.toString() &&
+                fields["rpcTimeoutMs"] == RPC_TIMEOUT_MS.toString() &&
+                fields["stopRpcTimeoutMs"] ==
+                STOP_RPC_TIMEOUT_MS.toString()
+        }
         while (System.currentTimeMillis() < end) {
-            if (stopping || !isRunning) return false
+            if (stopping || !isRunning) {
+                // Validated Rust fail step or Kotlin fallback;
+                // either way this loop fails at once, as before.
+                rustStep(
+                    connected = false,
+                    probeOk = false,
+                    budgetExpired = false,
+                )?.takeIf { fields ->
+                    fields["action"] == "fail" &&
+                        fields["probeTries"]?.toIntOrNull() == tries &&
+                        fields["logProbeFailure"] == "0" &&
+                        fields["setFailure"].isNullOrEmpty()
+                }
+                return false
+            }
+            var sleepMs = POLL_MS
             if (connState() == STATE_CONNECTED) {
                 if (!announced) {
                     announced = true
                     Log.i(TAG, "session connected; proving traffic through the tunnel")
                 }
-                if (TunnelReadiness.verify(socksPort, timeoutMs = PROBE_TIMEOUT_MS)) return true
-                tries++
-                if (tries % 3 == 0) Log.i(TAG, "tunnel carries nothing yet (probe $tries)")
+                val probeOk = TunnelReadiness.verify(
+                    socksPort, timeoutMs = PROBE_TIMEOUT_MS,
+                )
+                val step = rustStep(
+                    connected = true,
+                    probeOk = probeOk,
+                    budgetExpired = false,
+                )
+                if (probeOk) {
+                    // Ready only AND: a validated Rust step
+                    // that does not say ready blocks ready
+                    // fail-closed (counted as a failed probe
+                    // below); Rust ready alone, without the
+                    // Kotlin traffic probe, never readies.
+                    val rustReady = step?.takeIf { fields ->
+                        fields["probeTries"]?.toIntOrNull() == tries &&
+                            fields["logProbeFailure"] == "0" &&
+                            fields["setFailure"].isNullOrEmpty()
+                    }?.get("action")
+                    if (rustReady == null || rustReady == "ready") {
+                        return true
+                    }
+                }
+                val rustTries = step?.takeIf { fields ->
+                    fields["action"] == "probe_again" &&
+                        fields["probeTries"]?.toIntOrNull() == tries + 1 &&
+                        fields["logProbeFailure"] == if (
+                            (tries + 1) % 3 == 0
+                        ) {
+                            "1"
+                        } else {
+                            "0"
+                        } &&
+                        fields["setFailure"].isNullOrEmpty()
+                }
+                tries = rustTries?.get("probeTries")?.toIntOrNull()
+                    ?: (tries + 1)
+                val logProbeFailure = rustTries
+                    ?.get("logProbeFailure")?.let { it == "1" }
+                    ?: (tries % 3 == 0)
+                if (logProbeFailure) {
+                    Log.i(TAG, "tunnel carries nothing yet (probe $tries)")
+                }
+            } else {
+                // Poll step only; connState already read above,
+                // its raw value never crosses (canonical only).
+                // Its pollMs is consumed only on exact equality
+                // with Kotlin's POLL_MS (validated in rustStep).
+                sleepMs = rustStep(
+                    connected = false,
+                    probeOk = false,
+                    budgetExpired = false,
+                )?.takeIf { fields ->
+                    fields["action"] == "poll" &&
+                        fields["probeTries"]?.toIntOrNull() == tries &&
+                        fields["logProbeFailure"] == "0" &&
+                        fields["setFailure"].isNullOrEmpty()
+                }?.get("pollMs")?.toLongOrNull() ?: POLL_MS
             }
-            runCatching { Thread.sleep(POLL_MS) }
+            runCatching { Thread.sleep(sleepMs) }
         }
-        if (failure == null && !stopping) failure = Failure.Timeout
+        val kotlinSetTimeout = failure == null && !stopping
+        val rustSetTimeout = rustStep(
+            connected = false,
+            probeOk = false,
+            budgetExpired = true,
+        )?.takeIf { fields ->
+            fields["action"] == "fail" &&
+                fields["probeTries"]?.toIntOrNull() == tries &&
+                fields["logProbeFailure"] == "0" &&
+                fields["setFailure"] == if (kotlinSetTimeout) {
+                    "Timeout"
+                } else {
+                    ""
+                }
+        }?.get("setFailure")
+        if (rustSetTimeout == "Timeout" || kotlinSetTimeout) {
+            if (failure == null && !stopping) failure = Failure.Timeout
+        }
         return false
     }
 
@@ -239,13 +490,50 @@ class GephController(context: Context, private val stem: String = "tunnel") {
      * Plain-English failure text. The parent wiring owns the string
      * resources; this stays usable before they exist.
      */
-    fun failureMessage(): String = when (failure) {
-        Failure.Missing -> "Geph core is not available on this device (arm64 only)"
-        Failure.InvalidSecret -> "Geph profile has no account secret"
-        Failure.Timeout -> "Geph did not connect in time"
-        Failure.Exited, null ->
-            if (failureText.isNotBlank()) "Geph stopped: ${failureText.take(200)}"
-            else "Geph stopped"
+    fun failureMessage(): String {
+        val kotlin = when (failure) {
+            Failure.Missing -> "Geph core is not available on this device (arm64 only)"
+            Failure.InvalidSecret -> "Geph profile has no account secret"
+            Failure.Timeout -> "Geph did not connect in time"
+            Failure.Exited, null ->
+                if (failureText.isNotBlank()) "Geph stopped: ${failureText.take(200)}"
+                else "Geph stopped"
+        }
+        // Rust-first (3.4.56, op geph_failure_message): failure
+        // kind, secretPresent flag and the already-scrubbed
+        // failure text only; the secret itself never crosses
+        // (scrub() runs again here before anything is sent).
+        // The Rust message is used only on exact equality with
+        // Kotlin, including scrubApplies; null/malformed/
+        // disagreeing wire, or text the key=value wire cannot
+        // carry, falls back to the Kotlin message unchanged.
+        val cleanText = scrub(failureText)
+        if (cleanText.any { it == '\n' || it == '\r' }) return kotlin
+        val rust = rustBrainCall(
+            "geph_failure_message",
+            "failure=${failure?.name.orEmpty()}\n" +
+                "failureText=$cleanText\n" +
+                "secretPresent=${if (secret.isNotEmpty()) 1 else 0}",
+        )?.let { out ->
+            val fields = mutableMapOf<String, String>()
+            for (line in out.split('\n')) {
+                if (line.isEmpty()) continue
+                val i = line.indexOf('=')
+                if (i <= 0 ||
+                    fields.put(line.substring(0, i), line.substring(i + 1)) != null
+                ) {
+                    return@let null
+                }
+            }
+            if (fields.keys != setOf("message", "scrubApplies") ||
+                fields["scrubApplies"] != if (secret.isNotEmpty()) "1" else "0"
+            ) {
+                null
+            } else {
+                fields["message"]
+            }
+        }
+        return if (rust != null && rust == kotlin) rust else kotlin
     }
 
     /** "Connected" / "Connecting" / "Disconnected", null if unreachable. */
@@ -300,18 +588,105 @@ class GephController(context: Context, private val stem: String = "tunnel") {
             }
         } ?: throw GephRpcException("Geph control socket closed without a reply")
         val response = JSONObject(line)
-        response.optJSONObject("error")?.let { error ->
-            throw GephRpcException(scrub(error.optString("message", "Geph RPC error")))
-        }
+        val error = response.optJSONObject("error")
         val result = response.opt("result")
-            ?: throw GephRpcException("Geph RPC reply had no result")
-        if (result is JSONObject && result.length() == 1) {
-            if (result.has("Ok")) return result.get("Ok").toString()
-            if (result.has("Err")) {
-                throw GephRpcException(scrub(result.optString("Err", "Geph RPC error")))
+        val resultObject = result as? JSONObject
+        // Kotlin decision first, exactly as before: error object
+        // wins, then missing result, then single-key Ok/Err
+        // unwrap, else the raw result. Messages are scrubbed
+        // before they can cross any wire or reach a log/UI.
+        val kotlinAction = when {
+            error != null -> "throw"
+            result == null -> "throw"
+            resultObject != null && resultObject.length() == 1 &&
+                resultObject.has("Ok") -> "return_ok"
+            resultObject != null && resultObject.length() == 1 &&
+                resultObject.has("Err") -> "throw"
+            else -> "return_result"
+        }
+        val kotlinMessage = when {
+            error != null ->
+                scrub(error.optString("message", "Geph RPC error"))
+            result == null -> "Geph RPC reply had no result"
+            resultObject != null && resultObject.length() == 1 &&
+                resultObject.has("Err") ->
+                scrub(resultObject.optString("Err", "Geph RPC error"))
+            else -> ""
+        }
+        // Rust-first (3.4.56, op geph_rpc_unwrap): reply shape
+        // flags and the already-scrubbed error message only;
+        // the result payload and the secret never cross. The
+        // Rust action selects the branch below only on exact
+        // equality with the Kotlin action and message;
+        // null/malformed/disagreeing wire, or a message the
+        // key=value wire cannot carry, falls back to Kotlin.
+        val wireMessage = if (error != null) kotlinMessage else
+            if (resultObject != null && resultObject.length() == 1 &&
+                resultObject.has("Err")
+            ) {
+                kotlinMessage
+            } else {
+                ""
+            }
+        val rustAction = if (wireMessage.any { it == '\n' || it == '\r' }) {
+            null
+        } else {
+            rustBrainCall(
+                "geph_rpc_unwrap",
+                buildString {
+                    appendLine("hasError=${if (error != null) 1 else 0}")
+                    appendLine(
+                        "errorMessage=${if (error != null) wireMessage else ""}",
+                    )
+                    appendLine("hasResult=${if (result != null) 1 else 0}")
+                    appendLine("resultKeyCount=${resultObject?.length() ?: 0}")
+                    appendLine(
+                        "resultHasOk=${if (resultObject?.has("Ok") == true) 1 else 0}",
+                    )
+                    appendLine(
+                        "resultHasErr=${if (resultObject?.has("Err") == true) 1 else 0}",
+                    )
+                    appendLine(
+                        "errMessage=" + if (error == null &&
+                            resultObject != null &&
+                            resultObject.length() == 1 &&
+                            resultObject.has("Err")
+                        ) {
+                            wireMessage
+                        } else {
+                            ""
+                        },
+                    )
+                },
+            )?.let { out ->
+                val fields = mutableMapOf<String, String>()
+                for (replyLine in out.split('\n')) {
+                    if (replyLine.isEmpty()) continue
+                    val i = replyLine.indexOf('=')
+                    if (i <= 0 ||
+                        fields.put(
+                            replyLine.substring(0, i),
+                            replyLine.substring(i + 1),
+                        ) != null
+                    ) {
+                        return@let null
+                    }
+                }
+                if (fields.keys != setOf("action", "message") ||
+                    fields["action"] != kotlinAction ||
+                    fields["message"] != kotlinMessage
+                ) {
+                    null
+                } else {
+                    fields["action"]
+                }
             }
         }
-        return result.toString()
+        return when (rustAction ?: kotlinAction) {
+            "return_ok" -> resultObject!!.get("Ok").toString()
+            "return_result" -> result!!.toString()
+            else -> throw GephRpcException(kotlinMessage)
+        }
     }
 
     /** Waits until the control socket answers conn_info. */
@@ -412,15 +787,99 @@ class GephController(context: Context, private val stem: String = "tunnel") {
                             ),
                         )
                     }.getOrNull()
+                    var pollMs = 2_000L
                     if (progress != null) {
                         onProgress(progress.optDouble("progress", 0.0))
                         val registered = progress.optString("secret")
-                        if (registered.isNotBlank() && registered != "null") {
-                            Log.i(TAG, "free account registered")
-                            return registered
+                        val kotlinRegistered =
+                            registered.isNotBlank() && registered != "null"
+                        val kotlinAction = when {
+                            kotlinRegistered -> "registered"
+                            !controller.isRunning ||
+                                System.currentTimeMillis() >= end -> "fail"
+                            else -> "poll_again"
+                        }
+                        // Rust-first (3.4.56, op geph_secret_check):
+                        // registration poll flags only; the
+                        // registered secret itself never crosses
+                        // (only present / null-literal kind). The
+                        // Rust action selects the branch only on
+                        // exact equality with Kotlin, including
+                        // poll/budget constants; null/malformed/
+                        // disagreeing wire falls back to Kotlin.
+                        val rustAction = rustBrainCall(
+                            "geph_secret_check",
+                            buildString {
+                                appendLine("secretPresent=1")
+                                appendLine("queryEngineReady=1")
+                                appendLine("brokerError=0")
+                                appendLine("accountParsed=0")
+                                appendLine(
+                                    "registeredSecretPresent=" +
+                                        if (registered.isNotBlank()) 1 else 0,
+                                )
+                                appendLine(
+                                    "registeredSecretKind=" +
+                                        if (registered == "null") {
+                                            "null_literal"
+                                        } else {
+                                            ""
+                                        },
+                                )
+                                appendLine(
+                                    "running=" +
+                                        if (controller.isRunning) 1 else 0,
+                                )
+                                appendLine(
+                                    "budgetExpired=" +
+                                        if (System.currentTimeMillis() >= end) {
+                                            1
+                                        } else {
+                                            0
+                                        },
+                                )
+                            },
+                        )?.let { out ->
+                            val fields = mutableMapOf<String, String>()
+                            for (line in out.split('\n')) {
+                                if (line.isEmpty()) continue
+                                val i = line.indexOf('=')
+                                if (i <= 0 ||
+                                    fields.put(
+                                        line.substring(0, i),
+                                        line.substring(i + 1),
+                                    ) != null
+                                ) {
+                                    return@let null
+                                }
+                            }
+                            if (fields.keys != setOf(
+                                    "result", "unreachableReason",
+                                    "registrationAction",
+                                    "registrationPollMs",
+                                    "registrationBudgetMs",
+                                ) ||
+                                fields["registrationAction"] != kotlinAction ||
+                                fields["registrationPollMs"] != "2000" ||
+                                fields["registrationBudgetMs"] != "900000"
+                            ) {
+                                null
+                            } else {
+                                pollMs = fields.getValue("registrationPollMs")
+                                    .toLong()
+                                fields["registrationAction"]
+                            }
+                        }
+                        when (rustAction ?: kotlinAction) {
+                            "registered" -> {
+                                Log.i(TAG, "free account registered")
+                                return registered
+                            }
+                            "fail" -> return null
+                            else -> Unit // poll_again
                         }
                     }
-                    runCatching { Thread.sleep(2_000) }
+                    runCatching { Thread.sleep(pollMs) }
                 }
                 Log.w(TAG, "registration timed out")
                 return null
@@ -452,11 +911,100 @@ class GephController(context: Context, private val stem: String = "tunnel") {
          * unreachable broker. Blocking -- call off the main thread.
          */
         fun validateSecret(context: Context, secret: String): SecretCheck {
-            if (secret.isBlank()) return SecretCheck.WrongSecret
+            // Rust-first (3.4.56, op geph_secret_check): only
+            // blank-ness and broker-outcome flags cross the
+            // wire; the pasted secret itself never does. The
+            // Rust result selects the branch at the end only on
+            // exact equality with the Kotlin outcome below;
+            // null/malformed/disagreeing wire falls back to
+            // Kotlin unchanged. A blank secret is WrongSecret
+            // without starting the core, exactly as before.
+            fun rustResult(
+                secretPresent: Boolean,
+                queryEngineReady: Boolean,
+                brokerError: Boolean,
+                accountParsed: Boolean,
+            ): String? = rustBrainCall(
+                "geph_secret_check",
+                buildString {
+                    appendLine("secretPresent=${if (secretPresent) 1 else 0}")
+                    appendLine(
+                        "queryEngineReady=${if (queryEngineReady) 1 else 0}",
+                    )
+                    appendLine("brokerError=${if (brokerError) 1 else 0}")
+                    appendLine("accountParsed=${if (accountParsed) 1 else 0}")
+                    // Registration poll facts are not part of a
+                    // secret check; neutral values, output unused.
+                    appendLine("registeredSecretPresent=0")
+                    appendLine("registeredSecretKind=")
+                    appendLine("running=1")
+                    appendLine("budgetExpired=0")
+                },
+            )?.let { out ->
+                val fields = mutableMapOf<String, String>()
+                for (line in out.split('\n')) {
+                    if (line.isEmpty()) continue
+                    val i = line.indexOf('=')
+                    if (i <= 0 ||
+                        fields.put(line.substring(0, i), line.substring(i + 1)) != null
+                    ) {
+                        return@let null
+                    }
+                }
+                val result = fields["result"]
+                val expectedReason =
+                    if (result == "unreachable_core_did_not_start") {
+                        "Geph core did not start"
+                    } else {
+                        ""
+                    }
+                if (fields.keys != setOf(
+                        "result", "unreachableReason",
+                        "registrationAction", "registrationPollMs",
+                        "registrationBudgetMs",
+                    ) ||
+                    result !in setOf(
+                        "wrong_secret", "unreachable_core_did_not_start",
+                        "unreachable_broker", "valid",
+                    ) ||
+                    fields["unreachableReason"] != expectedReason ||
+                    fields["registrationAction"] != "poll_again" ||
+                    fields["registrationPollMs"] != "2000" ||
+                    fields["registrationBudgetMs"] != "900000"
+                ) {
+                    null
+                } else {
+                    result
+                }
+            }
+            if (secret.isBlank()) {
+                val rust = rustResult(
+                    secretPresent = false,
+                    queryEngineReady = false,
+                    brokerError = false,
+                    accountParsed = false,
+                )
+                return when (rust?.takeIf { it == "wrong_secret" }
+                    ?: "wrong_secret") {
+                    else -> SecretCheck.WrongSecret
+                }
+            }
             val controller = GephController(context)
             try {
                 if (!controller.startQuery() || !controller.awaitControl(CONTROL_BUDGET_MS)) {
-                    return SecretCheck.Unreachable("Geph core did not start")
+                    val rust = rustResult(
+                        secretPresent = true,
+                        queryEngineReady = false,
+                        brokerError = false,
+                        accountParsed = false,
+                    )
+                    return when (rust?.takeIf {
+                        it == "unreachable_core_did_not_start"
+                    } ?: "unreachable_core_did_not_start") {
+                        else -> SecretCheck.Unreachable(
+                            "Geph core did not start",
+                        )
+                    }
                 }
                 val params = GephConfigBuilder.paramsArray(
                     GephConfigBuilder.credentialParam(secret),
@@ -468,15 +1016,34 @@ class GephController(context: Context, private val stem: String = "tunnel") {
                     // secret; scrub it here before it can reach a log/UI.
                     val reason = (e.message ?: "broker unreachable")
                         .replace(secret.trim(), "<redacted>")
-                    return SecretCheck.Unreachable(reason)
+                    val rust = rustResult(
+                        secretPresent = true,
+                        queryEngineReady = true,
+                        brokerError = true,
+                        accountParsed = false,
+                    )
+                    return when (rust?.takeIf { it == "unreachable_broker" }
+                        ?: "unreachable_broker") {
+                        else -> SecretCheck.Unreachable(reason)
+                    }
                 }
                 val account = GephConfigBuilder.parseAccount(result)
-                return if (account == null) SecretCheck.WrongSecret
-                else SecretCheck.Valid(account)
+                val kotlinResult = if (account == null) "wrong_secret" else "valid"
+                val rust = rustResult(
+                    secretPresent = true,
+                    queryEngineReady = true,
+                    brokerError = false,
+                    accountParsed = account != null,
+                )
+                return when (if (rust == kotlinResult) rust else kotlinResult) {
+                    "valid" -> SecretCheck.Valid(account!!)
+                    else -> SecretCheck.WrongSecret
+                }
             } finally {
                 controller.stop()
             }
         }
+
     }
 
     sealed interface SecretCheck {

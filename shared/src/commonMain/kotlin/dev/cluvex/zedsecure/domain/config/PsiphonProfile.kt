@@ -96,6 +96,124 @@ object PsiphonConfigBuilder {
         else -> MODE_AUTO
     }
 
+    private fun protocolList(raw: String?): List<String> =
+        raw.orEmpty().split(',').filter { it.isNotEmpty() }
+
+    /**
+     * Rust-first (op psiphon_protocol_selection): mode, egress
+     * country and protocol names only -- CDN IPs/SNI endpoints,
+     * the upstream proxy URL and its local-auth token never
+     * cross. Strict parse; mode/tactics/fronting/egress/helper
+     * constants and the upstream/lost derivations must match
+     * Kotlin exactly, else null and the caller falls back to
+     * the Kotlin list unchanged. The protocol list itself is
+     * not required equal: callers intersect it with the Kotlin
+     * (filtered) list, so Rust can only narrow, never widen,
+     * the protocols that reach the core.
+     */
+    private fun rustProtocolSelection(
+        rawMode: String,
+        country: String,
+        limitProtocols: List<String>?,
+    ): Map<String, String>? {
+        if (listOf(rawMode, country).any { value ->
+                value.any { it == '\n' || it == '\r' }
+            } ||
+            limitProtocols.orEmpty().any { protocol ->
+                protocol.any { it == '\n' || it == '\r' || it == ',' }
+            }
+        ) {
+            return null
+        }
+        val out = rustBrainCall(
+            "psiphon_protocol_selection",
+            buildString {
+                appendLine("mode=$rawMode")
+                appendLine("country=$country")
+                appendLine(
+                    "hasLimitProtocols=" +
+                        if (limitProtocols != null) 1 else 0,
+                )
+                appendLine(
+                    "limitProtocols=" +
+                        limitProtocols.orEmpty().joinToString(","),
+                )
+            },
+        ) ?: return null
+        val fields = mutableMapOf<String, String>()
+        for (line in out.split('\n')) {
+            if (line.isEmpty()) continue
+            val i = line.indexOf('=')
+            if (i <= 0 ||
+                fields.put(line.substring(0, i), line.substring(i + 1)) != null
+            ) {
+                return null
+            }
+        }
+        val kotlinMode = mode(rawMode)
+        val rustProtocols = protocolList(fields["protocols"])
+        val rustUpstream = protocolList(fields["upstreamProtocols"])
+        val modeList = if (kotlinMode == MODE_CDN) {
+            CDN_PROTOCOLS
+        } else {
+            NON_INPROXY_PROTOCOLS
+        }
+        if (fields.keys != setOf(
+                "mode", "protocols", "disableTactics", "cdnFronting",
+                "upstreamProtocols", "upstreamOmitsLimit",
+                "protocolsLostToUpstream", "protocolsLostByMode",
+                "helperProtocols", "egressRegion", "helperMode",
+                "helperWorkers", "helperTunnels",
+            ) ||
+            fields["mode"] != kotlinMode ||
+            fields["disableTactics"] != "1" ||
+            fields["cdnFronting"] != if (kotlinMode == MODE_CDN) {
+                "1"
+            } else {
+                "0"
+            } ||
+            rustUpstream != rustProtocols.filterNot {
+                it.contains("QUIC")
+            } ||
+            fields["upstreamOmitsLimit"] != if (rustUpstream.isEmpty()) {
+                "1"
+            } else {
+                "0"
+            } ||
+            protocolList(fields["protocolsLostToUpstream"]) !=
+            rustProtocols.filter { it.contains("QUIC") } ||
+            protocolList(fields["protocolsLostByMode"]) !=
+            modeList.filter { it.contains("QUIC") } ||
+            protocolList(fields["helperProtocols"]) != HELPER_PROTOCOLS ||
+            fields["egressRegion"] != country.trim().uppercase() ||
+            fields["helperMode"] != MODE_DIRECT ||
+            fields["helperWorkers"] != "8" ||
+            fields["helperTunnels"] != "1"
+        ) {
+            return null
+        }
+        return fields
+    }
+
+    /**
+     * Intersection of the Kotlin (filtered) list with a Rust
+     * list, Kotlin order kept. An empty intersection against a
+     * non-empty Kotlin list is a mismatch, not a licence to
+     * omit/widen the limit: fall back to Kotlin unchanged.
+     */
+    private fun intersectProtocols(
+        kotlin: List<String>,
+        rust: List<String>?,
+    ): List<String> {
+        if (rust == null) return kotlin
+        val intersection = kotlin.filter { it in rust }
+        return if (intersection.isEmpty() && kotlin.isNotEmpty()) {
+            kotlin
+        } else {
+            intersection
+        }
+    }
+
     @OptIn(ExperimentalEncodingApi::class)
     fun build(
         profile: PsiphonProfile,
@@ -106,6 +224,23 @@ object PsiphonConfigBuilder {
         tunnelPoolSize: Int = 1,
         limitProtocols: List<String>? = null,
     ): String {
+        // Kotlin selection first: explicit limit wins, CDN mode
+        // gets the authenticated CDN list only, direct/auto the
+        // non-inproxy list. Rust selection (above) can only
+        // narrow it by intersection.
+        val kotlinProtocols = limitProtocols
+            ?: if (mode(profile.mode) == MODE_CDN) {
+                CDN_PROTOCOLS
+            } else {
+                NON_INPROXY_PROTOCOLS
+            }
+        val selection = rustProtocolSelection(
+            profile.mode, profile.country, limitProtocols,
+        )
+        val effectiveProtocols = intersectProtocols(
+            kotlinProtocols,
+            selection?.let { protocolList(it["protocols"]) },
+        )
         rustBrainCall(
             "psiphon_config",
             buildString {
@@ -118,7 +253,18 @@ object PsiphonConfigBuilder {
                 appendLine("mode=${mode(profile.mode)}")
                 appendLine("cdnIps=${ipCandidates(profile.cdnIps).joinToString(" ")}")
                 appendLine("cdnSni=${sniCandidates(profile.cdnSni).joinToString(" ")}")
-                if (limitProtocols != null) appendLine("limitProtocols=${limitProtocols.joinToString(",")}")
+                // The intersected list rides as the explicit
+                // limit so the Rust config builder emits exactly
+                // it; an empty effective list keeps the old
+                // empty-limit line shape.
+                if (effectiveProtocols.isNotEmpty()) {
+                    appendLine(
+                        "limitProtocols=" +
+                            effectiveProtocols.joinToString(","),
+                    )
+                } else if (limitProtocols != null) {
+                    appendLine("limitProtocols=")
+                }
             },
         )?.takeIf { it.startsWith("{") }?.let { return it }
         val region = profile.country.trim().uppercase()
@@ -165,48 +311,53 @@ object PsiphonConfigBuilder {
             // FRONTED-MEEK-CDN-OSSH is likewise CDN-mode only now.
             if (mode(profile.mode) == MODE_CDN) putCdnFronting(profile)
 
-            when {
-                // 3.4.15: explicit protocol limit (Aether handshake
-                // helper) wins over the mode list; tactics stay off.
-                limitProtocols != null -> {
-                    putJsonArray("LimitTunnelProtocols") { limitProtocols.forEach { add(it) } }
-                    put("DisableTactics", true)
-                }
-                mode(profile.mode) == MODE_CDN -> {
-                    putJsonArray("LimitTunnelProtocols") { CDN_PROTOCOLS.forEach { add(it) } }
-                    put("DisableTactics", true)
-                }
-                mode(profile.mode) == MODE_DIRECT -> {
-                    putJsonArray("LimitTunnelProtocols") { NON_INPROXY_PROTOCOLS.forEach { add(it) } }
-                    put("DisableTactics", true)
-                }
-                else -> {
-                    putJsonArray("LimitTunnelProtocols") { NON_INPROXY_PROTOCOLS.forEach { add(it) } }
-                    // 3.4.12: tactics must stay off in auto too. With
-                    // tactics on, server tactics override the pool cap
-                    // (log peak 50 vs configured 12) and force
-                    // INPROXY-WEBRTC candidates despite the protocol
-                    // limit and zero inproxy probability; STUN then
-                    // times out and no tunnel establishes. The Aether
-                    // helper already connects with MODE_DIRECT
-                    // (tactics off, pool 8).
-                    put("DisableTactics", true)
-                }
+            // Effective list computed above: explicit limit
+            // (3.4.15 Aether handshake helper) wins over the mode
+            // list, CDN mode gets CDN_PROTOCOLS only, direct/auto
+            // NON_INPROXY_PROTOCOLS, intersected with the Rust
+            // selection. Tactics stay off in every branch
+            // (3.4.12: with tactics on, server tactics override
+            // the pool cap and force INPROXY-WEBRTC candidates
+            // despite the protocol limit and zero inproxy
+            // probability; STUN then times out and no tunnel
+            // establishes).
+            putJsonArray("LimitTunnelProtocols") {
+                effectiveProtocols.forEach { add(it) }
             }
+            put("DisableTactics", true)
         }
         return config.toString()
     }
 
     fun withUpstreamProxy(configJson: String, socksPort: Int): String {
         val root = Json.parseToJsonElement(configJson).jsonObject
-        val filtered = (root["LimitTunnelProtocols"] as? JsonArray)
+        val existing = (root["LimitTunnelProtocols"] as? JsonArray)
             ?.mapNotNull { it.jsonPrimitive.contentOrNull }
-            ?.filterNot { it.contains("QUIC") }
             .orEmpty()
+        val filtered = existing.filterNot { it.contains("QUIC") }
+        // Rust-first (op psiphon_protocol_selection): existing
+        // protocol names only; mode/country are not in the
+        // config and ride neutral, and the upstream proxy URL
+        // with its local-auth token never crosses. The result
+        // is the intersection of the Kotlin QUIC-filtered list
+        // with the Rust upstream list, so Rust can only narrow
+        // it; null/malformed wire, or an empty intersection
+        // against a non-empty filtered list (which would omit
+        // the limit and widen protocols), falls back to the
+        // Kotlin filtered list unchanged.
+        val selection = rustProtocolSelection(MODE_AUTO, "", existing)
+        val effective = intersectProtocols(
+            filtered,
+            selection?.let { protocolList(it["upstreamProtocols"]) },
+        )
         return buildJsonObject {
             root.forEach { (k, v) -> if (k != "LimitTunnelProtocols") put(k, v) }
             put("UpstreamProxyURL", LocalProxyAuth.socksUrl(socksPort))
-            if (filtered.isNotEmpty()) putJsonArray("LimitTunnelProtocols") { filtered.forEach { add(it) } }
+            if (effective.isNotEmpty()) {
+                putJsonArray("LimitTunnelProtocols") {
+                    effective.forEach { add(it) }
+                }
+            }
         }.toString()
     }
 

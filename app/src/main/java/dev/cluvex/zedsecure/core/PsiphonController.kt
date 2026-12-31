@@ -49,24 +49,97 @@ class PsiphonController(
             Log.i(TAG, message)
         }
 
+        // Rust-first (3.4.56, op psiphon_callback): generation /
+        // active flags and the callback name only; the config and
+        // its per-session token never cross. A validated Rust
+        // action is ANDed with the exact Kotlin generation guard
+        // and active CAS below, so a stale callback still cannot
+        // impersonate a session. Null/malformed/mismatched wire
+        // falls back to those Kotlin guards alone.
+        private fun rustAction(callback: String, port: Int = 0, message: String = ""): String? {
+            // Only a presence marker crosses for the error text.
+            val wireMessage = if (message.isEmpty()) "" else "x"
+            val genCurrent = gen == generation
+            val wasActive = active.get()
+            val expectedAction = when (callback) {
+                "listeningSocksProxyPort" -> if (genCurrent) "report_port" else "ignore"
+                "connected" -> if (genCurrent) "established" else "ignore"
+                "connectedServerRegion" -> if (genCurrent) "report_region" else "ignore"
+                "exiting" -> if (genCurrent && wasActive) "stopped_clean" else "ignore"
+                else -> if (genCurrent && wasActive) "fail" else "ignore"
+            }
+            val expectedMessage = when (callback) {
+                "socksProxyPortInUse" -> "socks port $port already in use"
+                "upstreamProxyError" -> "upstream proxy error: $wireMessage"
+                "inproxyMustUpgrade" -> "this build cannot run the selected mode"
+                else -> ""
+            }
+            val expectedNextActive =
+                if (expectedAction == "fail" || expectedAction == "stopped_clean") "0"
+                else if (wasActive) "1" else "0"
+            val out = RustBrain.brainCall(
+                "psiphon_callback",
+                "callback=$callback\ngeneration=$gen" +
+                    "\ncurrentGeneration=$generation" +
+                    "\nactive=${if (wasActive) 1 else 0}\nport=$port\nmessage=$wireMessage",
+            ) ?: return null
+            val fields = mutableMapOf<String, String>()
+            for (line in out.split('\n')) {
+                val i = line.indexOf('=')
+                if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                    return null
+                }
+            }
+            val expected = mapOf(
+                "action" to expectedAction,
+                "message" to expectedMessage,
+                "nextActive" to expectedNextActive,
+            )
+            return if (fields == expected) fields.getValue("action") else null
+        }
+
         override fun onListeningSocksProxyPort(port: Int) {
-            if (gen != generation) return
+            val action = rustAction("listeningSocksProxyPort", port)
+            if ((action != null && action != "report_port") || gen != generation) return
             Log.i(TAG, "socks proxy on $port")
             onSocksPort(port)
         }
 
-        override fun onSocksProxyPortInUse(port: Int) = fail(gen, "socks port $port already in use")
+        override fun onSocksProxyPortInUse(port: Int) {
+            val action = rustAction("socksProxyPortInUse", port)
+            if (action == null || action == "fail") {
+                fail(gen, "socks port $port already in use")
+            }
+        }
         override fun onConnecting() { Log.i(TAG, "connecting") }
         override fun onConnected() {
-            if (gen != generation) return
+            val action = rustAction("connected")
+            if ((action != null && action != "established") || gen != generation) return
             Log.i(TAG, "tunnel established")
             onEstablished()
         }
-        override fun onConnectedServerRegion(region: String) { if (gen != generation) return; Log.i(TAG, "region $region"); onRegion(region) }
-        override fun onUpstreamProxyError(message: String) = fail(gen, "upstream proxy error: $message")
-        override fun onInproxyMustUpgrade() = fail(gen, "this build cannot run the selected mode")
+        override fun onConnectedServerRegion(region: String) {
+            val action = rustAction("connectedServerRegion")
+            if ((action != null && action != "report_region") || gen != generation) return
+            Log.i(TAG, "region $region"); onRegion(region)
+        }
+        override fun onUpstreamProxyError(message: String) {
+            val action = rustAction("upstreamProxyError", message = message)
+            if (action == null || action == "fail") {
+                fail(gen, "upstream proxy error: $message")
+            }
+        }
+        override fun onInproxyMustUpgrade() {
+            val action = rustAction("inproxyMustUpgrade")
+            if (action == null || action == "fail") {
+                fail(gen, "this build cannot run the selected mode")
+            }
+        }
         override fun onExiting() {
-            if (gen == generation && active.compareAndSet(true, false)) onStopped(null)
+            val action = rustAction("exiting")
+            if ((action == null || action == "stopped_clean") &&
+                gen == generation && active.compareAndSet(true, false)
+            ) onStopped(null)
         }
     }
 

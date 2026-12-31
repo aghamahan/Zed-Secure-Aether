@@ -303,7 +303,10 @@ class SingBoxEngine(
         options.inet6Address.forEach { builder.addAddress(it.address(), it.prefix()) }
 
         if (options.autoRoute) {
-            runCatching { options.dnsServerAddress.forEach { builder.addDnsServer(it) } }
+            runCatching {
+                val dns = options.dnsServerAddress.toList().ifEmpty { listOf("1.1.1.1", "8.8.8.8") }
+                dns.forEach { builder.addDnsServer(it) }
+            }
 
             var routed4 = false
             options.inet4RouteRange.forEach { builder.addRoute(it.address(), it.prefix()); routed4 = true }

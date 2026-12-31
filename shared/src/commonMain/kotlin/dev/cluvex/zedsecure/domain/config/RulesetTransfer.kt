@@ -48,7 +48,9 @@ private data class ExportedRule(
         port = port,
         network = network,
         protocol = protocol,
-        networkType = networkType.filter { it in RulesetItem.NETWORK_TYPES },
+        // Rust-first (3.4.54, op m15_ruleset_item) via
+        // filteredNetworkTypes; Kotlin filter is its fallback.
+        networkType = RulesetItem.filteredNetworkTypes(networkType),
         enabled = enabled,
         locked = locked,
     )

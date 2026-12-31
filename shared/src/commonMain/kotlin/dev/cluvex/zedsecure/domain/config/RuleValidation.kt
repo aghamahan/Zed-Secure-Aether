@@ -105,13 +105,54 @@ object RuleValidation {
         }
     }
 
-    fun usableDomains(domains: List<String>, geoAssetsAvailable: Boolean, codes: GeoCodes? = null): List<String> =
-        domains.filter { e ->
-            checkDomainEntry(e) == null && (geoAssetsAvailable || !isGeoDomain(e)) && codes?.allowsDomain(e) != false
+    fun usableDomains(domains: List<String>, geoAssetsAvailable: Boolean, codes: GeoCodes? = null): List<String> {
+        val problems = domains.map { checkDomainEntry(it) != null }
+        val kotlin = domains.filterIndexed { i, e ->
+            !problems[i] && (geoAssetsAvailable || !isGeoDomain(e)) && codes?.allowsDomain(e) != false
         }
+        return rustUsable(domains, problems, domain = true, geoAssetsAvailable, codes, kotlin) ?: kotlin
+    }
 
-    fun usableIps(ips: List<String>, geoAssetsAvailable: Boolean, codes: GeoCodes? = null): List<String> =
-        ips.filter { e ->
-            checkIpEntry(e) == null && (geoAssetsAvailable || !isGeoIp(e)) && codes?.allowsIp(e) != false
+    fun usableIps(ips: List<String>, geoAssetsAvailable: Boolean, codes: GeoCodes? = null): List<String> {
+        val problems = ips.map { checkIpEntry(it) != null }
+        val kotlin = ips.filterIndexed { i, e ->
+            !problems[i] && (geoAssetsAvailable || !isGeoIp(e)) && codes?.allowsIp(e) != false
         }
+        return rustUsable(ips, problems, domain = false, geoAssetsAvailable, codes, kotlin) ?: kotlin
+    }
+
+    // Rust-first (3.4.55, op m15_usable_rules): geo entries drop
+    // when geo assets are absent, code-gated entries drop when
+    // the code is missing; entry validity rides as the problem
+    // flag (checkDomainEntry/checkIpEntry already ran). Null
+    // brain, wire-unsafe entries/codes, or a reply that is not
+    // exactly the Kotlin-filtered list falls back to Kotlin.
+    private fun rustUsable(
+        entries: List<String>,
+        problems: List<Boolean>,
+        domain: Boolean,
+        geoAssetsAvailable: Boolean,
+        codes: GeoCodes?,
+        kotlin: List<String>,
+    ): List<String>? {
+        if (codes != null && !codes.codesWireSafe) return null
+        if (entries.any { e -> e.any { it == '\t' || it == '\n' || it == '\r' } }) return null
+        val key = if (domain) "domain" else "ip"
+        val input = buildString {
+            append("geoAssetsAvailable=").append(if (geoAssetsAvailable) 1 else 0)
+            append("\nhasCodes=").append(if (codes != null) 1 else 0)
+            append("\nsiteCodes=").append(codes?.siteCsv.orEmpty())
+            append("\nipCodes=").append(codes?.ipCsv.orEmpty())
+            entries.forEachIndexed { i, e ->
+                append('\n').append(key).append('=').append(e)
+                    .append('\t').append(if (problems[i]) 1 else 0)
+            }
+        }
+        val out = rustBrainCall("m15_usable_rules", input) ?: return null
+        if (out.isEmpty()) return kotlin.takeIf { it.isEmpty() }
+        val rust = out.split('\n').map { line ->
+            line.removePrefix("$key=").takeIf { it != line } ?: return null
+        }
+        return rust.takeIf { it == kotlin }
+    }
 }

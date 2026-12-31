@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -47,6 +48,9 @@ import dev.cluvex.zedsecure.shared.resources.tour_done
 import dev.cluvex.zedsecure.shared.resources.tour_next
 import dev.cluvex.zedsecure.shared.resources.tour_skip
 import dev.cluvex.zedsecure.domain.model.AppLanguage
+import dev.cluvex.zedsecure.domain.model.englishName
+import dev.cluvex.zedsecure.domain.model.nativeName
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import dev.cluvex.zedsecure.domain.model.AppSettings
 import dev.cluvex.zedsecure.ui.servers.ServersScreen
 import dev.cluvex.zedsecure.ui.theme.toPersonalization
@@ -171,8 +175,15 @@ fun MainScaffold(
     BackHandler(enabled = current != TopDestination.Home) { current = TopDestination.Home }
 
     BackHandler(enabled = tourStep >= 0) {
-        tourStep = -1
-        current = TopDestination.Home
+        // Rust-first (3.4.54, op final8_help_tips_display).
+        val decision = helpTipsDecision("back", tourStep, null, setupDone)
+        if (decision != null && decision.tourStep == -1 && decision.goHome) {
+            tourStep = decision.tourStep
+            current = TopDestination.Home
+        } else {
+            tourStep = -1
+            current = TopDestination.Home
+        }
     }
 
     if (spaceUnlocked) {
@@ -192,8 +203,15 @@ fun MainScaffold(
                 }
                 setupDone = true
                 replaySetup = false
-                current = TopDestination.Home
-                tourStep = 0
+                // Rust-first (3.4.54, op final8_help_tips_display).
+                val decision = helpTipsDecision("start", -1, null, true)
+                if (decision != null && decision.tourStep == 0 && decision.goHome) {
+                    current = TopDestination.Home
+                    tourStep = decision.tourStep
+                } else {
+                    current = TopDestination.Home
+                    tourStep = 0
+                }
             },
             onFinish = {
                 onUpdateSettings {
@@ -209,11 +227,19 @@ fun MainScaffold(
     val serverTargets = androidx.compose.runtime.remember(profiles) {
         profiles.filter { it.standardLink != null }.map { it.id to it.name }
     }
-    val groupTargets = listOf(
-        dev.cluvex.zedsecure.domain.config.AutoSelectIds.ALL to
-            stringResource(Res.string.auto_title_for, stringResource(Res.string.auto_group_all)),
-    ) + subscriptions.map { sub ->
-        dev.cluvex.zedsecure.domain.config.AutoSelectIds.of(sub.id) to stringResource(Res.string.auto_title_for, sub.name)
+    // 3.4.60: remembered — this list was rebuilt (with string
+    // formatting) on every recomposition of the scaffold root,
+    // including every ping result.
+    val autoAllLabel = stringResource(Res.string.auto_title_for, stringResource(Res.string.auto_group_all))
+    val groupTargetLabels = subscriptions.map { sub ->
+        stringResource(Res.string.auto_title_for, sub.name)
+    }
+    val groupTargets = androidx.compose.runtime.remember(subscriptions, autoAllLabel, groupTargetLabels) {
+        listOf(
+            dev.cluvex.zedsecure.domain.config.AutoSelectIds.ALL to autoAllLabel,
+        ) + subscriptions.mapIndexed { index, sub ->
+            dev.cluvex.zedsecure.domain.config.AutoSelectIds.of(sub.id) to groupTargetLabels[index]
+        }
     }
 
     val noirBackdrop = if (noir && settings.noir.blur && com.kyant.backdrop.isRenderEffectSupported()) {
@@ -254,6 +280,10 @@ fun MainScaffold(
               ),
       ) {
         val sign = dev.cluvex.zedsecure.ui.motion.layoutSign()
+        // 3.4.60: keep each tab's saveable state (scroll position,
+        // search query, group) across tab switches instead of
+        // rebuilding it from scratch on every return.
+        val tabStateHolder = rememberSaveableStateHolder()
         AnimatedContent(
             targetState = current,
             transitionSpec = {
@@ -275,6 +305,7 @@ fun MainScaffold(
                 reduceMotion = settings.reduceMotion,
             )
             Box(decoration) {
+            tabStateHolder.SaveableStateProvider(dest) {
             when (dest) {
                 TopDestination.Home -> {
                   val homeName = activeProfile?.let { p ->
@@ -460,8 +491,20 @@ fun MainScaffold(
                     dnsTunnelActive = activeProfile?.isDnsBasedTunnel == true,
 
                     onReplayTour = {
-                        current = TopDestination.Home
-                        tourStep = 0
+                        // Rust-first (3.4.54, op
+                        // final8_help_tips_display).
+                        val decision = helpTipsDecision(
+                            "replay_tour", tourStep, null, true,
+                        )
+                        if (decision != null && decision.tourStep == 0 &&
+                            decision.goHome
+                        ) {
+                            current = TopDestination.Home
+                            tourStep = decision.tourStep
+                        } else {
+                            current = TopDestination.Home
+                            tourStep = 0
+                        }
                     },
                     onReplaySetup = {
                         replaySetup = true
@@ -477,13 +520,16 @@ fun MainScaffold(
                             bridge = bridge,
                             onOpenUrl = { url -> platform.openUri(url) },
 
-                            languageName = languageEnglishName(settings.language),
-                            languageNative = languageNativeName(settings.language),
+                            // Rust-first (3.4.54, op
+                            // extra12_language_rtl, names only).
+                            languageName = settings.language.englishName(),
+                            languageNative = settings.language.nativeName(),
                             platform = "Android",
                             appVersion = appVersion,
                         )
                     },
                 )
+            }
             }
             }
         }
@@ -523,29 +569,72 @@ fun MainScaffold(
     val tourSteps = dev.cluvex.zedsecure.ui.onboarding.rememberTourSteps()
     if (tourStep in tourSteps.indices) {
         val step = tourSteps[tourStep]
+        // Rust-first (3.4.54, op final8_help_tips_display); the
+        // decision must agree with the Kotlin step list (target,
+        // destination, total) or the Kotlin display below is used.
+        // Setup is done here (onboarding returns above) and there
+        // is no app-lock state at this site, so app_locked is not
+        // sent.
+        val display = androidx.compose.runtime.remember(tourStep, tourSteps.size) {
+            helpTipsDecision("none", tourStep, tourSteps.size, true)
+        }?.takeIf {
+            it.showTip && it.tourStep == tourStep &&
+                it.total == tourSteps.size && it.target == step.target &&
+                it.destination == step.destination.name.lowercase()
+        }
 
         val finish = {
-            tourStep = -1
-            current = TopDestination.Home
+            val decision = helpTipsDecision(
+                "skip", tourStep, tourSteps.size, true,
+            )
+            if (decision != null && decision.tourStep == -1 && decision.goHome) {
+                tourStep = decision.tourStep
+                current = TopDestination.Home
+            } else {
+                tourStep = -1
+                current = TopDestination.Home
+            }
         }
-        val advance = { if (tourStep >= tourSteps.lastIndex) finish() else tourStep += 1 }
+        val advance = {
+            val decision = helpTipsDecision(
+                "advance", tourStep, tourSteps.size, true,
+            )
+            if (decision != null &&
+                (decision.tourStep in tourSteps.indices && !decision.goHome ||
+                    decision.tourStep == -1 && decision.goHome)
+            ) {
+                tourStep = decision.tourStep
+                if (decision.goHome) current = TopDestination.Home
+            } else if (tourStep >= tourSteps.lastIndex) {
+                finish()
+            } else {
+                tourStep += 1
+            }
+        }
         androidx.compose.runtime.LaunchedEffect(tourStep) {
-            current = when (step.destination) {
-                dev.cluvex.zedsecure.ui.onboarding.TourDestination.Home -> TopDestination.Home
-                dev.cluvex.zedsecure.ui.onboarding.TourDestination.Servers -> TopDestination.Servers
-                dev.cluvex.zedsecure.ui.onboarding.TourDestination.Settings -> TopDestination.Settings
+            current = when (display?.destination ?: step.destination.name.lowercase()) {
+                "servers" -> TopDestination.Servers
+                "settings" -> TopDestination.Settings
+                else -> TopDestination.Home
             }
         }
         dev.cluvex.zedsecure.ui.onboarding.TourOverlay(
             step = step,
             index = tourStep,
-            total = tourSteps.size,
-            nextLabel = if (tourStep == tourSteps.lastIndex) {
-                stringResource(Res.string.tour_done)
-            } else {
-                stringResource(Res.string.tour_next)
+            total = display?.total ?: tourSteps.size,
+            nextLabel = when (display?.nextLabelKey) {
+                "tour_done" -> stringResource(Res.string.tour_done)
+                "tour_next" -> stringResource(Res.string.tour_next)
+                else -> if (tourStep == tourSteps.lastIndex) {
+                    stringResource(Res.string.tour_done)
+                } else {
+                    stringResource(Res.string.tour_next)
+                }
             },
-            skipLabel = stringResource(Res.string.tour_skip),
+            skipLabel = when (display?.skipLabelKey) {
+                "tour_skip" -> stringResource(Res.string.tour_skip)
+                else -> stringResource(Res.string.tour_skip)
+            },
             onNext = advance,
             onSkip = finish,
 
@@ -555,21 +644,72 @@ fun MainScaffold(
     }
 }
 
-private fun languageEnglishName(language: AppLanguage): String = when (language) {
-    AppLanguage.Persian -> "Persian"
-    AppLanguage.Chinese -> "Chinese"
-    AppLanguage.Russian -> "Russian"
-    AppLanguage.Spanish -> "Spanish"
-    AppLanguage.English -> "English"
+private data class HelpTipsDecision(
+    val showTip: Boolean,
+    val tourStep: Int,
+    val total: Int,
+    val target: String,
+    val destination: String,
+    val nextLabelKey: String,
+    val skipLabelKey: String,
+    val goHome: Boolean,
+)
 
-    AppLanguage.System -> "the language the user writes in"
-}
-
-private fun languageNativeName(language: AppLanguage): String = when (language) {
-    AppLanguage.Persian -> "فارسی"
-    AppLanguage.Chinese -> "中文"
-    AppLanguage.Russian -> "Русский"
-    AppLanguage.Spanish -> "Español"
-    AppLanguage.English -> "English"
-    AppLanguage.System -> ""
+// Rust-first (3.4.54, op final8_help_tips_display); null or
+// malformed wire returns null and the Kotlin tour logic above
+// stays in charge. A null total omits the field, so Rust applies
+// its built-in 19-step list; the overlay always passes the real
+// Kotlin total, and a changed step list makes Rust return null.
+private fun helpTipsDecision(
+    action: String,
+    tourStep: Int,
+    total: Int?,
+    setupDone: Boolean,
+): HelpTipsDecision? {
+    val input = buildString {
+        appendLine("action=$action")
+        appendLine("tour_step=$tourStep")
+        if (total != null) appendLine("total=$total")
+        append("setup_done=${if (setupDone) 1 else 0}")
+    }
+    val out = rustBrainCall("final8_help_tips_display", input) ?: return null
+    val fields = mutableMapOf<String, String>()
+    for (line in out.split('\n')) {
+        val i = line.indexOf('=')
+        if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+            return null
+        }
+    }
+    if (fields.keys != setOf(
+            "stage", "design", "execute_kotlin", "lock_bypass",
+            "show_tip", "deferred_by_lock", "suppressed_by_onboarding",
+            "tour_step", "total", "target", "destination",
+            "next_label_key", "skip_label_key", "go_home",
+            "replay_setup", "help_entry", "target_wait_ms", "settle_ms",
+        ) || fields["stage"] != "help" || fields["design"] != "noir" ||
+        fields["execute_kotlin"] != "1" || fields["lock_bypass"] != "0" ||
+        fields["skip_label_key"] != "tour_skip" ||
+        fields["help_entry"] != "support" ||
+        fields["target_wait_ms"] != "1600" || fields["settle_ms"] != "450" ||
+        fields["destination"] !in setOf("home", "servers", "settings") ||
+        fields["next_label_key"] !in setOf("tour_next", "tour_done") ||
+        listOf(
+            "show_tip", "deferred_by_lock", "suppressed_by_onboarding",
+            "go_home", "replay_setup",
+        ).any { fields[it] !in setOf("0", "1") }
+    ) return null
+    val stepOut = fields.getValue("tour_step").toIntOrNull() ?: return null
+    val totalOut = fields.getValue("total").toIntOrNull() ?: return null
+    if (totalOut <= 0 || stepOut < -1 || stepOut >= totalOut) return null
+    if ((stepOut >= 0) == (fields.getValue("target") == "none")) return null
+    return HelpTipsDecision(
+        showTip = fields.getValue("show_tip") == "1",
+        tourStep = stepOut,
+        total = totalOut,
+        target = fields.getValue("target"),
+        destination = fields.getValue("destination"),
+        nextLabelKey = fields.getValue("next_label_key"),
+        skipLabelKey = fields.getValue("skip_label_key"),
+        goHome = fields.getValue("go_home") == "1",
+    )
 }

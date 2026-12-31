@@ -52,17 +52,87 @@ data class GephProfile(
      */
     val allowDirect: Boolean = false,
 ) {
-    val isValid: Boolean get() = secret.isNotBlank()
+    val isValid: Boolean
+        get() {
+            val kotlin = secret.isNotBlank()
+            // Rust-first (3.4.56, op geph_profile_decision):
+            // only secretPresent crosses, never the secret.
+            // Accept is AND: a Rust "invalid" blocks, a Rust
+            // "valid" can never override a blank Kotlin secret;
+            // null/malformed wire falls back to Kotlin.
+            val rust = gephDecision()?.get("isValid")
+                ?.let { if (it == "1") true else if (it == "0") false else null }
+            return kotlin && (rust ?: true)
+        }
 
     /** Human label for the pin, for sheets/rows; never the secret. */
     val exitLabel: String
-        get() = when {
-            exitHostname.isNotBlank() -> exitHostname
-            exitCountry.isNotBlank() && exitCity.isNotBlank() ->
-                "${exitCountry.uppercase()} · $exitCity"
-            exitCountry.isNotBlank() -> exitCountry.uppercase()
-            else -> "Auto"
+        get() {
+            val kotlin = when {
+                exitHostname.isNotBlank() -> exitHostname
+                exitCountry.isNotBlank() && exitCity.isNotBlank() ->
+                    "${exitCountry.uppercase()} · $exitCity"
+                exitCountry.isNotBlank() -> exitCountry.uppercase()
+                else -> "Auto"
+            }
+            // Rust-first (3.4.56, op geph_profile_decision):
+            // pin fields and secretPresent only. Rust label is
+            // used only on exact equality with Kotlin;
+            // null/malformed wire falls back to Kotlin.
+            val rust = gephDecision()?.get("exitLabel")
+            return if (rust != null && rust == kotlin) rust else kotlin
         }
+
+    /**
+     * Rust-first (3.4.56, op geph_profile_decision) wire for
+     * this profile. The secret itself never crosses: only
+     * secretPresent. Account/exit-list facts (allowedLevels,
+     * plusExpiresUnix) are not profile fields, so they ride as
+     * empty/0 and their outputs are not consumed here. A pin
+     * field carrying a newline cannot ride the key=value wire
+     * and falls back to Kotlin without a call. Strict parse:
+     * duplicate/missing/extra fields are malformed (null).
+     */
+    private fun gephDecision(): Map<String, String>? {
+        val wire = listOf(exitHostname, exitCountry, exitCity)
+        if (wire.any { value -> value.any { it == '\n' || it == '\r' } }) {
+            return null
+        }
+        val out = rustBrainCall(
+            "geph_profile_decision",
+            buildString {
+                appendLine("exitHostname=$exitHostname")
+                appendLine("exitCountry=$exitCountry")
+                appendLine("exitCity=$exitCity")
+                appendLine("secretPresent=${if (secret.isNotBlank()) 1 else 0}")
+                appendLine("allowedLevels=")
+                appendLine("plusExpiresUnix=0")
+                appendLine("allowDirect=${if (allowDirect) 1 else 0}")
+            },
+        ) ?: return null
+        val fields = mutableMapOf<String, String>()
+        for (line in out.split('\n')) {
+            if (line.isEmpty()) continue
+            val i = line.indexOf('=')
+            if (i <= 0 ||
+                fields.put(line.substring(0, i), line.substring(i + 1)) != null
+            ) {
+                return null
+            }
+        }
+        val expected = setOf(
+            "isValid", "exitLabel", "constraintKind",
+            "constraintCountry", "constraintCity",
+            "constraintHostname", "allowDirectWritten", "isFree",
+            "isPlus", "redactedProfile",
+        )
+        // allowDirect must stay written false whatever the
+        // profile says; a Rust reply claiming otherwise is
+        // malformed for this app and falls back to Kotlin.
+        return fields.takeIf {
+            it.keys == expected && it["allowDirectWritten"] == "0"
+        }
+    }
 
     // Redacted on purpose: the generated toString would print the
     // account secret into any log line that interpolates a profile.
@@ -268,7 +338,7 @@ object GephConfigBuilder {
         val exits = runCatching {
             Json.parseToJsonElement(resultJson).jsonObject["exits"]?.jsonObject
         }.getOrNull() ?: return emptyList()
-        return exits.entries.mapNotNull { (hostname, value) ->
+        val parsed = exits.entries.mapNotNull { (hostname, value) ->
             val parts = runCatching { value.jsonArray }.getOrNull() ?: return@mapNotNull null
             val descriptor = parts.getOrNull(1)?.let { runCatching { it.jsonObject }.getOrNull() }
                 ?: return@mapNotNull null
@@ -284,7 +354,59 @@ object GephConfigBuilder {
                     .orEmpty(),
                 category = meta?.get("category")?.jsonPrimitive?.contentOrNull.orEmpty(),
             )
-        }.sortedWith(compareBy({ it.country }, { it.city }, { it.load }))
+        }
+        // Rust-first (3.4.55, op geph_exit_sort): only hostname,
+        // country, city and load cross; no secret is in a
+        // net_status exit row. Null/malformed wire, a field the
+        // pipe/comma wire cannot carry, or a non-finite load
+        // (Kotlin orders NaN last, Rust treats it as equal)
+        // falls back to the Kotlin sort below, unchanged. The
+        // reply must also be a permutation that is sorted by
+        // Kotlin's own comparison, so a Unicode ordering skew
+        // between Rust bytes and Kotlin UTF-16 cannot slip in.
+        val wireSafe = parsed.size >= 2 && parsed.none { exit ->
+            exit.hostname.isEmpty() ||
+                exit.hostname.any { it in "|,\n\r" } ||
+                exit.country.any { it in "|\n\r" } ||
+                exit.city.any { it in "|\n\r" } ||
+                !exit.load.isFinite()
+        }
+        if (wireSafe) {
+            val byHostname = parsed.associateBy { it.hostname }
+            rustBrainCall(
+                "geph_exit_sort",
+                parsed.joinToString("\n") { exit ->
+                    "${exit.hostname}|${exit.country}|${exit.city}|${exit.load}"
+                },
+            )?.let { out ->
+                val fields = mutableMapOf<String, String>()
+                var malformed = false
+                for (line in out.split('\n')) {
+                    val i = line.indexOf('=')
+                    if (i <= 0 ||
+                        fields.put(line.substring(0, i), line.substring(i + 1)) != null
+                    ) {
+                        malformed = true
+                        break
+                    }
+                }
+                if (!malformed && fields.keys == setOf("hostnames")) {
+                    val hostnames = fields.getValue("hostnames")
+                        .takeIf { it.isNotEmpty() }?.split(',').orEmpty()
+                    val sorted = hostnames.mapNotNull { byHostname[it] }
+                    if (hostnames.size == parsed.size &&
+                        sorted.size == parsed.size &&
+                        hostnames.toSet() == byHostname.keys &&
+                        sorted == sorted.sortedWith(
+                            compareBy({ it.country }, { it.city }, { it.load }),
+                        )
+                    ) {
+                        return sorted
+                    }
+                }
+            }
+        }
+        return parsed.sortedWith(compareBy({ it.country }, { it.city }, { it.load }))
     }
 
     /**

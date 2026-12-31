@@ -29,6 +29,7 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import dev.cluvex.zedsecure.R
 import dev.cluvex.zedsecure.domain.config.AmneziaQr
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -132,6 +133,52 @@ class QrScanActivity : ComponentActivity() {
         })
     }
 
+    // Rust-first (3.4.55, op m15_qr_payload): Amnezia chunk goes
+    // to the assembler, anything else routes to importPasted.
+    // The scanned text is a secret (config link / subscription
+    // url) and never crosses the wire: a synthetic chunk header
+    // with the same total/index (or empty text) stands in for
+    // it. Null brain or a reply disagreeing with the Kotlin
+    // chunk check falls back to that check.
+    private fun isAmneziaChunk(text: String): Boolean {
+        val chunk = AmneziaQr.chunk(text)
+        val synthetic = if (chunk == null) {
+            ""
+        } else {
+            // Magic 1984 BE16, total, index, zero BE32 length,
+            // urlsafe-base64 without padding.
+            val header = byteArrayOf(
+                (1984 shr 8).toByte(), (1984 and 0xFF).toByte(),
+                chunk.total.toByte(), chunk.index.toByte(), 0, 0, 0, 0,
+            )
+            android.util.Base64.encodeToString(
+                header,
+                android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or
+                    android.util.Base64.NO_WRAP,
+            )
+        }
+        val out = rustBrainCall("m15_qr_payload", synthetic) ?: return chunk != null
+        val fields = HashMap<String, String>()
+        for (line in out.split('\n')) {
+            val i = line.indexOf('=')
+            if (i <= 0 || fields.put(line.substring(0, i), line.substring(i + 1)) != null) {
+                return chunk != null
+            }
+        }
+        return when (fields["route"]) {
+            "amnezia_chunk" ->
+                if (chunk != null && fields["total"] == chunk.total.toString() &&
+                    fields["index"] == chunk.index.toString() && fields.size == 3
+                ) {
+                    true
+                } else {
+                    chunk != null
+                }
+            "import_pasted" -> if (chunk == null && fields.size == 1) false else chunk != null
+            else -> chunk != null
+        }
+    }
+
     private fun analyse(image: ImageProxy) {
         try {
             if (decoded.get()) return
@@ -147,7 +194,7 @@ class QrScanActivity : ComponentActivity() {
                 reader.decodeWithState(BinaryBitmap(HybridBinarizer(source)))
             }.getOrNull() ?: return
 
-            if (AmneziaQr.chunk(result.text) != null) {
+            if (isAmneziaChunk(result.text)) {
                 val whole = amneziaChunks.offer(result.text)
                 if (whole == null) {
                     val have = amneziaChunks.received

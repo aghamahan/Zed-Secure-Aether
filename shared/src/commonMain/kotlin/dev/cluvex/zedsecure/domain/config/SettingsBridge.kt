@@ -19,15 +19,27 @@ fun AppSettings.toBuildOptions(
     resolvedServerHosts: Map<String, List<String>> = emptyMap(),
 
     networkType: String? = null,
-): XrayJsonBuilder.BuildOptions = XrayJsonBuilder.BuildOptions(
+): XrayJsonBuilder.BuildOptions {
+    // Rust-first (3.4.57, op m15o_routing_gate): flags, the
+    // ruleset count and the routing mode only; no rule content
+    // crosses the wire. All five outputs (useStoredRulesets,
+    // useLegacyRulesets, bypassLan, bypassIran, fakeDns) must
+    // equal the Kotlin values exactly before any Rust flag is
+    // used below; null/malformed/disagreeing wire falls back to
+    // the existing routing_flags/Kotlin path unchanged. The
+    // ruleset list itself still comes from
+    // RoutingMigration.effectiveRulesets.
+    val routingGate = rustRoutingGate()
+    val routingFlags = if (routingGate == null) rustRoutingFlags() else emptyMap()
+    return XrayJsonBuilder.BuildOptions(
     singBox = singBoxTuning(),
     logLevel = logLevel.value,
     domainStrategy = domainStrategy.value,
     sniffing = sniffingEnabled,
     carrier = carrier,
     routeOnly = routeOnly,
-    bypassLan = rustRoutingFlags()["bypassLan"] ?: (routingMode == RoutingMode.BypassLan || routingMode == RoutingMode.BypassLanAndIran),
-    bypassIran = rustRoutingFlags()["bypassIran"] ?: (routingMode == RoutingMode.BypassIran || routingMode == RoutingMode.BypassLanAndIran),
+    bypassLan = routingGate?.get("bypassLan") ?: routingFlags["bypassLan"] ?: (routingMode == RoutingMode.BypassLan || routingMode == RoutingMode.BypassLanAndIran),
+    bypassIran = routingGate?.get("bypassIran") ?: routingFlags["bypassIran"] ?: (routingMode == RoutingMode.BypassIran || routingMode == RoutingMode.BypassLanAndIran),
     blockAds = blockAds,
     geoAssetsAvailable = geoAssetsAvailable,
     geoCodes = geoCodes,
@@ -56,11 +68,49 @@ fun AppSettings.toBuildOptions(
     muxXudpConcurrency = muxXudpConcurrency,
     muxXudpQuic = muxXudpQuic.value,
     localDns = localDnsEnabled,
-    fakeDns = rustRoutingFlags()["fakeDns"] ?: (localDnsEnabled && fakeDnsEnabled),
+    fakeDns = routingGate?.get("fakeDns") ?: routingFlags["fakeDns"] ?: (localDnsEnabled && fakeDnsEnabled),
     outboundDomainResolve = outboundDomainResolve.value,
     resolvedServerHosts = resolvedServerHosts,
     useSystemCa = useSystemCa,
-)
+    )
+}
+
+private fun AppSettings.rustRoutingGate(): Map<String, Boolean>? {
+    fun bit(value: Boolean) = if (value) "1" else "0"
+    val expected = mapOf(
+        "useStoredRulesets" to bit(routingMigrated || rulesets.isNotEmpty()),
+        "useLegacyRulesets" to bit(!routingMigrated && rulesets.isEmpty()),
+        "bypassLan" to bit(
+            routingMode == RoutingMode.BypassLan ||
+                routingMode == RoutingMode.BypassLanAndIran,
+        ),
+        "bypassIran" to bit(
+            routingMode == RoutingMode.BypassIran ||
+                routingMode == RoutingMode.BypassLanAndIran,
+        ),
+        "fakeDns" to bit(localDnsEnabled && fakeDnsEnabled),
+    )
+    val out = rustBrainCall(
+        "m15o_routing_gate",
+        "routingMigrated=${bit(routingMigrated)}\n" +
+            "rulesetCount=${rulesets.size}\n" +
+            "routingMode=${routingMode.name}\n" +
+            "localDnsEnabled=${bit(localDnsEnabled)}\n" +
+            "fakeDnsEnabled=${bit(fakeDnsEnabled)}",
+    ) ?: return null
+    val fields = mutableMapOf<String, String>()
+    for (line in out.split('\n')) {
+        if (line.isEmpty()) continue
+        val i = line.indexOf('=')
+        if (i <= 0 ||
+            fields.put(line.substring(0, i), line.substring(i + 1)) != null
+        ) {
+            return null
+        }
+    }
+    if (fields != expected) return null
+    return fields.mapValues { it.value == "1" }
+}
 
 private fun AppSettings.rustRoutingFlags(): Map<String, Boolean> =
     rustBrainCall(
@@ -97,7 +147,13 @@ fun AppSettings.lanShare(bindAddress: String? = null): XrayJsonBuilder.LanShare?
     // LAN sharing is fail-closed: authentication is mandatory and a
     // weak or missing password disables sharing instead of exposing
     // an unauthenticated proxy on the local network.
-    if (!proxySharing || socksUsername.isBlank() || socksPassword.length < 16) null
+    // Rust-first (3.4.55, op m15_settings_derived) via
+    // rustSettingsDerived: password length and a username marker
+    // only, never the secret; null/malformed/disagreeing wire
+    // falls back to the Kotlin gate below.
+    if (!(rustSettingsDerived()?.let { it.getValue("lanShare") == "1" }
+            ?: (proxySharing && socksUsername.isNotBlank() && socksPassword.length >= 16))
+    ) null
     else XrayJsonBuilder.LanShare(
         port = effectiveLanSocksPort,
         username = socksUsername.trim(),

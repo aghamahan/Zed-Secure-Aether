@@ -1,6 +1,7 @@
 package dev.cluvex.zedsecure.data.net
 
 import dev.cluvex.zedsecure.domain.config.VpnProfile
+import dev.cluvex.zedsecure.platform.rustBrainCall
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,18 +50,50 @@ object PingCoordinator {
                     chainConfig = chainConfig,
                     detectCountry = detectCountry,
                     onProgress = { done, total ->
-                        if (mine == generation) _progress.value = Progress(done, total, useRealDelay)
+                        if (publishProgress(mine, done, total, finished = false)) {
+                            _progress.value = Progress(done, total, useRealDelay)
+                        }
                     },
                     onResult = onResult,
                 )
             } finally {
                 flush()
-                if (mine == generation) {
+                if (publishProgress(mine, done = 0, total = profiles.size, finished = true)) {
                     _progress.value = null
                     onFinished()
                 }
             }
         }
+    }
+
+    // Rust-first (3.4.54, op extra12_server_rank): progress mode
+    // only; a stale generation never publishes. Null or malformed
+    // wire falls back to the Kotlin generation check.
+    private fun publishProgress(mine: Int, done: Int, total: Int, finished: Boolean): Boolean {
+        val rust = rustBrainCall(
+            "extra12_server_rank",
+            "mode=progress\ngeneration=$generation\nmine=$mine\ndone=$done\ntotal=$total" +
+                "\nfinished=${if (finished) 1 else 0}",
+        )?.let { out ->
+            val map = out.lineSequence().mapNotNull { line ->
+                val i = line.indexOf('=')
+                if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+            }.toMap()
+            val publish = when (map["publish"]) { "1" -> true; "0" -> false; else -> null }
+            val finishedOut = when (map["finished"]) { "1" -> true; "0" -> false; else -> null }
+            if (publish == null || finishedOut == null) {
+                null
+            } else if (publish && (map["done"]?.toIntOrNull() != done ||
+                    map["total"]?.toIntOrNull() != total || finishedOut != finished)
+            ) {
+                null
+            } else if (!publish && finishedOut) {
+                null
+            } else {
+                publish
+            }
+        }
+        return rust ?: (mine == generation)
     }
 
     fun cancel() {
